@@ -48,6 +48,25 @@ built-in rules and ignores `oxlint-disable` comments.
 Rules inspecting disable directives receive ESLint's comment semantics over
 the Rust-parsed AST, including its restrictions on line comments.
 
+When combining an ESLint quiet stage with another linter, the original stage
+may skip warning placeholders for rules enforced by the other linter. To keep
+that unused-directive contract while enforcing those rules in lintrs, configure:
+
+```js
+settings: {
+  lintrs: {
+    quietUnusedDisableDirectives: { "example/migrated-rule": false },
+  },
+},
+```
+
+This setting only exempts the named rule from unused-disable reporting during
+`--quiet` runs. The rule still runs at its configured severity, violations still
+fail the run, and its disable comments still suppress violations normally.
+Other rules retain their unused-directive checks. Nonquiet runs retain normal
+reporting. Flat-config file scopes and later boolean overrides apply normally;
+unknown rule IDs or non-boolean values fail the run.
+
 ## Enforcing native rule coverage
 
 Pass `--require-native` to reject enabled JavaScript rules in the effective

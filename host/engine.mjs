@@ -16,6 +16,7 @@ import { nativeFixText } from "./native/fix-text.mjs";
 import { loadConfig } from "./config.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
 import { createGraphQLHost } from "./graphql.mjs";
+import { skippedDirectiveRules } from "./directive-options.mjs";
 import {
   applyInlineGlobals,
   hasInlineGlobals,
@@ -301,12 +302,9 @@ async function lint(
         `--require-native cannot run ${unsupported.size} rule(s):\n${[...unsupported].sort().join("\n")}`,
       );
   }
+  const directiveRules = new Set(knownRules);
   const skippedRulesFor = config =>
-    quiet
-      ? Object.entries(config.rules ?? {})
-          .filter(([, setting]) => setting[0] === 1)
-          .map(([id]) => id)
-      : [];
+    skippedDirectiveRules(config, quiet, directiveRules);
   const scriptFiles = files.filter(file => !file.endsWith(".graphql"));
   const graphqlFiles = files.filter(file => file.endsWith(".graphql"));
   const registrationId = registrationFor(rules);
