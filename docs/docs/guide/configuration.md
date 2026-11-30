@@ -63,8 +63,10 @@ settings: {
 This setting only exempts the named rule from unused-disable reporting during
 `--quiet` runs. The rule still runs at its configured severity, violations still
 fail the run, and its disable comments still suppress violations normally.
-Other rules retain their unused-directive checks. Nonquiet runs retain normal
-reporting. Flat-config file scopes and later boolean overrides apply normally;
+Other rules retain their unused-directive checks, except that a disable
+comment without rule names is never reported as unused once any rule is
+exempt, as with warning rules skipped by `--quiet`. Nonquiet runs retain
+normal reporting. Flat-config file scopes and later boolean overrides apply normally;
 unknown rule IDs or non-boolean values fail the run.
 
 ## Enforcing native rule coverage
