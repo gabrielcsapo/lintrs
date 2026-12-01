@@ -1,3 +1,4 @@
+// Modified by lintrs: see vendor/tsrs_api/README.md.
 // Small JSON object builder mirroring Go encoding/json tags (`omitempty`, `omitzero`).
 
 use tsrs_checker::LiteralValue;
@@ -54,14 +55,11 @@ impl Obj {
 
     /// Emits the fields in `order` (unknown fields keep their relative order at the end).
     pub(crate) fn build_ordered(mut self, order: &[&str]) -> Value {
-        let mut out = OrderedMap::default();
-        for key in order {
-            if let Some(v) = self.map.shift_remove(*key) {
-                out.insert(key.to_string(), v);
-            }
+        let rank = |key: &String| order.iter().position(|name| *name == key).unwrap_or(order.len());
+        if !self.map.keys().map(rank).is_sorted() {
+            self.map.sort_by_cached_key(|key, _| rank(key));
         }
-        out.extend(self.map);
-        Value::Object(out)
+        Value::Object(self.map)
     }
 }
 
@@ -86,5 +84,39 @@ pub(crate) fn literal_value_to_json(value: Option<LiteralValue>) -> Value {
         Some(LiteralValue::Boolean(b)) => Value::Bool(b),
         Some(LiteralValue::BigInt(b)) => Value::String(b.to_string()),
         None => Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod lintrs_order_tests {
+    use super::*;
+
+    #[test]
+    fn lintrs_response_order_preserves_values_and_unknown_field_order() {
+        let mut object = Obj::new();
+        object.str_nonempty("extensionB", "second");
+        object.num("flags", 1.0);
+        object.set("value", Value::Null);
+        object.str_nonempty("extensionA", "first");
+        object.num("id", 7.0);
+        object.num("flags", 2.0);
+        let Value::Object(fields) = object.build_ordered(&["id", "missing", "flags", "value"]) else { panic!("expected an object") };
+        assert_eq!(fields.keys().map(String::as_str).collect::<Vec<_>>(), ["id", "flags", "value", "extensionB", "extensionA"]);
+        assert_eq!(fields["id"], Value::Number(7.0));
+        assert_eq!(fields["flags"], Value::Number(2.0));
+        assert_eq!(fields["value"], Value::Null);
+        assert_eq!(fields["extensionB"], Value::String("second".into()));
+        assert_eq!(fields["extensionA"], Value::String("first".into()));
+    }
+
+    #[test]
+    fn lintrs_response_order_accepts_empty_objects_and_order() {
+        let Value::Object(empty) = Obj::new().build_ordered(&["id"]) else { panic!("expected an object") };
+        assert!(empty.is_empty());
+        let mut object = Obj::new();
+        object.num("b", 2.0);
+        object.num("a", 1.0);
+        let Value::Object(fields) = object.build_ordered(&[]) else { panic!("expected an object") };
+        assert_eq!(fields.keys().map(String::as_str).collect::<Vec<_>>(), ["b", "a"]);
     }
 }
