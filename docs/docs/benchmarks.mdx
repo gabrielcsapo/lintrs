@@ -33,3 +33,27 @@ import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
 ## Methodology
 
 <BenchmarkMethodology />
+
+The harness runs on macOS (BSD `/usr/bin/time -l`) and Linux (GNU
+`/usr/bin/time`). Run `npm ci`, `cargo fetch --locked`, and
+`npm run build:native` first; Linux also
+needs `patchelf`. `RUNS=7 npm run bench -- --out /tmp/results.json` keeps a
+measurement outside the published results.
+
+Each timed sample records wall time, user and system CPU time, their sum
+(`cpuMs`), and peak RSS in MiB. CPU time includes waited-for child processes
+and can exceed wall time when threads run in parallel. Peak RSS is the
+largest process high-water mark reported by the OS, not simultaneous memory
+summed across the process tree; the child-process transport can therefore
+understate total memory compared with the in-process binding. Compare the
+same transport, machine and dependency versions before and after a change.
+
+The child-process scenario uses `target/release/lintrs`; the native layout
+automatically discovers its adjacent binding. Older harness versions ran
+that native layout for both scenarios and mislabeled the default one as
+child-process. Those historical labels do not establish a transport comparison.
+
+Console rows contain scenario ID, median/min/max wall milliseconds, median
+CPU milliseconds, median peak RSS MiB, and message count. JSON retains every
+sample. Keep profiling off during these measurements, and check diagnostic
+parity separately from speed.

@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { parseTime, timerArgs } from "./measure.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const bench = join(import.meta.dirname, ".work");
@@ -21,10 +22,14 @@ const toolchain = /channel\s*=\s*"([^"]+)"/u.exec(
   readFileSync(join(repo, "rust-toolchain.toml"), "utf8"),
 )[1];
 const runs = Number(process.env.RUNS ?? 7);
+if (!Number.isInteger(runs) || runs < 1)
+  throw new Error("RUNS must be a positive integer");
 const baseEnv = {
   ...process.env,
   PATH: `${node24}:${process.env.PATH}`,
   LINTRS_HOST_DIR: join(repo, "host"),
+  LINTRS_IN_PROCESS_BINDING: undefined,
+  LC_ALL: "C",
 };
 const inProcess = binding => ({
   LINTRS_IN_PROCESS_BINDING: binding,
@@ -69,7 +74,7 @@ const suites = [
         name: "lintrs",
         description:
           "lintrs CLI, default transport (tsrs session in a child process)",
-        command: join(native, "bin/lintrs"),
+        command: join(repo, "target/release/lintrs"),
         args: lintrsArgs("eslint.config.mjs"),
         env: {},
       },
@@ -121,19 +126,18 @@ const suites = [
 ];
 
 function once(s) {
-  const r = spawnSync("/usr/bin/time", ["-l", s.command, ...s.args], {
+  const r = spawnSync("/usr/bin/time", [...timerArgs(), s.command, ...s.args], {
     cwd: target,
     env: { ...baseEnv, ...s.env },
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,
   });
+  if (r.error !== undefined) throw r.error;
   if (r.status !== 1)
     throw new Error(`${s.id} exited ${r.status}\n${r.stderr.slice(-2000)}`);
   const results = JSON.parse(r.stdout);
   return {
-    wallMs: Number(/([\d.]+) real/u.exec(r.stderr)[1]) * 1000,
-    peakRssMB:
-      Number(/(\d+)\s+maximum resident set size/u.exec(r.stderr)[1]) / 2 ** 20,
+    ...parseTime(r.stderr),
     messages: results.reduce((n, f) => n + f.messages.length, 0),
     results,
   };
@@ -176,7 +180,7 @@ function runSuite(suite) {
       const r = once(s);
       samples[s.id].push(r);
       process.stderr.write(
-        `${suite.id} round ${round} ${s.id} ${r.wallMs.toFixed(0)}ms ${r.peakRssMB.toFixed(0)}MB\n`,
+        `${suite.id} round ${round} ${s.id} ${r.wallMs.toFixed(0)}ms wall ${r.cpuMs.toFixed(0)}ms CPU ${r.peakRssMB.toFixed(0)}MB\n`,
       );
     }
   const [baseline, ...others] = suite.scenarios;
@@ -221,6 +225,9 @@ function runSuite(suite) {
       description: s.description,
       messages: samples[s.id][0].messages,
       wallMs: stats(samples[s.id].map(r => r.wallMs)),
+      userMs: stats(samples[s.id].map(r => r.userMs)),
+      systemMs: stats(samples[s.id].map(r => r.systemMs)),
+      cpuMs: stats(samples[s.id].map(r => r.cpuMs)),
       peakRssMB: stats(samples[s.id].map(r => r.peakRssMB)),
     })),
     parity,
@@ -261,7 +268,7 @@ const out = {
     runs,
     warmups: 1,
     interleaved: true,
-    timer: "/usr/bin/time -l (wall-clock 'real' and maximum resident set size)",
+    timer: `/usr/bin/time ${timerArgs().join(" ")} (wall, user/system CPU, maximum resident set size)`,
     cache:
       "ESLint --cache off; lintrs's Rust rule library prebuilt in its cache before timing",
   },
@@ -277,6 +284,7 @@ for (const suite of out.suites)
         s.wallMs.median,
         s.wallMs.min,
         s.wallMs.max,
+        s.cpuMs.median,
         Math.round(s.peakRssMB.median),
         s.messages,
       ]),
