@@ -1,0 +1,47 @@
+docs/bench/parser-threads/README.md
+  s_169c9663f5b04d::t_7ebb6a64f0b92d 1-234
+docs/bench/parser-threads/after.json
+  s_169c9663f5b04d::t_cc18f9722e91c2 1-517
+docs/bench/parser-threads/before.json
+  s_169c9663f5b04d::t_97c097e6aa7ab7 1-516
+docs/bench/parser-threads/compare.mjs
+  s_169c9663f5b04d::t_c38656a110354b 1-72
+docs/bench/parser-threads/contention-control.json
+  s_169c9663f5b04d::t_e0553618cb4478 1-94
+docs/bench/parser-threads/contention-control.mjs
+  s_169c9663f5b04d::t_ad6a433e592663 1-107
+docs/bench/parser-threads/interleaved.json
+  s_169c9663f5b04d::t_e48c194d913510 1-191
+docs/bench/parser-threads/obsidian-scope.json
+  s_169c9663f5b04d::t_2ede6bdc48a1ca 1-133
+docs/bench/parser-threads/untyped.json
+  s_169c9663f5b04d::t_2bdfda894d2b22 1-71
+docs/docs/guide/limitations.md
+  s_169c9663f5b04d::t_910c287477a94b 51-57
+docs/docs/reference/cli.md
+  s_169c9663f5b04d::t_74f22c338e0441 34-39
+docs/docs/reference/env.md
+  s_169c9663f5b04d::t_be0c636e737659 19
+host/engine-workers.test.mjs
+  s_169c9663f5b04d::t_c4af3cdd80b228 97-116
+host/engine.mjs
+  s_169c9663f5b04d::t_6bb2c6c9c410d4 689-690,693-694
+host/parallel.mjs
+  s_169c9663f5b04d::t_b8ffb36d4ee356 155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.9",
+  "base_commit_sha": "e02cbd0174f105953d5616ce11cdfbf59a637104",
+  "prompts": {},
+  "sessions": {
+    "s_169c9663f5b04d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "s_169c9663f5b04d",
+        "model": "unknown"
+      },
+      "human_author": "Gabriel Csapo <gabecsapo@gmail.com>"
+    }
+  }
+}
