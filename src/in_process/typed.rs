@@ -17,6 +17,12 @@ unsafe extern "C" {
     fn napi_get_array_length(env: Env, value: Value, result: *mut u32) -> i32;
     fn napi_get_element(env: Env, value: Value, index: u32, result: *mut Value) -> i32;
     fn napi_get_property(env: Env, value: Value, key: Value, result: *mut Value) -> i32;
+    fn napi_get_named_property(
+        env: Env,
+        value: Value,
+        key: *const c_char,
+        result: *mut Value,
+    ) -> i32;
     fn napi_get_all_property_names(
         env: Env,
         value: Value,
@@ -108,9 +114,10 @@ fn strict_string(env: Env, value: Value) -> Result<String, String> {
         .map_err(|_| "Typed queries reject unpaired UTF-16 surrogates".to_owned())
 }
 
-fn get(env: Env, value: Value, key: &str) -> Result<Value, String> {
+fn get(env: Env, value: Value, key: &std::ffi::CStr) -> Result<Value, String> {
     let mut result = ptr::null_mut();
-    checked(unsafe { napi_get_property(env, value, js_string(env, key)?, &mut result) })?;
+    // SAFETY: The key is null-terminated and the handles belong to this callback's environment.
+    checked(unsafe { napi_get_named_property(env, value, key.as_ptr(), &mut result) })?;
     Ok(result)
 }
 
@@ -127,11 +134,12 @@ fn length(env: Env, value: Value) -> Result<u32, String> {
 }
 
 struct Decoder {
-    ancestors: Vec<Value>,
+    // A container can enter at depth 64; its children then exceed the limit.
+    ancestors: [Value; 65],
+    depth: usize,
     remaining: usize,
     /// `Object.prototype`, looked up on the first non-array object of a call
-    /// rather than once per object (each lookup reads the global and creates
-    /// two key strings).
+    /// rather than once per object.
     plain: Option<Value>,
 }
 
@@ -141,7 +149,7 @@ impl Decoder {
     }
 
     fn decode_kind(&mut self, env: Env, value: Value, kind: i32) -> Result<Json, String> {
-        if self.remaining == 0 || self.ancestors.len() > 64 {
+        if self.remaining == 0 || self.depth > 64 {
             return Err("Typed query input exceeds its size or depth limit".to_owned());
         }
         self.remaining -= 1;
@@ -155,14 +163,15 @@ impl Decoder {
             3 => Ok(Json::Number(number(env, value)?)),
             4 => Ok(Json::String(strict_string(env, value)?)),
             6 => {
-                for ancestor in &self.ancestors {
+                for ancestor in &self.ancestors[..self.depth] {
                     if same(env, *ancestor, value)? {
                         return Err("Typed queries reject cyclic objects".to_owned());
                     }
                 }
-                self.ancestors.push(value);
+                self.ancestors[self.depth] = value;
+                self.depth += 1;
                 let result = self.object(env, value);
-                self.ancestors.pop();
+                self.depth -= 1;
                 result
             }
             _ => Err("Typed queries accept JSON-compatible plain values only".to_owned()),
@@ -177,10 +186,11 @@ impl Decoder {
             if count as usize > self.remaining {
                 return Err("Typed query array exceeds its size limit".to_owned());
             }
-            return (0..count)
-                .map(|index| self.decode(env, element(env, value, index)?))
-                .collect::<Result<Vec<_>, _>>()
-                .map(Json::Array);
+            let mut values = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                values.push(self.decode(env, element(env, value, index)?)?);
+            }
+            return Ok(Json::Array(values));
         }
         let mut prototype = ptr::null_mut();
         checked(unsafe { napi_get_prototype(env, value, &mut prototype) })?;
@@ -190,7 +200,7 @@ impl Decoder {
                 None => {
                     let mut global = ptr::null_mut();
                     checked(unsafe { napi_get_global(env, &mut global) })?;
-                    let plain = get(env, get(env, global, "Object")?, "prototype")?;
+                    let plain = get(env, get(env, global, c"Object")?, c"prototype")?;
                     self.plain = Some(plain);
                     plain
                 }
@@ -224,7 +234,8 @@ impl Decoder {
 
 fn decode(env: Env, value: Value) -> Result<Json, String> {
     Decoder {
-        ancestors: Vec::new(),
+        ancestors: [ptr::null_mut(); 65],
+        depth: 0,
         remaining: 100_000,
         plain: None,
     }
