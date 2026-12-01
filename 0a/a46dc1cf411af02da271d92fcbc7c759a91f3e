@@ -1,0 +1,25 @@
+bench/measure.mjs
+  s_d88391e2006a6d::t_a34467af1d182a 2,8,10-14,19-20,25,36-41
+bench/run.mjs
+  s_d88391e2006a6d::t_499bc97aeae0ee 231-239,297-299
+docs/docs/benchmarks.mdx
+  s_d88391e2006a6d::t_5d031fb9eb1836 44-47,59-64,66-67
+host/bench-time.test.mjs
+  s_d88391e2006a6d::t_5813644bbc8881 9,14-16,28,33-35,70-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.9",
+  "base_commit_sha": "0aa46dc1cf411af02da271d92fcbc7c759a91f3e",
+  "prompts": {},
+  "sessions": {
+    "s_d88391e2006a6d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "s_d88391e2006a6d",
+        "model": "unknown"
+      },
+      "human_author": "Gabriel Csapo <gabecsapo@gmail.com>"
+    }
+  }
+}
