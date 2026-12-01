@@ -62,6 +62,13 @@ sorting their existing map. Warm native-query CPU improved 7.5–22.4%, while
 the full lint benchmark showed no consistent CPU, RSS, or wall-time gain.
 Node-API conversion remains a separate cost.
 
+An [inline response-key comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/inline-response-keys/README.md)
+targets that conversion by keeping the first eight property-name handles
+inside each response encoder. Warm native-query CPU improved 4.5–5.5%, with
+unchanged response digests; wider responses retain a hash-table fallback.
+These targeted measurements do not establish an equivalent whole-linter
+speedup or a memory or contention improvement.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.

@@ -402,6 +402,65 @@ test(
 );
 
 test(
+  "typed result encoding preserves mixed response shapes and field order across calls",
+  { skip: !enabled },
+  t => {
+    const source = `export class Box<T> { constructor(public value: T) {} }
+export const count = 1;
+export const tuple: readonly [number, string] = [1, 'one'];
+export const union: 'left' | 'right' = 'left';
+export const box: Box<number> = new Box(1);
+`;
+    const { session, request, context, file } = fixture(t, source);
+    const locations = ["count =", "tuple:", "union:", "box:"].map(
+      name =>
+        request("getSymbolAtPosition", {
+          ...context,
+          file,
+          position: source.indexOf(name),
+        }).declarations[0],
+    );
+    const params = { ...context, locations };
+    const expected = request("getTypeAtLocations", params);
+    const keys = new Set();
+    const collectKeys = value => {
+      if (value === null || typeof value !== "object") return;
+      if (!Array.isArray(value))
+        for (const key of Object.keys(value)) keys.add(key);
+      for (const child of Object.values(value)) collectKeys(child);
+    };
+    collectKeys(expected);
+    assert.ok(
+      keys.size > 8,
+      "exercise a response with many distinct field names",
+    );
+    for (let round = 0; round < 3; round++) {
+      const actual = session.requestValue("getTypeAtLocations", params);
+      assert.deepEqual(actual, expected);
+      assert.equal(JSON.stringify(actual), JSON.stringify(expected));
+      assert.deepEqual(
+        Object.getOwnPropertyDescriptor(actual[0], "id"),
+        Object.getOwnPropertyDescriptor(expected[0], "id"),
+      );
+      assert.deepEqual(
+        session.requestValue("getTypeAtLocations", {
+          ...context,
+          locations: [locations[1]],
+        }),
+        [expected[1]],
+      );
+      assert.deepEqual(
+        session.requestValue("getTypeAtLocations", {
+          ...context,
+          locations: [],
+        }),
+        [],
+      );
+    }
+  },
+);
+
+test(
   "typed conversion omits undefined fields and rejects unsupported inputs safely",
   { skip: !enabled },
   t => {

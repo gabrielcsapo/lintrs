@@ -1,0 +1,67 @@
+{
+  "revision": "554e72f",
+  "workload": "date-fns v4.1.0 recommendedTypeChecked, 1228 files",
+  "instrumented": true,
+  "binding": {
+    "requestCount": 54502,
+    "totalProcessingTimeMs": 1147.754597000003,
+    "typedArgumentsMs": 331.1016579999953,
+    "typedResultsMs": 515.9766219999973
+  },
+  "checkerMethods": [
+    {
+      "method": "getTypeAtLocations",
+      "calls": 7744,
+      "ms": 857.8341260000075,
+      "computeMs": 522.5540049999994,
+      "crossingMs": 335.2801210000081,
+      "conversionMs": 307.6343109999999,
+      "jsSideMs": 27.64581000000817
+    },
+    {
+      "method": "getTypeOfSymbolAtLocation",
+      "calls": 13916,
+      "ms": 318.2172859999789,
+      "computeMs": 130.5581030000038,
+      "crossingMs": 187.65918299997512,
+      "conversionMs": 161.61878600000549,
+      "jsSideMs": 26.04039699996963
+    },
+    {
+      "method": "lintrsGetContextualTypes",
+      "calls": 2790,
+      "ms": 203.20408200000634,
+      "computeMs": 88.37662199999811,
+      "crossingMs": 114.82746000000823,
+      "conversionMs": 107.33006899999954,
+      "jsSideMs": 7.49739100000869
+    },
+    {
+      "method": "getPropertyOfType",
+      "calls": 6805,
+      "ms": 100.27099300002578,
+      "computeMs": 34.510449999993426,
+      "crossingMs": 65.76054300003236,
+      "conversionMs": 57.30459199998572,
+      "jsSideMs": 8.455951000046639
+    },
+    {
+      "method": "getContextualTypeForArgument",
+      "calls": 6442,
+      "ms": 96.26215200001252,
+      "computeMs": 41.68563900000379,
+      "crossingMs": 54.57651300000873,
+      "conversionMs": 45.996511999978594,
+      "jsSideMs": 8.580001000030137
+    },
+    {
+      "method": "getResolvedSignature",
+      "calls": 3720,
+      "ms": 55.782469999979185,
+      "computeMs": 23.323860999999,
+      "crossingMs": 32.458608999980186,
+      "conversionMs": 27.917182999997806,
+      "jsSideMs": 4.54142599998238
+    }
+  ]
+}
