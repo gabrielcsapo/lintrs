@@ -38,7 +38,11 @@ The harness runs on macOS (BSD `/usr/bin/time -l`) and Linux (GNU
 `/usr/bin/time`). Run `npm ci`, `cargo fetch --locked`, and
 `npm run build:native` first; Linux also
 needs `patchelf`. `RUNS=7 npm run bench -- --out /tmp/results.json` keeps a
-measurement outside the published results.
+measurement outside the published results. Use `--host <directory>` and
+`--native <layout-directory>` to compare saved host or native-layout revisions,
+and `--binary <executable>` for a saved standalone child-process executable.
+Keep that executable outside a native layout so it cannot discover an adjacent
+in-process binding.
 
 Each timed sample records wall time, user and system CPU time, their sum
 (`cpuMs`), average CPU utilization (`cpuPercent = 100 × cpuMs / wallMs`),
@@ -58,7 +62,14 @@ child-process. Those historical labels do not establish a transport comparison.
 
 Involuntary switches record preemptions, a contention signal, not time spent
 waiting for a CPU. Voluntary switches include blocking for I/O and locks.
-Neither alone proves contention: compare the same CPU affinity and workload,
+On Linux, JSON also includes interval deltas from `/sys/fs/cgroup/cpu.pressure`
+when readable (`cpuPressure.someMs` and `fullMs`). These measure time when
+some/all runnable work in that cgroup was stalled for CPU. The cgroup can
+contain other processes: these are environment-level contention signals, not
+per-linter scheduler delay. Unavailable counters are omitted.
+
+Neither switches nor environment pressure alone establishes the cause of a
+slowdown: compare the same CPU affinity and workload,
 and record competing load. Linux scheduler wait-time counters may be disabled;
 report unavailable counters explicitly rather than treating zero as no waiting.
 
