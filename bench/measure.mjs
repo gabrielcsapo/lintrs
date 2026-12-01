@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 export function timerArgs(platform = process.platform) {
   if (platform === "linux") return ["-f", "lintrs-bench %e %U %S %M %c %w"];
   if (platform === "darwin") return ["-l"];
@@ -44,4 +46,23 @@ export function parseTime(stderr, platform = process.platform) {
     cpuMs: userMs + systemMs,
     peakRssMB: Number(rss) / (platform === "linux" ? 1024 : 2 ** 20),
   };
+}
+
+export function parseCpuPressure(text) {
+  const some = /^some .* total=(\d+)$/mu.exec(text)?.[1];
+  const full = /^full .* total=(\d+)$/mu.exec(text)?.[1];
+  if (some === undefined || full === undefined) return undefined;
+  return { someUs: Number(some), fullUs: Number(full) };
+}
+
+export function readCpuPressure() {
+  if (process.platform !== "linux") return undefined;
+  try {
+    return parseCpuPressure(
+      readFileSync("/sys/fs/cgroup/cpu.pressure", "utf8"),
+    );
+  } catch (error) {
+    if (["ENOENT", "EACCES", "EPERM"].includes(error.code)) return undefined;
+    throw error;
+  }
 }

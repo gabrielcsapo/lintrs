@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { parseTime, timerArgs } from "../bench/measure.mjs";
+import { parseTime, timerArgs, parseCpuPressure } from "../bench/measure.mjs";
 
 test("GNU time: seconds and KiB, ignoring linter stderr", () => {
   assert.deepEqual(
@@ -69,4 +69,12 @@ test("installed timer records a process that emits diagnostics and exits 1", () 
   assert.ok(measured.peakRssMB > 0);
   assert.ok(measured.involuntaryContextSwitches >= 0);
   assert.ok(measured.voluntaryContextSwitches >= 0);
+});
+
+test("CPU pressure distinguishes unavailable counters from zero pressure", () => {
+  assert.equal(parseCpuPressure(""), undefined);
+  assert.deepEqual(
+    parseCpuPressure("some avg10=0.00 total=12345\nfull avg10=0.00 total=0\n"),
+    { someUs: 12345, fullUs: 0 },
+  );
 });

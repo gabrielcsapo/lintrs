@@ -4,17 +4,20 @@ import { readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { parseTime, timerArgs } from "./measure.mjs";
+import { parseTime, timerArgs, readCpuPressure } from "./measure.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const bench = join(import.meta.dirname, ".work");
 const target = join(bench, "date-fns");
-const native = join(repo, "target/lintrs-native");
 const { values } = parseArgs({
   options: {
     out: { type: "string", default: join(repo, "docs/bench/results.json") },
+    host: { type: "string", default: join(repo, "host") },
+    native: { type: "string", default: join(repo, "target/lintrs-native") },
+    binary: { type: "string", default: join(repo, "target/release/lintrs") },
   },
 });
+const native = resolve(values.native);
 if (Number(process.versions.node.split(".")[0]) < 24)
   throw new Error("Run the benchmark with Node.js 24 or newer");
 const node24 = dirname(process.execPath);
@@ -27,7 +30,7 @@ if (!Number.isInteger(runs) || runs < 1)
 const baseEnv = {
   ...process.env,
   PATH: `${node24}:${process.env.PATH}`,
-  LINTRS_HOST_DIR: join(repo, "host"),
+  LINTRS_HOST_DIR: resolve(values.host),
   LINTRS_IN_PROCESS_BINDING: undefined,
   LC_ALL: "C",
 };
@@ -74,7 +77,7 @@ const suites = [
         name: "lintrs",
         description:
           "lintrs CLI, default transport (tsrs session in a child process)",
-        command: join(repo, "target/release/lintrs"),
+        command: resolve(values.binary),
         args: lintrsArgs("eslint.config.mjs"),
         env: {},
       },
@@ -126,6 +129,7 @@ const suites = [
 ];
 
 function once(s) {
+  const pressureBefore = readCpuPressure();
   const r = spawnSync("/usr/bin/time", [...timerArgs(), s.command, ...s.args], {
     cwd: target,
     env: { ...baseEnv, ...s.env },
@@ -135,9 +139,18 @@ function once(s) {
   if (r.error !== undefined) throw r.error;
   if (r.status !== 1)
     throw new Error(`${s.id} exited ${r.status}\n${r.stderr.slice(-2000)}`);
+  const pressureAfter = readCpuPressure();
   const results = JSON.parse(r.stdout);
   return {
     ...parseTime(r.stderr),
+    ...(pressureBefore === undefined || pressureAfter === undefined
+      ? {}
+      : {
+          cpuPressure: {
+            someMs: (pressureAfter.someUs - pressureBefore.someUs) / 1000,
+            fullMs: (pressureAfter.fullUs - pressureBefore.fullUs) / 1000,
+          },
+        }),
     messages: results.reduce((n, f) => n + f.messages.length, 0),
     results,
   };
@@ -238,6 +251,14 @@ function runSuite(suite) {
         samples[s.id].map(r => r.voluntaryContextSwitches),
       ),
       peakRssMB: stats(samples[s.id].map(r => r.peakRssMB)),
+      ...(samples[s.id].every(r => r.cpuPressure !== undefined)
+        ? {
+            cpuPressure: {
+              someMs: stats(samples[s.id].map(r => r.cpuPressure.someMs)),
+              fullMs: stats(samples[s.id].map(r => r.cpuPressure.fullMs)),
+            },
+          }
+        : {}),
     })),
     parity,
   };
@@ -278,6 +299,8 @@ const out = {
     warmups: 1,
     interleaved: true,
     timer: `/usr/bin/time ${timerArgs().join(" ")} (wall, user/system CPU, maximum resident set size)`,
+    cpuPressure:
+      "Linux cgroup mount-root CPU PSI deltas when readable; includes other processes in that cgroup",
     cache:
       "ESLint --cache off; lintrs's Rust rule library prebuilt in its cache before timing",
   },
