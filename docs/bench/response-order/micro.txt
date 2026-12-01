@@ -1,0 +1,14 @@
+0 before 493.576
+0 after 189.136
+1 after 189.106
+1 before 492.643
+2 before 494.169
+2 after 188.980
+3 after 189.128
+3 before 494.926
+4 before 494.218
+4 after 189.639
+5 after 189.368
+5 before 494.009
+6 before 494.371
+6 after 189.134

@@ -55,6 +55,13 @@ The default is now one parser thread per worker; an explicit
 This reduces CPU and parser-buffer costs without changing the type-answer
 conversion described above.
 
+A [response-ordering comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/response-order/README.md)
+addresses repeated map rebuilding inside checker responses. Already ordered
+objects now return directly; other objects retain canonical field order by
+sorting their existing map. Warm native-query CPU improved 7.5–22.4%, while
+the full lint benchmark showed no consistent CPU, RSS, or wall-time gain.
+Node-API conversion remains a separate cost.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.
