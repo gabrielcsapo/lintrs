@@ -118,6 +118,13 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
   const { ts } = adapter;
   const byRange = new Map();
   const byKind = new Map();
+  const addRange = (start, node) => {
+    const key = rangeKey(start, node.end);
+    const matches = byRange.get(key);
+    if (matches === undefined) byRange.set(key, node);
+    else if (Array.isArray(matches)) matches.push(node);
+    else byRange.set(key, [matches, node]);
+  };
   const visit = node => {
     let nodes = byKind.get(node.kind);
     if (nodes === undefined) {
@@ -125,23 +132,25 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
       byKind.set(node.kind, nodes);
     }
     nodes.add(node);
-    const starts = new Set([node.getStart()]);
-    if (node.kind === sdk.ast.SyntaxKind.SourceFile) starts.add(0);
-    for (const modifier of node.modifiers ?? []) {
+    const start = node.getStart();
+    addRange(start, node);
+    const modifiers = node.modifiers;
+    const starts = modifiers?.length ? new Set([start]) : undefined;
+    if (node.kind === sdk.ast.SyntaxKind.SourceFile && start !== 0) {
+      addRange(0, node);
+      starts?.add(0);
+    }
+    for (const modifier of modifiers ?? []) {
       if (modifier.kind === sdk.ast.SyntaxKind.Decorator) continue;
       if (
         modifier.kind !== sdk.ast.SyntaxKind.ExportKeyword &&
         modifier.kind !== sdk.ast.SyntaxKind.DefaultKeyword
       )
         break;
-      starts.add(ts.skipTrivia(rawFile.text, modifier.end));
-    }
-    for (const start of starts) {
-      const key = rangeKey(start, node.end);
-      const matches = byRange.get(key);
-      if (matches === undefined) byRange.set(key, node);
-      else if (Array.isArray(matches)) matches.push(node);
-      else byRange.set(key, [matches, node]);
+      const alias = ts.skipTrivia(rawFile.text, modifier.end);
+      if (starts.has(alias)) continue;
+      starts.add(alias);
+      addRange(alias, node);
     }
     node.forEachChild(visit);
   };

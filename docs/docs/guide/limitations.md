@@ -94,6 +94,12 @@ integer offsets into exact numeric keys reduced isolated map-workload CPU
 by 18.0% and retained map heap by 13.7%; large offsets keep a string-key
 fallback. Whole-linter CPU, RSS, wall time, and contention remain inconclusive.
 
+The following [temporary start-set comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/node-map-start-allocation/README.md)
+removes per-node sets when a node has no modifier aliases. Isolated node-map
+CPU improved another 8.1% against the numeric-key parent. Retained map heap
+was unchanged, and complete lint runs did not establish overall CPU, RSS,
+wall-time, or contention gains.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.
