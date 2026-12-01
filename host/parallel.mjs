@@ -152,9 +152,7 @@ export async function lint({
       env.LINTRS_SHARED_SESSION = owner.share();
     }
     if (env.LINTRS_OXLINT_THREADS === undefined)
-      env.LINTRS_OXLINT_THREADS = String(
-        Math.max(1, Math.floor(availableParallelism() / workers)),
-      );
+      env.LINTRS_OXLINT_THREADS = "1";
     const oxlintRequire = createRequire(require.resolve("oxlint/package.json"));
     const bindingName = {
       darwin: `darwin-${process.arch}`,

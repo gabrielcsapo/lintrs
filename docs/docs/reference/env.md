@@ -16,7 +16,7 @@
 
 | Variable                     | Effect                                                                                                                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LINTRS_OXLINT_THREADS`      | Parser threads per worker under `--concurrency`.                                                                                                                                                    |
+| `LINTRS_OXLINT_THREADS`      | Positive parser-thread count per JavaScript worker, including single-worker runs. Default: `1`. Increase explicitly for parser-heavy workloads after comparing CPU, RSS, and wall time.             |
 | `TIMING`                     | `1`, `all` or a count: per-rule timing table on stderr, as ESLint's `TIMING`. See [Profiling rules](/guide/profiling).                                                                              |
 | `LINTRS_TYPE_PROFILE`        | Path to write type-service timings and the per-rule summary (JSON).                                                                                                                                 |
 | `LINTRS_NATIVE_DEBUG`        | `1` logs native-rule dispatch to stderr.                                                                                                                                                            |

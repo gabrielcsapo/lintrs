@@ -48,6 +48,13 @@ ranges overlapped; that change does not establish a speedup or remove the
 result-conversion cost. The report includes full benchmark samples and a
 direct interleaved comparison with byte-identical diagnostics.
 
+A separate [parser-thread comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/parser-threads/README.md)
+found that the single JavaScript worker also paid for excess parser threads.
+The default is now one parser thread per worker; an explicit
+`LINTRS_OXLINT_THREADS` override remains available for parser-heavy workloads.
+This reduces CPU and parser-buffer costs without changing the type-answer
+conversion described above.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.

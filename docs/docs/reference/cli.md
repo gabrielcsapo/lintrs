@@ -31,6 +31,12 @@ lintrs --require-native src                    # CI gate: every enabled rule run
 lintrs --quiet --files-report linted.json src  # coverage list, independent of the output
 ```
 
+Each JavaScript worker uses one parser thread by default.
+`LINTRS_OXLINT_THREADS=<positive count>` overrides it. Extra parser threads
+can help parser-heavy workloads, but add CPU and buffer costs while rules
+execute serially in a worker. Compare wall time, CPU time, peak RSS and
+contention together; see [Benchmarks](/benchmarks).
+
 ## Profiling
 
 Set `TIMING`, as with ESLint, to see where the time goes. The table is
