@@ -42,8 +42,20 @@ them in `nativePlugin({ prebuilt })`. Users need no Rust toolchain or SDK.
 
 With `crate:`, lintrs builds on first use. Needs:
 
-- the **SDK**: `lintrs-sdk-<version>-<target>.tar.gz` extracted next to `lib/`,
-  or `LINTRS_SDK_DIR` (the SDK ships as a release tarball only, not on npm);
+- the **SDK**, the prebuilt metadata rule crates compile against. It must be
+  the same version as lintrs. With npm, install it next to `@lintrs/cli`:
+
+  ```sh
+  npm i -D @lintrs/sdk@<same version as @lintrs/cli>
+  ```
+
+  `@lintrs/sdk` installs the package for your platform
+  (`@lintrs/sdk-darwin-arm64` or `@lintrs/sdk-linux-x64-gnu`, about 90 MB
+  compressed). With a release tarball, extract
+  `lintrs-sdk-<version>-<target>.tar.gz` next to `lib/` instead. lintrs looks
+  in `LINTRS_SDK_DIR`, then next to `lib/`, then for `@lintrs/sdk`, and
+  rejects an SDK whose version differs;
+
 - `cargo` and the fingerprint's `rustc`. With `rustup`, lintrs selects it
   (`RUSTUP_TOOLCHAIN`); install with `rustup toolchain install <version>`.
   Without `rustup`, the `rustc` on `PATH` must match.

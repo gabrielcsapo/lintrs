@@ -9,7 +9,7 @@
 | `LINTRS_TSRS_SDK`           | tsrs `npm/tsrs` SDK directory (with `package.json` and `src/`). Skips auto-detection and Cargo.                   |
 | `LINTRS_NATIVE_HOME`        | Native layout directory (`lib/` with `liblintrs.*` and `liblintrs.node`).                                         |
 | `LINTRS_IN_PROCESS_BINDING` | Absolute path to a `.node` copy of `liblintrs`. Uses the in-process binding, not the pipe.                        |
-| `LINTRS_SDK_DIR`            | Rule-crate SDK directory (`sdk/deps`), instead of `<prefix>/sdk`.                                                 |
+| `LINTRS_SDK_DIR`            | Rule-crate SDK directory (`sdk/deps`). Checked before `<prefix>/sdk` and `@lintrs/sdk`.                           |
 | `LINTRS_CACHE_DIR`          | Cache for source-built rule crates and Node's module compile cache (`node-compile/`). Default: `~/.cache/lintrs`. |
 
 ## Execution

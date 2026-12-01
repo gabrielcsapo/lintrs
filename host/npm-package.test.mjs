@@ -57,6 +57,11 @@ test(
       file => /lintrs-\w+-arm64|lintrs-\w+-x64/u.test(file) && file !== mainTgz,
     );
     assert.ok(mainTgz && platformTgz, `unexpected pack output: ${tgzs}`);
+    const sdkTgz = tgzs.find(file => /lintrs-sdk-\d/u.test(file));
+    const sdkPlatformTgz = tgzs.find(file =>
+      /lintrs-sdk-\w+-(?:arm64|x64)/u.test(file),
+    );
+    assert.ok(sdkTgz && sdkPlatformTgz, `missing SDK packages: ${tgzs}`);
     const platformPackage = `@lintrs/${platformKey()}`;
 
     const dir = mkdtempSync(join(tmpdir(), "lintrs-npm-"));
@@ -203,7 +208,79 @@ pick(true);
     assert.equal(nativeLint.status, 1, nativeLint.stderr);
     assert.match(nativeLint.stdout, /call-returns-union/u);
 
-    // (3) Removing the platform package yields a clear error.
+    // (3) A rule crate built from source, with the SDK from @lintrs/sdk (no
+    // LINTRS_SDK_DIR and no sdk/ next to the runtime). The packages are
+    // unpacked as npm would place them: @lintrs/sdk's optional dependency on
+    // the other platform's SDK cannot resolve offline.
+    for (const [tgz, name] of [
+      [sdkTgz, "@lintrs/sdk"],
+      [sdkPlatformTgz, `@lintrs/sdk-${key}`],
+    ]) {
+      const destination = join(dir, "node_modules", name);
+      mkdirSync(destination, { recursive: true });
+      const untar = command("tar", [
+        "-xzf",
+        tgz,
+        "-C",
+        destination,
+        "--strip-components=1",
+      ]);
+      if (untar.status !== 0) assert.fail(untar.stderr);
+    }
+    const cargo = command("rustup", ["which", "cargo"], { cwd: root });
+    const sourceEnv = {
+      ...env,
+      PATH: `${dirname(cargo.stdout.trim())}:${join(process.env.HOME, ".cargo/bin")}:${env.PATH}`,
+      LINTRS_CACHE_DIR: temporaryDirectory("lintrs-cache-"),
+    };
+    writeFileSync(
+      join(dir, "eslint.config.mjs"),
+      `import { nativePlugin } from "@lintrs/cli/native";
+const example = nativePlugin({ name: "example", rules: ["call-returns-union"],
+  crate: ${JSON.stringify(join(root, "examples/rules/typescript-rust"))} });
+export default [{ files: ["**/*.ts"], plugins: { example },
+ languageOptions: { parserOptions: { projectService: true } },
+ rules: { "example/call-returns-union": "error" } }];
+`,
+    );
+    const sourceLint = command(
+      "npx",
+      ["lintrs", "--config", "eslint.config.mjs", "src"],
+      { cwd: dir, env: sourceEnv },
+    );
+    assert.equal(sourceLint.status, 1, sourceLint.stderr);
+    assert.match(sourceLint.stdout, /call-returns-union/u);
+
+    // (4) An SDK for a different lintrs version is rejected before rustc runs.
+    const sdkManifest = join(
+      dir,
+      `node_modules/@lintrs/sdk-${key}/package.json`,
+    );
+    writeFileSync(
+      sdkManifest,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(sdkManifest, "utf8")),
+        version: "0.0.0-other",
+      }),
+    );
+    const mismatched = command(
+      "npx",
+      ["lintrs", "--config", "eslint.config.mjs", "src"],
+      {
+        cwd: dir,
+        env: {
+          ...sourceEnv,
+          LINTRS_CACHE_DIR: temporaryDirectory("lintrs-cache-"),
+        },
+      },
+    );
+    assert.notEqual(mismatched.status, 0);
+    assert.match(
+      mismatched.stderr,
+      /@lintrs\/sdk-[\w-]+@0\.0\.0-other does not match lintrs [\d.]+; install @lintrs\/sdk@[\d.]+/u,
+    );
+
+    // (5) Removing the platform package yields a clear error.
     // Only the platform package: @lintrs/cli lives in the same scope.
     rmSync(join(dir, `node_modules/${platformPackage}`), {
       recursive: true,
