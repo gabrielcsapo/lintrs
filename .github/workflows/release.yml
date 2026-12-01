@@ -120,3 +120,9 @@ jobs:
           for tgz in ./npm/lintrs-darwin-arm64-*.tgz ./npm/lintrs-linux-x64-gnu-*.tgz ./npm/lintrs-cli-*.tgz; do
             publish "$tgz"
           done
+          # The rule-crate SDK last, so the runtime is out even if these large,
+          # opt-in packages fail. Platform SDKs before @lintrs/sdk, which packs
+          # as lintrs-sdk-<version>.tgz (a digit after "sdk-", unlike them).
+          for tgz in ./npm/lintrs-sdk-darwin-arm64-*.tgz ./npm/lintrs-sdk-linux-x64-gnu-*.tgz ./npm/lintrs-sdk-[0-9]*.tgz; do
+            publish "$tgz"
+          done

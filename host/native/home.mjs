@@ -53,22 +53,67 @@ function lintrsVersion() {
   return "unknown";
 }
 
-// The rule-crate SDK (sdk/deps) ships as a separate tarball; resolve it via
-// LINTRS_SDK_DIR, then <prefix>/sdk next to lib/, then the dev layout.
+// npm layout: rule authors install @lintrs/sdk, whose optional dependency
+// @lintrs/sdk-<target> holds deps/. Resolve it from the project (where it is
+// installed) and from this host, directly (hoisted layouts) or through
+// @lintrs/sdk (pnpm, where the platform package is not hoisted).
+function npmSdk() {
+  const name = `@lintrs/sdk-${targetName()}`;
+  for (const base of [join(process.cwd(), "noop.js"), import.meta.filename]) {
+    const require = createRequire(base);
+    for (const resolveFrom of [
+      () => require,
+      () => createRequire(require.resolve("@lintrs/sdk/package.json")),
+    ]) {
+      let manifest;
+      try {
+        manifest = resolveFrom().resolve(`${name}/package.json`);
+      } catch {
+        continue;
+      }
+      return {
+        name,
+        deps: join(dirname(manifest), "deps"),
+        version: JSON.parse(readFileSync(manifest, "utf8")).version,
+      };
+    }
+  }
+  return undefined;
+}
+
+// The rule-crate SDK (sdk/deps) is not part of the runtime; resolve it via
+// LINTRS_SDK_DIR, then <prefix>/sdk next to lib/ (release tarballs), then the
+// @lintrs/sdk npm package, then the dev layout.
 export function sdkDeps() {
-  const candidates = [
+  const configured = [
     process.env.LINTRS_SDK_DIR && join(process.env.LINTRS_SDK_DIR, "deps"),
     join(nativeHome(), "sdk", "deps"),
-    resolve(import.meta.dirname, "../../target/lintrs-native/sdk/deps"),
   ];
-  for (const candidate of candidates)
+  for (const candidate of configured)
     if (candidate !== undefined && existsSync(candidate)) return candidate;
+  const npm = npmSdk();
+  if (npm !== undefined) {
+    const version = lintrsVersion();
+    // Rule crates link against this exact build, so a different SDK
+    // version would fail later with confusing rustc or ABI errors.
+    if (npm.version !== version)
+      throw new Error(
+        `${npm.name}@${npm.version} does not match lintrs ${version}; ` +
+          `install @lintrs/sdk@${version}`,
+      );
+    if (existsSync(npm.deps)) return npm.deps;
+  }
+  const development = resolve(
+    import.meta.dirname,
+    "../../target/lintrs-native/sdk/deps",
+  );
+  if (existsSync(development)) return development;
   const artifact = `lintrs-sdk-${lintrsVersion()}-${targetName()}.tar.gz`;
   throw new Error(
-    `Compiling rule crates from source needs the lintrs SDK, which is not ` +
-      `installed next to ${nativeLibrary()}. Download ${artifact} for this ` +
-      `lintrs and extract it into ${join(nativeHome(), "sdk")} ` +
-      `(or set LINTRS_SDK_DIR), or use a prebuilt rule package`,
+    `Compiling rule crates from source needs the lintrs SDK. Install it ` +
+      `with npm i -D @lintrs/sdk@${lintrsVersion()}, or download ` +
+      `${artifact} and extract it into ${join(nativeHome(), "sdk")} ` +
+      `(or set LINTRS_SDK_DIR). Prebuilt rule packages need no SDK`,
   );
 }
 

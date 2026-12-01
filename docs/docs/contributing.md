@@ -30,7 +30,7 @@ target/lintrs-native/
 ```
 
 A binary built from the checkout finds the host modules in `host/`. `sdk/` is staged for development only; releases ship it as the
-separate `lintrs-sdk-*` tarball.
+separate `lintrs-sdk-*` tarball and the `@lintrs/sdk` npm packages.
 
 Build a relocatable distribution (`dist/lintrs-<version>-<target>/` and its
 `.tar.gz`):

@@ -24,8 +24,9 @@ npx lintrs --config eslint.config.mjs src
 Grab `lintrs-<version>-<target>.tar.gz` from
 [GitHub Releases](https://github.com/gabrielcsapo/lintrs/releases), extract it
 and put `bin/` on `PATH`, then run `lintrs --config eslint.config.mjs src`.
-To build rule crates from source you also need
-`lintrs-sdk-<version>-<target>.tar.gz` (see
+To build rule crates from source you also need the SDK:
+`npm i -D @lintrs/sdk` alongside `@lintrs/cli`, or
+`lintrs-sdk-<version>-<target>.tar.gz` with a release tarball (see
 [Packaging](./packaging#local-packages)).
 
 ## Next steps

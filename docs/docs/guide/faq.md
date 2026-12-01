@@ -2,8 +2,9 @@
 
 ## Do I need Rust to use lintrs?
 
-No. A lint run needs Node ≥ 24. Cargo, `rustc` and the SDK tarball are needed
-only to [build rule crates from source](./packaging#local-packages).
+No. A lint run needs Node ≥ 24. Cargo, `rustc` and the SDK (`@lintrs/sdk` or
+the release tarball) are needed only to
+[build rule crates from source](./packaging#local-packages).
 
 ## Does it work with typescript-eslint?
 

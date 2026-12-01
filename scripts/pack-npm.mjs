@@ -1,6 +1,8 @@
 // Stages and packs the lintrs npm packages for the CURRENT platform:
 //   dist/npm/lintrs/            the JS host + tsrs SDK + bin/lintrs.js launcher
 //   dist/npm/@lintrs/<target>/  the Rust binary, dylibs and .node binding
+//   dist/npm/@lintrs/sdk-<target>/  the rule-crate SDK (sdk/deps) for this target
+//   dist/npm/@lintrs/sdk/       opt-in SDK installer (optional platform deps)
 // Run `npm run build:native` first so target/lintrs-native exists.
 import { spawnSync } from "node:child_process";
 import {
@@ -167,7 +169,76 @@ writeFileSync(
   JSON.stringify(platformManifest, null, 2) + "\n",
 );
 
-for (const directory of [main, platform]) {
+// ---- Rule-crate SDK: @lintrs/sdk and @lintrs/sdk-<platform> ----
+// Only rule authors compiling crates from source need it, so it is a
+// separate, opt-in package. The platform package must match the runtime
+// exactly; host/native/home.mjs checks its version.
+const sdkPlatformName = `@lintrs/sdk-${platformDir.split("/")[1]}`;
+const sdkPlatform = join(out, sdkPlatformName);
+mkdirSync(sdkPlatform, { recursive: true });
+cpSync(join(native, "sdk/deps"), join(sdkPlatform, "deps"), {
+  recursive: true,
+});
+for (const file of ["LICENSE", "NOTICE"])
+  cpSync(join(root, file), join(sdkPlatform, file));
+writeFileSync(
+  join(sdkPlatform, "package.json"),
+  JSON.stringify(
+    {
+      ...platformManifest,
+      name: sdkPlatformName,
+      description: `lintrs rule-crate SDK for ${platformDir.split("/")[1]}`,
+      files: ["deps", "NOTICE"],
+    },
+    null,
+    2,
+  ) + "\n",
+);
+const sdkMain = join(out, "@lintrs/sdk");
+mkdirSync(sdkMain, { recursive: true });
+for (const file of ["LICENSE", "NOTICE"])
+  cpSync(join(root, file), join(sdkMain, file));
+writeFileSync(
+  join(sdkMain, "README.md"),
+  `# @lintrs/sdk
+
+The SDK for compiling lintrs native rule crates from source. Install it with
+the same version as \`@lintrs/cli\`:
+
+\`\`\`sh
+npm i -D @lintrs/sdk@${version}
+\`\`\`
+
+Prebuilt rule packages do not need it. See
+https://gabrielcsapo.github.io/lintrs/guide/packaging.
+`,
+);
+writeFileSync(
+  join(sdkMain, "package.json"),
+  JSON.stringify(
+    {
+      name: "@lintrs/sdk",
+      version,
+      description:
+        "lintrs rule-crate SDK (installs the package for this platform)",
+      license: "MIT",
+      repository: {
+        type: "git",
+        url: "https://github.com/gabrielcsapo/lintrs",
+      },
+      homepage: "https://gabrielcsapo.github.io/lintrs/guide/packaging",
+      files: ["README.md", "NOTICE"],
+      optionalDependencies: {
+        "@lintrs/sdk-darwin-arm64": version,
+        "@lintrs/sdk-linux-x64-gnu": version,
+      },
+    },
+    null,
+    2,
+  ) + "\n",
+);
+
+for (const directory of [main, platform, sdkPlatform, sdkMain]) {
   const packed = command("npm", ["pack", "--pack-destination", out], {
     cwd: directory,
   }).trim();
