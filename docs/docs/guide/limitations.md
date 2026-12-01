@@ -42,6 +42,12 @@ building objects for the answers rules actually use, not to its proxies
 (replacing them with classes would save under 1%), so incremental tuning
 narrows the gap without closing it.
 
+[Sharing adapter proxy handlers](https://github.com/gabrielcsapo/lintrs/tree/main/docs/bench/shared-handlers)
+reduced peak RSS by about 2% in a date-fns comparison. CPU and wall-time
+ranges overlapped; that change does not establish a speedup or remove the
+result-conversion cost. The report includes full benchmark samples and a
+direct interleaved comparison with byte-identical diagnostics.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.

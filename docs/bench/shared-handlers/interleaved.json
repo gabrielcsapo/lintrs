@@ -1,0 +1,137 @@
+{
+  "rounds": 9,
+  "warmups": 1,
+  "diagnosticSha256": "be5de954b08192b4fb07c8ea86743ca166f7f038a8c9f6e4cef25d6c4936a19a",
+  "samples": {
+    "base": [
+      {
+        "wallMs": 7050,
+        "userMs": 9190,
+        "systemMs": 840,
+        "cpuMs": 10030,
+        "peakRssMB": 749.8984375
+      },
+      {
+        "wallMs": 6970,
+        "userMs": 9280,
+        "systemMs": 910,
+        "cpuMs": 10190,
+        "peakRssMB": 769.85546875
+      },
+      {
+        "wallMs": 6850,
+        "userMs": 9320,
+        "systemMs": 820,
+        "cpuMs": 10140,
+        "peakRssMB": 784.92578125
+      },
+      {
+        "wallMs": 6950,
+        "userMs": 9270,
+        "systemMs": 970,
+        "cpuMs": 10240,
+        "peakRssMB": 759.86328125
+      },
+      {
+        "wallMs": 7020,
+        "userMs": 9510,
+        "systemMs": 930,
+        "cpuMs": 10440,
+        "peakRssMB": 753.7265625
+      },
+      {
+        "wallMs": 7040,
+        "userMs": 9230,
+        "systemMs": 920,
+        "cpuMs": 10150,
+        "peakRssMB": 738.5703125
+      },
+      {
+        "wallMs": 6920,
+        "userMs": 9100,
+        "systemMs": 890,
+        "cpuMs": 9990,
+        "peakRssMB": 790.33203125
+      },
+      {
+        "wallMs": 6940,
+        "userMs": 9180,
+        "systemMs": 900,
+        "cpuMs": 10080,
+        "peakRssMB": 779.26171875
+      },
+      {
+        "wallMs": 7010,
+        "userMs": 9560,
+        "systemMs": 900,
+        "cpuMs": 10460,
+        "peakRssMB": 764.77734375
+      }
+    ],
+    "candidate": [
+      {
+        "wallMs": 6920,
+        "userMs": 8990,
+        "systemMs": 900,
+        "cpuMs": 9890,
+        "peakRssMB": 749.39453125
+      },
+      {
+        "wallMs": 7180,
+        "userMs": 9520,
+        "systemMs": 850,
+        "cpuMs": 10370,
+        "peakRssMB": 748.453125
+      },
+      {
+        "wallMs": 6840,
+        "userMs": 8910,
+        "systemMs": 900,
+        "cpuMs": 9810,
+        "peakRssMB": 747.8984375
+      },
+      {
+        "wallMs": 6850,
+        "userMs": 9300,
+        "systemMs": 900,
+        "cpuMs": 10200,
+        "peakRssMB": 754.5390625
+      },
+      {
+        "wallMs": 7010,
+        "userMs": 9520,
+        "systemMs": 940,
+        "cpuMs": 10460,
+        "peakRssMB": 753.05859375
+      },
+      {
+        "wallMs": 6790,
+        "userMs": 8790,
+        "systemMs": 840,
+        "cpuMs": 9630,
+        "peakRssMB": 748.30078125
+      },
+      {
+        "wallMs": 6940,
+        "userMs": 9340,
+        "systemMs": 920,
+        "cpuMs": 10260,
+        "peakRssMB": 744.95703125
+      },
+      {
+        "wallMs": 6780,
+        "userMs": 8870,
+        "systemMs": 920,
+        "cpuMs": 9790,
+        "peakRssMB": 755.18359375
+      },
+      {
+        "wallMs": 6960,
+        "userMs": 9380,
+        "systemMs": 850,
+        "cpuMs": 10230,
+        "peakRssMB": 753.98046875
+      }
+    ]
+  }
+}
