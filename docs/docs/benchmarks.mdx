@@ -41,7 +41,10 @@ needs `patchelf`. `RUNS=7 npm run bench -- --out /tmp/results.json` keeps a
 measurement outside the published results.
 
 Each timed sample records wall time, user and system CPU time, their sum
-(`cpuMs`), and peak RSS in MiB. CPU time includes waited-for child processes
+(`cpuMs`), average CPU utilization (`cpuPercent = 100 × cpuMs / wallMs`),
+voluntary/involuntary context switches, and peak RSS in MiB. Utilization can
+exceed 100% (one fully occupied logical CPU); zero-duration timer samples
+record null utilization and are excluded from its summary. CPU time includes waited-for child processes
 and can exceed wall time when threads run in parallel. Peak RSS is the
 largest process high-water mark reported by the OS, not simultaneous memory
 summed across the process tree; the child-process transport can therefore
@@ -53,7 +56,14 @@ automatically discovers its adjacent binding. Older harness versions ran
 that native layout for both scenarios and mislabeled the default one as
 child-process. Those historical labels do not establish a transport comparison.
 
+Involuntary switches record preemptions, a contention signal, not time spent
+waiting for a CPU. Voluntary switches include blocking for I/O and locks.
+Neither alone proves contention: compare the same CPU affinity and workload,
+and record competing load. Linux scheduler wait-time counters may be disabled;
+report unavailable counters explicitly rather than treating zero as no waiting.
+
 Console rows contain scenario ID, median/min/max wall milliseconds, median
-CPU milliseconds, median peak RSS MiB, and message count. JSON retains every
+CPU milliseconds, median CPU percent, median involuntary and voluntary
+switch counts, median peak RSS MiB, and message count. JSON retains every
 sample. Keep profiling off during these measurements, and check diagnostic
 parity separately from speed.
