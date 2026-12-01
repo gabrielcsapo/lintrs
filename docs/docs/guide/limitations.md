@@ -69,6 +69,12 @@ unchanged response digests; wider responses retain a hash-table fallback.
 These targeted measurements do not establish an equivalent whole-linter
 speedup or a memory or contention improvement.
 
+[Reserving mandatory type-response fields](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/type-response-capacity/README.md)
+reduces another allocation cost while constructing checker answers. Batched
+warm native-query CPU improved 3.3–4.0%; single-response calls were
+inconclusive. This remains incremental conversion work, with the adapter
+and the rest of lint execution still contributing to the total.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.
