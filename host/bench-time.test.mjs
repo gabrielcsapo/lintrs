@@ -6,11 +6,14 @@ import { parseTime, timerArgs } from "../bench/measure.mjs";
 test("GNU time: seconds and KiB, ignoring linter stderr", () => {
   assert.deepEqual(
     parseTime(
-      "warning\nCommand exited with non-zero status 1\nlintrs-bench 1.25 2.10 0.15 524288\n",
+      "warning\nCommand exited with non-zero status 1\nlintrs-bench 1.25 2.10 0.15 524288 17 31\n",
       "linux",
     ),
     {
       wallMs: 1250,
+      cpuPercent: 180,
+      involuntaryContextSwitches: 17,
+      voluntaryContextSwitches: 31,
       userMs: 2100,
       systemMs: 150,
       cpuMs: 2250,
@@ -22,11 +25,14 @@ test("GNU time: seconds and KiB, ignoring linter stderr", () => {
 test("BSD time: seconds and bytes", () => {
   assert.deepEqual(
     parseTime(
-      "warning\n        1.25 real         2.10 user         0.15 sys\n   536870912  maximum resident set size\n",
+      "warning\n        1.25 real         2.10 user         0.15 sys\n   536870912  maximum resident set size\n 17 involuntary context switches\n 31 voluntary context switches\n",
       "darwin",
     ),
     {
       wallMs: 1250,
+      cpuPercent: 180,
+      involuntaryContextSwitches: 17,
+      voluntaryContextSwitches: 31,
       userMs: 2100,
       systemMs: 150,
       cpuMs: 2250,
@@ -61,4 +67,6 @@ test("installed timer records a process that emits diagnostics and exits 1", () 
   assert.ok(measured.wallMs >= 0);
   assert.ok(measured.cpuMs >= 0);
   assert.ok(measured.peakRssMB > 0);
+  assert.ok(measured.involuntaryContextSwitches >= 0);
+  assert.ok(measured.voluntaryContextSwitches >= 0);
 });

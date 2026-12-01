@@ -228,6 +228,15 @@ function runSuite(suite) {
       userMs: stats(samples[s.id].map(r => r.userMs)),
       systemMs: stats(samples[s.id].map(r => r.systemMs)),
       cpuMs: stats(samples[s.id].map(r => r.cpuMs)),
+      cpuPercent: stats(
+        samples[s.id].map(r => r.cpuPercent).filter(value => value !== null),
+      ),
+      involuntaryContextSwitches: stats(
+        samples[s.id].map(r => r.involuntaryContextSwitches),
+      ),
+      voluntaryContextSwitches: stats(
+        samples[s.id].map(r => r.voluntaryContextSwitches),
+      ),
       peakRssMB: stats(samples[s.id].map(r => r.peakRssMB)),
     })),
     parity,
@@ -285,6 +294,9 @@ for (const suite of out.suites)
         s.wallMs.min,
         s.wallMs.max,
         s.cpuMs.median,
+        s.cpuPercent.median,
+        s.involuntaryContextSwitches.median,
+        s.voluntaryContextSwitches.median,
         Math.round(s.peakRssMB.median),
         s.messages,
       ]),
