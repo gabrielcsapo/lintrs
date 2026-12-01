@@ -1,0 +1,62 @@
+[
+  {
+    "threads": "default",
+    "wallMs": 12310,
+    "cpuPercent": 385.9463850528026,
+    "involuntaryContextSwitches": 13354,
+    "voluntaryContextSwitches": 83236,
+    "userMs": 34110,
+    "systemMs": 13400,
+    "cpuMs": 47510,
+    "peakRssMB": 8933.92578125,
+    "somePressureMs": 357.698
+  },
+  {
+    "threads": "4",
+    "wallMs": 16840,
+    "cpuPercent": 263.65795724465556,
+    "involuntaryContextSwitches": 248,
+    "voluntaryContextSwitches": 17508,
+    "userMs": 32170,
+    "systemMs": 12230,
+    "cpuMs": 44400,
+    "peakRssMB": 8879.30859375,
+    "somePressureMs": 10.84
+  },
+  {
+    "threads": "8",
+    "wallMs": 13370,
+    "cpuPercent": 340.91249065071054,
+    "involuntaryContextSwitches": 484,
+    "voluntaryContextSwitches": 37535,
+    "userMs": 33030,
+    "systemMs": 12550,
+    "cpuMs": 45580,
+    "peakRssMB": 8837.79296875,
+    "somePressureMs": 20.967
+  },
+  {
+    "threads": "2",
+    "wallMs": 25900,
+    "cpuPercent": 168.6872586872587,
+    "involuntaryContextSwitches": 288,
+    "voluntaryContextSwitches": 10170,
+    "userMs": 31710,
+    "systemMs": 11980,
+    "cpuMs": 43690,
+    "peakRssMB": 8855.98046875,
+    "somePressureMs": 8.736
+  },
+  {
+    "threads": "1",
+    "wallMs": 40230,
+    "cpuPercent": 105.19512801391997,
+    "involuntaryContextSwitches": 347,
+    "voluntaryContextSwitches": 6891,
+    "userMs": 30370,
+    "systemMs": 11950,
+    "cpuMs": 42320,
+    "peakRssMB": 8860.9609375,
+    "somePressureMs": 10.341
+  }
+]

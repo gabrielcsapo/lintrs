@@ -75,6 +75,7 @@ test("TIMING reports per-rule time on stderr without changing results", t => {
   assert.match(timed.stderr, /^Configuration load\s+\|/mu);
   assert.match(timed.stderr, /^File configuration\s+\|/mu);
   assert.match(timed.stderr, /^Type services setup\s+\|/mu);
+  assert.match(timed.stderr, /^Project release\s+\|/mu);
   // Typed rules go through the adapter; its entries are labelled.
   assert.match(timed.stderr, /^Adapter entry\s+\|/mu);
   assert.match(
@@ -105,6 +106,7 @@ test("TIMING merges --concurrency worker threads", t => {
   assert.ok(rows.has("@typescript-eslint/await-thenable"), timed.stderr);
   assert.match(timed.stderr, /^Configuration load\s+\|/mu);
   assert.match(timed.stderr, /^File configuration\s+\|/mu);
+  assert.match(timed.stderr, /^Project release\s+\|/mu);
 });
 
 test("LINTRS_TYPE_PROFILE gains the per-rule timing summary", t => {
@@ -140,9 +142,19 @@ test("LINTRS_TYPE_PROFILE gains the per-rule timing summary", t => {
     "File configuration",
     "Inline configuration",
     "Type service initialization",
+    "Project release",
   ]) {
     const phase = profile.timing.phases.find(row => row.phase === name);
     assert.ok(phase?.totalMs > 0, `${name} is timed`);
   }
   assert.ok(profile.timing.wallMs >= profile.timing.attributedMs);
+  const release = profile.timing.phases.find(
+    row => row.phase === "Project release",
+  );
+  assert.equal(
+    release.topCheckerMethods.find(method => method.method === "release")
+      ?.calls,
+    1,
+    "the project is released once and charged to its own phase",
+  );
 });

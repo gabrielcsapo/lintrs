@@ -1,0 +1,329 @@
+{
+  "consumerRevision": "private",
+  "nativeVersion": "0.0.9",
+  "beforeHostRevision": "c3b85e1",
+  "runs": 1,
+  "warmups": 0,
+  "flags": {
+    "concurrency": "off",
+    "TIMING": "all",
+    "LINTRS_TYPE_PROFILE": true
+  },
+  "fileCount": 44,
+  "diagnosticSha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+  "coverageSha256": "ba72cf8d9ef96c9ef964db09fd5b3c70854ede9e0d815098d924405f4549d242",
+  "samples": {
+    "before": {
+      "exitCode": 0,
+      "wallMs": 11591.918232,
+      "attributedMs": 11079.427896999536,
+      "rulesMs": 459.89890299952975,
+      "phases": [
+        {
+          "phase": "Project build",
+          "totalMs": 5318.62996,
+          "ownMs": 2.9945410000000265,
+          "checkerMs": 5258.667081,
+          "crossingMs": 56.62643299999945,
+          "checkerCalls": 2,
+          "topCheckerMethods": [
+            {
+              "method": "createSnapshot",
+              "calls": 1,
+              "ms": 5315.062809999999,
+              "computeMs": 5258.60506,
+              "crossingMs": 56.45774999999958,
+              "conversionMs": 11.69512399999985,
+              "jsSideMs": 44.76262599999973
+            },
+            {
+              "method": "initialize",
+              "calls": 1,
+              "ms": 0.23070400000005975,
+              "computeMs": 0.06202099999999999,
+              "crossingMs": 0.16868300000005976,
+              "conversionMs": 0.014440000000000008,
+              "jsSideMs": 0.15424300000005975
+            }
+          ]
+        },
+        {
+          "phase": "Configuration load",
+          "totalMs": 2545.766269,
+          "ownMs": 2545.766269,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Outside rules",
+          "totalMs": 2066.9599580000013,
+          "ownMs": 0,
+          "checkerMs": 2066.889107,
+          "crossingMs": 0.07085100000131206,
+          "checkerCalls": 1,
+          "topCheckerMethods": [
+            {
+              "method": "release",
+              "calls": 1,
+              "ms": 2066.9599580000013,
+              "computeMs": 2066.889107,
+              "crossingMs": 0.07085100000131206,
+              "conversionMs": 0.011540000000422879,
+              "jsSideMs": 0.05931100000088918
+            }
+          ]
+        },
+        {
+          "phase": "File configuration",
+          "totalMs": 316.23268899999994,
+          "ownMs": 316.23268899999994,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Type services setup",
+          "totalMs": 147.05675599999995,
+          "ownMs": 36.82506000000103,
+          "checkerMs": 76.289761,
+          "crossingMs": 33.94193499999892,
+          "checkerCalls": 1,
+          "topCheckerMethods": [
+            {
+              "method": "getSourceFileNames",
+              "calls": 1,
+              "ms": 110.23169599999892,
+              "computeMs": 76.289761,
+              "crossingMs": 33.94193499999892,
+              "conversionMs": 9.033889999999701,
+              "jsSideMs": 24.90804499999922
+            }
+          ]
+        },
+        {
+          "phase": "Type service initialization",
+          "totalMs": 94.12730200000033,
+          "ownMs": 94.12730200000033,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Host imports",
+          "totalMs": 77.51977600000001,
+          "ownMs": 77.51977600000001,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Native rules (Rust): dispatch",
+          "totalMs": 27.962033000005576,
+          "ownMs": 1.1632320000117033,
+          "checkerMs": 14.674069999998537,
+          "crossingMs": 12.124730999995336,
+          "checkerCalls": 43,
+          "topCheckerMethods": [
+            {
+              "method": "lintrsRunNativeRules",
+              "calls": 43,
+              "ms": 72.61455799999385,
+              "computeMs": 60.48982699999851,
+              "crossingMs": 12.124730999995336,
+              "conversionMs": 10.146147000003111,
+              "jsSideMs": 1.9785839999922246
+            }
+          ]
+        },
+        {
+          "phase": "Configuration scoping",
+          "totalMs": 23.840188000000126,
+          "ownMs": 23.840188000000126,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Inline configuration",
+          "totalMs": 0.9400449999998273,
+          "ownMs": 0.9400449999998273,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "File discovery",
+          "totalMs": 0.49401799999986906,
+          "ownMs": 0.49401799999986906,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        }
+      ]
+    },
+    "after": {
+      "exitCode": 0,
+      "wallMs": 11517.449967,
+      "attributedMs": 11094.606602999915,
+      "rulesMs": 455.7821859999164,
+      "phases": [
+        {
+          "phase": "Project build",
+          "totalMs": 5101.269914,
+          "ownMs": 3.2253829999999653,
+          "checkerMs": 5034.475455,
+          "crossingMs": 63.22625000000062,
+          "checkerCalls": 2,
+          "topCheckerMethods": [
+            {
+              "method": "createSnapshot",
+              "calls": 1,
+              "ms": 5097.42701,
+              "computeMs": 5034.422004999999,
+              "crossingMs": 63.00500500000089,
+              "conversionMs": 11.466881000001194,
+              "jsSideMs": 51.5381239999997
+            },
+            {
+              "method": "initialize",
+              "calls": 1,
+              "ms": 0.2746950000000652,
+              "computeMs": 0.05345,
+              "crossingMs": 0.2212450000000652,
+              "conversionMs": 0.010132000000000002,
+              "jsSideMs": 0.2111130000000652
+            }
+          ]
+        },
+        {
+          "phase": "Configuration load",
+          "totalMs": 2821.3027150000003,
+          "ownMs": 2821.3027150000003,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Project release",
+          "totalMs": 2079.496808,
+          "ownMs": 1.4872739999991609,
+          "checkerMs": 2077.944123,
+          "crossingMs": 0.06541100000049482,
+          "checkerCalls": 1,
+          "topCheckerMethods": [
+            {
+              "method": "release",
+              "calls": 1,
+              "ms": 2078.0095340000007,
+              "computeMs": 2077.944123,
+              "crossingMs": 0.06541100000049482,
+              "conversionMs": 0.011939999999412976,
+              "jsSideMs": 0.05347100000108185
+            }
+          ]
+        },
+        {
+          "phase": "File configuration",
+          "totalMs": 319.119811,
+          "ownMs": 319.119811,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Type services setup",
+          "totalMs": 139.77739099999962,
+          "ownMs": 35.5422039999994,
+          "checkerMs": 71.12284900000031,
+          "crossingMs": 33.11233799999991,
+          "checkerCalls": 1,
+          "topCheckerMethods": [
+            {
+              "method": "getSourceFileNames",
+              "calls": 1,
+              "ms": 104.23518700000022,
+              "computeMs": 71.12284900000031,
+              "crossingMs": 33.11233799999991,
+              "conversionMs": 8.732093999999961,
+              "jsSideMs": 24.380243999999948
+            }
+          ]
+        },
+        {
+          "phase": "Host imports",
+          "totalMs": 74.12670299999999,
+          "ownMs": 74.12670299999999,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Type service initialization",
+          "totalMs": 57.500074999999924,
+          "ownMs": 57.500074999999924,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Native rules (Rust): dispatch",
+          "totalMs": 26.380769999998257,
+          "ownMs": 1.1530020000100194,
+          "checkerMs": 13.793253000001052,
+          "crossingMs": 11.434514999987186,
+          "checkerCalls": 43,
+          "topCheckerMethods": [
+            {
+              "method": "lintrsRunNativeRules",
+              "calls": 43,
+              "ms": 69.38417999998819,
+              "computeMs": 57.949665000001005,
+              "crossingMs": 11.434514999987186,
+              "conversionMs": 9.79234600000109,
+              "jsSideMs": 1.6421689999860973
+            }
+          ]
+        },
+        {
+          "phase": "Configuration scoping",
+          "totalMs": 18.43552600000021,
+          "ownMs": 18.43552600000021,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "Inline configuration",
+          "totalMs": 0.9251259999996364,
+          "ownMs": 0.9251259999996364,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        },
+        {
+          "phase": "File discovery",
+          "totalMs": 0.48957800000016505,
+          "ownMs": 0.48957800000016505,
+          "checkerMs": 0,
+          "crossingMs": 0,
+          "checkerCalls": 0,
+          "topCheckerMethods": []
+        }
+      ]
+    }
+  }
+}

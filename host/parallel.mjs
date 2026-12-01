@@ -219,7 +219,10 @@ export async function lint({
     return results;
   } finally {
     await Promise.all(threads.map(worker => worker.terminate()));
-    owner?.close();
+    if (owner !== undefined) {
+      if (profile === undefined) owner.close();
+      else profile.phase("Project release", () => owner.close());
+    }
     if (scratch !== undefined)
       rmSync(scratch, { recursive: true, force: true });
   }
