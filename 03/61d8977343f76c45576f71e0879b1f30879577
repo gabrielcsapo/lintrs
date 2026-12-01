@@ -1,0 +1,37 @@
+docs/bench/project-release/README.md
+  s_7bcacef4b46642::t_cc75d345bd6105 1-146
+docs/bench/project-release/after.json
+  s_7bcacef4b46642::t_ebe9e3b0d34064 1-519
+docs/bench/project-release/attribution.json
+  s_7bcacef4b46642::t_80f7891f25afcd 1-329
+docs/bench/project-release/before.json
+  s_7bcacef4b46642::t_e146b1115fb2fc 1-485
+docs/bench/project-release/compiler-thread-sweep.json
+  s_7bcacef4b46642::t_230fdf29dfe782 1-62
+docs/bench/project-release/stock-parity.json
+  s_7bcacef4b46642::t_03a891601d1d31 1-16
+docs/docs/guide/profiling.md
+  s_7bcacef4b46642::t_59ccfaa9c5ab36 90-105,110-117
+host/parallel.mjs
+  s_7bcacef4b46642::t_8387224bd604f6 222-225
+host/timing.test.mjs
+  s_7bcacef4b46642::t_4ae72ae1efa75c 78,109,145,151-159
+host/type-services.mjs
+  s_7bcacef4b46642::t_15875b1e6cd48f 360-364
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.9",
+  "base_commit_sha": "0361d8977343f76c45576f71e0879b1f30879577",
+  "prompts": {},
+  "sessions": {
+    "s_7bcacef4b46642": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "s_7bcacef4b46642",
+        "model": "unknown"
+      },
+      "human_author": "Gabriel Csapo <gabecsapo@gmail.com>"
+    }
+  }
+}
