@@ -514,6 +514,80 @@ test(
 );
 
 test(
+  "typed input decoding keeps depth bounds, shared values, and reentrant calls independent",
+  { skip: !enabled },
+  t => {
+    const { session, context } = fixture(t);
+    const expected = session.requestValue("getStringType", context);
+    let deepest = [];
+    for (let depth = 0; depth < 63; depth++) deepest = [deepest];
+    assert.deepEqual(
+      session.requestValue("getStringType", { ...context, deepest }),
+      expected,
+    );
+    assert.throws(
+      () =>
+        session.requestValue("getStringType", {
+          ...context,
+          deepest: [deepest],
+        }),
+      /depth limit/u,
+    );
+
+    const shared = { value: 1 };
+    const values = [shared, shared];
+    assert.deepEqual(
+      session.requestValue("getStringType", { ...context, values }),
+      expected,
+    );
+    values.push(values);
+    assert.throws(
+      () => session.requestValue("getStringType", { ...context, values }),
+      /cyclic/u,
+    );
+
+    const oversized = Array(100_000);
+    Object.defineProperty(oversized, 0, {
+      get() {
+        throw new Error("oversized element must not be read");
+      },
+    });
+    assert.throws(
+      () => session.requestValue("getStringType", { ...context, oversized }),
+      /array exceeds its size limit/u,
+    );
+
+    let entered = 0;
+    assert.deepEqual(
+      session.requestValue("getStringType", {
+        ...context,
+        get nested() {
+          entered++;
+          assert.deepEqual(
+            session.requestValue("getStringType", context),
+            expected,
+          );
+          return { shared, values: [shared, shared] };
+        },
+      }),
+      expected,
+    );
+    assert.equal(entered, 1);
+    assert.throws(
+      () =>
+        session.requestValue("getStringType", {
+          ...context,
+          get nested() {
+            throw new Error("input getter failed");
+          },
+        }),
+      /input getter failed/u,
+    );
+    assert.deepEqual(session.requestValue("getStringType", context), expected);
+  },
+);
+
+test(
   "typed conversion preserves short and long UTF-16 strings across buffer boundaries",
   { skip: !enabled },
   t => {

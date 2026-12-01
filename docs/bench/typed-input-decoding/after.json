@@ -1,0 +1,879 @@
+{
+  "generatedAt": "2026-12-01T20:13:35.256Z",
+  "machine": {
+    "cpu": "AMD EPYC 9R14",
+    "cores": 16,
+    "memoryGB": 123,
+    "os": "Linux 7.0.0-1018-aws x64"
+  },
+  "versions": {
+    "node": "v24.22.3",
+    "lintrs": "ec56e1a+working-tree",
+    "eslint": "9.39.5",
+    "typescript-eslint": "8.72.2",
+    "typescript": "5.9.3",
+    "oxlint": "1.83.0",
+    "tsrs": "c21a36ef"
+  },
+  "target": {
+    "repo": "https://github.com/date-fns/date-fns",
+    "ref": "v4.1.0",
+    "commit": "313b902b9a72c64501074db9bc2b9897d2db5140"
+  },
+  "method": {
+    "runs": 5,
+    "warmups": 1,
+    "interleaved": true,
+    "timer": "/usr/bin/time -f lintrs-bench %e %U %S %M %c %w (wall, user/system CPU, maximum resident set size)",
+    "cpuPressure": "Linux cgroup mount-root CPU PSI deltas when readable; includes other processes in that cgroup",
+    "cache": "ESLint --cache off; lintrs's Rust rule library prebuilt in its cache before timing"
+  },
+  "suites": [
+    {
+      "id": "typescript-eslint",
+      "title": "typescript-eslint recommendedTypeChecked",
+      "description": "An existing typed ESLint config, unchanged.",
+      "config": "typescript-eslint recommendedTypeChecked on src/**/*.ts (tests excluded), parserOptions.project",
+      "baseline": "eslint",
+      "files": 1228,
+      "scenarios": [
+        {
+          "id": "eslint",
+          "name": "ESLint",
+          "description": "eslint CLI, no cache",
+          "messages": 581,
+          "wallMs": {
+            "median": 6000,
+            "min": 5880,
+            "max": 6110,
+            "samples": [
+              6110,
+              5880,
+              6080,
+              6000,
+              5960
+            ]
+          },
+          "userMs": {
+            "median": 9790,
+            "min": 9530,
+            "max": 10340,
+            "samples": [
+              10340,
+              9530,
+              9790,
+              9740,
+              9870
+            ]
+          },
+          "systemMs": {
+            "median": 890,
+            "min": 870,
+            "max": 1080,
+            "samples": [
+              1080,
+              890,
+              870,
+              870,
+              890
+            ]
+          },
+          "cpuMs": {
+            "median": 10660,
+            "min": 10420,
+            "max": 11420,
+            "samples": [
+              11420,
+              10420,
+              10660,
+              10610,
+              10760
+            ]
+          },
+          "cpuPercent": {
+            "median": 177.2108843537415,
+            "min": 175.32894736842107,
+            "max": 186.90671031096565,
+            "samples": [
+              186.90671031096565,
+              177.2108843537415,
+              175.32894736842107,
+              176.83333333333334,
+              180.53691275167785
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 72,
+            "min": 69,
+            "max": 87,
+            "samples": [
+              69,
+              87,
+              78,
+              70,
+              72
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 18706,
+            "min": 18482,
+            "max": 18978,
+            "samples": [
+              18978,
+              18599,
+              18819,
+              18482,
+              18706
+            ]
+          },
+          "peakRssMB": {
+            "median": 1026.2734375,
+            "min": 986.65625,
+            "max": 1411.87890625,
+            "samples": [
+              1411.87890625,
+              1026.2734375,
+              1027.28125,
+              986.65625,
+              989.265625
+            ]
+          },
+          "cpuPressure": {
+            "someMs": {
+              "median": 4.853,
+              "min": 4.063,
+              "max": 8.275,
+              "samples": [
+                8.275,
+                5.332,
+                4.261,
+                4.063,
+                4.853
+              ]
+            },
+            "fullMs": {
+              "median": 3.954,
+              "min": 3.499,
+              "max": 6.071,
+              "samples": [
+                6.071,
+                3.954,
+                3.917,
+                3.499,
+                4.682
+              ]
+            }
+          }
+        },
+        {
+          "id": "lintrs",
+          "name": "lintrs",
+          "description": "lintrs CLI, default transport (tsrs session in a child process)",
+          "messages": 581,
+          "wallMs": {
+            "median": 8600,
+            "min": 8550,
+            "max": 8670,
+            "samples": [
+              8550,
+              8670,
+              8600,
+              8670,
+              8600
+            ]
+          },
+          "userMs": {
+            "median": 9140,
+            "min": 8860,
+            "max": 9220,
+            "samples": [
+              8860,
+              9120,
+              9140,
+              9220,
+              9210
+            ]
+          },
+          "systemMs": {
+            "median": 1920,
+            "min": 1900,
+            "max": 1990,
+            "samples": [
+              1900,
+              1920,
+              1900,
+              1940,
+              1990
+            ]
+          },
+          "cpuMs": {
+            "median": 11040,
+            "min": 10760,
+            "max": 11200,
+            "samples": [
+              10760,
+              11040,
+              11040,
+              11160,
+              11200
+            ]
+          },
+          "cpuPercent": {
+            "median": 128.37209302325581,
+            "min": 125.84795321637428,
+            "max": 130.2325581395349,
+            "samples": [
+              125.84795321637428,
+              127.33564013840831,
+              128.37209302325581,
+              128.719723183391,
+              130.2325581395349
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 1077,
+            "min": 944,
+            "max": 4136,
+            "samples": [
+              1340,
+              4136,
+              1033,
+              1077,
+              944
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 201996,
+            "min": 201306,
+            "max": 202596,
+            "samples": [
+              201306,
+              201775,
+              202178,
+              201996,
+              202596
+            ]
+          },
+          "peakRssMB": {
+            "median": 527.51953125,
+            "min": 526.71875,
+            "max": 533.0390625,
+            "samples": [
+              526.859375,
+              527.51953125,
+              526.71875,
+              528.20703125,
+              533.0390625
+            ]
+          },
+          "cpuPressure": {
+            "someMs": {
+              "median": 45.115,
+              "min": 36.796,
+              "max": 52.807,
+              "samples": [
+                48.753,
+                52.807,
+                45.115,
+                44.544,
+                36.796
+              ]
+            },
+            "fullMs": {
+              "median": 39.794,
+              "min": 32.904,
+              "max": 40.428,
+              "samples": [
+                39.794,
+                36.543,
+                40.428,
+                40.015,
+                32.904
+              ]
+            }
+          }
+        },
+        {
+          "id": "lintrs-in-process",
+          "name": "lintrs (in-process)",
+          "description": "lintrs CLI with the in-process Node-API binding",
+          "messages": 581,
+          "wallMs": {
+            "median": 6410,
+            "min": 6340,
+            "max": 6510,
+            "samples": [
+              6410,
+              6510,
+              6350,
+              6490,
+              6340
+            ]
+          },
+          "userMs": {
+            "median": 7890,
+            "min": 7830,
+            "max": 8060.000000000001,
+            "samples": [
+              7880,
+              8060.000000000001,
+              7890,
+              7970,
+              7830
+            ]
+          },
+          "systemMs": {
+            "median": 800,
+            "min": 720,
+            "max": 870,
+            "samples": [
+              830,
+              760,
+              720,
+              870,
+              800
+            ]
+          },
+          "cpuMs": {
+            "median": 8710,
+            "min": 8610,
+            "max": 8840,
+            "samples": [
+              8710,
+              8820,
+              8610,
+              8840,
+              8630
+            ]
+          },
+          "cpuPercent": {
+            "median": 135.8814352574103,
+            "min": 135.48387096774192,
+            "max": 136.20955315870572,
+            "samples": [
+              135.8814352574103,
+              135.48387096774192,
+              135.59055118110237,
+              136.20955315870572,
+              136.1198738170347
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 1116,
+            "min": 574,
+            "max": 1487,
+            "samples": [
+              970,
+              1293,
+              1487,
+              574,
+              1116
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 8781,
+            "min": 8419,
+            "max": 9375,
+            "samples": [
+              9375,
+              8692,
+              8781,
+              8419,
+              9234
+            ]
+          },
+          "peakRssMB": {
+            "median": 627.23828125,
+            "min": 613.74609375,
+            "max": 630.35546875,
+            "samples": [
+              627.23828125,
+              626.76171875,
+              627.4921875,
+              630.35546875,
+              613.74609375
+            ]
+          },
+          "cpuPressure": {
+            "someMs": {
+              "median": 10.305,
+              "min": 7.362,
+              "max": 11.557,
+              "samples": [
+                10.305,
+                11.557,
+                7.362,
+                8.205,
+                10.596
+              ]
+            },
+            "fullMs": {
+              "median": 4.446,
+              "min": 3.19,
+              "max": 5.284,
+              "samples": [
+                5.284,
+                3.313,
+                4.446,
+                4.508,
+                3.19
+              ]
+            }
+          }
+        }
+      ],
+      "parity": {
+        "lintrs": {
+          "onlyBaseline": 0,
+          "onlyThis": 0,
+          "messageTextDifferences": 3,
+          "examples": [
+            {
+              "location": "locale/_lib/buildLocalizeFn/index.ts:29:49:@typescript-eslint/no-redundant-type-constituents",
+              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
+              "lintrs": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
+            },
+            {
+              "location": "locale/_lib/buildLocalizeFn/index.ts:44:45:@typescript-eslint/no-redundant-type-constituents",
+              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
+              "lintrs": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
+            },
+            {
+              "location": "locale/types.ts:225:38:@typescript-eslint/no-redundant-type-constituents",
+              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
+              "lintrs": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
+            }
+          ]
+        },
+        "lintrs-in-process": {
+          "onlyBaseline": 0,
+          "onlyThis": 0,
+          "messageTextDifferences": 3,
+          "examples": [
+            {
+              "location": "locale/_lib/buildLocalizeFn/index.ts:29:49:@typescript-eslint/no-redundant-type-constituents",
+              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
+              "lintrs-in-process": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
+            },
+            {
+              "location": "locale/_lib/buildLocalizeFn/index.ts:44:45:@typescript-eslint/no-redundant-type-constituents",
+              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
+              "lintrs-in-process": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
+            },
+            {
+              "location": "locale/types.ts:225:38:@typescript-eslint/no-redundant-type-constituents",
+              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
+              "lintrs-in-process": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "custom-typed-rule",
+      "title": "One custom typed rule: JS vs Rust",
+      "description": "A single rule that asks the checker for the type of every call expression and reports unions, written once in JS and once in Rust.",
+      "config": "bench/call-returns-union on src/**/*.ts (tests excluded), parserOptions.project",
+      "baseline": "eslint-js",
+      "files": 1228,
+      "scenarios": [
+        {
+          "id": "eslint-js",
+          "name": "ESLint (JS rule)",
+          "description": "eslint CLI running the JS rule",
+          "messages": 355,
+          "wallMs": {
+            "median": 4170,
+            "min": 4130,
+            "max": 4230,
+            "samples": [
+              4170,
+              4130,
+              4230,
+              4170,
+              4230
+            ]
+          },
+          "userMs": {
+            "median": 7120,
+            "min": 6960,
+            "max": 7460,
+            "samples": [
+              7120,
+              7100,
+              7460,
+              6960,
+              7210
+            ]
+          },
+          "systemMs": {
+            "median": 770,
+            "min": 760,
+            "max": 810,
+            "samples": [
+              800,
+              810,
+              760,
+              770,
+              770
+            ]
+          },
+          "cpuMs": {
+            "median": 7920,
+            "min": 7730,
+            "max": 8220,
+            "samples": [
+              7920,
+              7910,
+              8220,
+              7730,
+              7980
+            ]
+          },
+          "cpuPercent": {
+            "median": 189.92805755395682,
+            "min": 185.37170263788968,
+            "max": 194.32624113475177,
+            "samples": [
+              189.92805755395682,
+              191.52542372881356,
+              194.32624113475177,
+              185.37170263788968,
+              188.65248226950357
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 57,
+            "min": 42,
+            "max": 65,
+            "samples": [
+              65,
+              65,
+              57,
+              49,
+              42
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 16079,
+            "min": 15927,
+            "max": 16264,
+            "samples": [
+              16264,
+              15987,
+              15927,
+              16079,
+              16207
+            ]
+          },
+          "peakRssMB": {
+            "median": 921.41015625,
+            "min": 917.15625,
+            "max": 985.2421875,
+            "samples": [
+              926.73828125,
+              985.2421875,
+              917.15625,
+              919.32421875,
+              921.41015625
+            ]
+          },
+          "cpuPressure": {
+            "someMs": {
+              "median": 4.66,
+              "min": 3.47,
+              "max": 9.4,
+              "samples": [
+                5.277,
+                4.66,
+                3.47,
+                9.4,
+                4.124
+              ]
+            },
+            "fullMs": {
+              "median": 3.806,
+              "min": 3.278,
+              "max": 6.399,
+              "samples": [
+                5.014,
+                3.806,
+                3.278,
+                6.399,
+                3.787
+              ]
+            }
+          }
+        },
+        {
+          "id": "lintrs-js",
+          "name": "lintrs (JS rule)",
+          "description": "lintrs in-process running the same JS rule",
+          "messages": 362,
+          "wallMs": {
+            "median": 1620,
+            "min": 1590,
+            "max": 1840,
+            "samples": [
+              1750,
+              1590,
+              1840,
+              1590,
+              1620
+            ]
+          },
+          "userMs": {
+            "median": 1870,
+            "min": 1750,
+            "max": 1910,
+            "samples": [
+              1910,
+              1750,
+              1870,
+              1800,
+              1870
+            ]
+          },
+          "systemMs": {
+            "median": 550,
+            "min": 520,
+            "max": 620,
+            "samples": [
+              620,
+              550,
+              520,
+              550,
+              560
+            ]
+          },
+          "cpuMs": {
+            "median": 2390,
+            "min": 2300,
+            "max": 2530,
+            "samples": [
+              2530,
+              2300,
+              2390,
+              2350,
+              2430
+            ]
+          },
+          "cpuPercent": {
+            "median": 144.65408805031444,
+            "min": 129.8913043478261,
+            "max": 150,
+            "samples": [
+              144.57142857142858,
+              144.65408805031444,
+              129.8913043478261,
+              147.79874213836476,
+              150
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 917,
+            "min": 717,
+            "max": 1889,
+            "samples": [
+              917,
+              908,
+              1889,
+              717,
+              964
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 5716,
+            "min": 5148,
+            "max": 6205,
+            "samples": [
+              5148,
+              5654,
+              5716,
+              6205,
+              5918
+            ]
+          },
+          "peakRssMB": {
+            "median": 397.67578125,
+            "min": 396.57421875,
+            "max": 399.52734375,
+            "samples": [
+              399.52734375,
+              398.6796875,
+              397.546875,
+              396.57421875,
+              397.67578125
+            ]
+          },
+          "cpuPressure": {
+            "someMs": {
+              "median": 4.087,
+              "min": 3.71,
+              "max": 5.269,
+              "samples": [
+                4.087,
+                3.962,
+                4.278,
+                3.71,
+                5.269
+              ]
+            },
+            "fullMs": {
+              "median": 1.606,
+              "min": 1.073,
+              "max": 2.039,
+              "samples": [
+                1.804,
+                1.606,
+                1.31,
+                1.073,
+                2.039
+              ]
+            }
+          }
+        },
+        {
+          "id": "lintrs-rust",
+          "name": "lintrs (Rust rule)",
+          "description": "lintrs in-process running the rule written in Rust (library already built and cached)",
+          "messages": 362,
+          "wallMs": {
+            "median": 950,
+            "min": 940,
+            "max": 960,
+            "samples": [
+              950,
+              940,
+              960,
+              950,
+              960
+            ]
+          },
+          "userMs": {
+            "median": 970,
+            "min": 940,
+            "max": 990,
+            "samples": [
+              970,
+              940,
+              990,
+              940,
+              990
+            ]
+          },
+          "systemMs": {
+            "median": 440,
+            "min": 390,
+            "max": 520,
+            "samples": [
+              520,
+              410,
+              450,
+              440,
+              390
+            ]
+          },
+          "cpuMs": {
+            "median": 1380,
+            "min": 1350,
+            "max": 1490,
+            "samples": [
+              1490,
+              1350,
+              1440,
+              1380,
+              1380
+            ]
+          },
+          "cpuPercent": {
+            "median": 145.26315789473685,
+            "min": 143.61702127659575,
+            "max": 156.8421052631579,
+            "samples": [
+              156.8421052631579,
+              143.61702127659575,
+              150,
+              145.26315789473685,
+              143.75
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 889,
+            "min": 130,
+            "max": 2420,
+            "samples": [
+              130,
+              2076,
+              889,
+              840,
+              2420
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 1916,
+            "min": 1703,
+            "max": 2888,
+            "samples": [
+              1703,
+              2155,
+              1916,
+              2888,
+              1890
+            ]
+          },
+          "peakRssMB": {
+            "median": 309.76171875,
+            "min": 307.9765625,
+            "max": 310.33203125,
+            "samples": [
+              307.9765625,
+              307.99609375,
+              309.76171875,
+              309.99609375,
+              310.33203125
+            ]
+          },
+          "cpuPressure": {
+            "someMs": {
+              "median": 5.274,
+              "min": 1.228,
+              "max": 5.888,
+              "samples": [
+                1.228,
+                5.274,
+                5.888,
+                2.7,
+                5.404
+              ]
+            },
+            "fullMs": {
+              "median": 0.557,
+              "min": 0.399,
+              "max": 1.405,
+              "samples": [
+                0.537,
+                1.405,
+                0.931,
+                0.399,
+                0.557
+              ]
+            }
+          }
+        }
+      ],
+      "parity": {
+        "lintrs-js": {
+          "onlyBaseline": 0,
+          "onlyThis": 7,
+          "messageTextDifferences": 0
+        },
+        "lintrs-rust": {
+          "onlyBaseline": 0,
+          "onlyThis": 7,
+          "messageTextDifferences": 0
+        }
+      }
+    }
+  ]
+}

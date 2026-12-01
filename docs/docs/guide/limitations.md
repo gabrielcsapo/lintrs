@@ -75,6 +75,12 @@ warm native-query CPU improved 3.3–4.0%; single-response calls were
 inconclusive. This remains incremental conversion work, with the adapter
 and the rest of lint execution still contributing to the total.
 
+A [typed-input decoding comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/typed-input-decoding/README.md)
+addresses argument conversion with bounded inline ancestor storage, named
+prototype lookups, and validated array reservation. Argument-conversion
+medians improved 8.3–12.5% in warm native queries; total query CPU improved
+0.9–1.9%. This does not establish an equivalent whole-linter gain.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.
