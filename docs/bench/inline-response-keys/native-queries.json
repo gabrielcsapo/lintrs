@@ -1,0 +1,459 @@
+{
+  "rounds": 7,
+  "warmupsPerBatch": 100,
+  "rowsPerSize": 128000,
+  "samples": {
+    "before": [
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 984.648657,
+          "cpuMs": 988.939,
+          "computeMs": 412.3237469999108,
+          "argumentsMs": 279.36218399999956,
+          "resultsMs": 261.7012940000004,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 334.132435,
+          "cpuMs": 334.173,
+          "computeMs": 121.11496499999339,
+          "argumentsMs": 43.228214000013566,
+          "resultsMs": 166.27112200000795,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 302.399081,
+          "cpuMs": 302.462,
+          "computeMs": 108.81463199999962,
+          "argumentsMs": 40.742088000000706,
+          "resultsMs": 151.10549399999843,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 1001.8244810000001,
+          "cpuMs": 1006.121,
+          "computeMs": 431.4024089999312,
+          "argumentsMs": 274.33701399998125,
+          "resultsMs": 265.9330570000134,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 332.90510100000006,
+          "cpuMs": 332.941,
+          "computeMs": 120.41236499999701,
+          "argumentsMs": 43.598279000015964,
+          "resultsMs": 165.4024670000037,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 304.495445,
+          "cpuMs": 304.564,
+          "computeMs": 107.58123099999807,
+          "argumentsMs": 40.32835999999992,
+          "resultsMs": 154.89960900000193,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 1002.871898,
+          "cpuMs": 1007.254,
+          "computeMs": 435.5871479999313,
+          "argumentsMs": 274.6826869999891,
+          "resultsMs": 260.93078299999263,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 329.7825720000001,
+          "cpuMs": 329.864,
+          "computeMs": 120.61431099999174,
+          "argumentsMs": 42.96328800001726,
+          "resultsMs": 162.64539500000143,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 299.73434699999984,
+          "cpuMs": 299.811,
+          "computeMs": 107.81739900000161,
+          "argumentsMs": 40.3020010000003,
+          "resultsMs": 149.88087399999978,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 999.721659,
+          "cpuMs": 1003.763,
+          "computeMs": 432.5090799999344,
+          "argumentsMs": 270.29121799999484,
+          "resultsMs": 265.8883530000084,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 330.74407899999983,
+          "cpuMs": 330.813,
+          "computeMs": 120.53472999999082,
+          "argumentsMs": 42.77791300001422,
+          "resultsMs": 163.84008400000198,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 300.74943499999995,
+          "cpuMs": 300.825,
+          "computeMs": 106.95797500000151,
+          "argumentsMs": 40.59365600000183,
+          "resultsMs": 151.47556499999774,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 1005.073619,
+          "cpuMs": 1009.129,
+          "computeMs": 436.7974169999275,
+          "argumentsMs": 273.11638399999134,
+          "resultsMs": 263.57642900001537,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 330.6373870000002,
+          "cpuMs": 330.672,
+          "computeMs": 120.23761699998721,
+          "argumentsMs": 43.239185000018665,
+          "resultsMs": 163.57689500000248,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 299.101584,
+          "cpuMs": 299.147,
+          "computeMs": 107.8132139999991,
+          "argumentsMs": 40.43139600000063,
+          "resultsMs": 149.13019999999875,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 1010.260683,
+          "cpuMs": 1014.515,
+          "computeMs": 437.4186069999188,
+          "argumentsMs": 275.97938499999714,
+          "resultsMs": 266.0173569999997,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 333.262463,
+          "cpuMs": 333.32,
+          "computeMs": 120.77012999998988,
+          "argumentsMs": 43.69694900001912,
+          "resultsMs": 165.19476900000234,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 301.0402080000001,
+          "cpuMs": 301.082,
+          "computeMs": 106.89134800000102,
+          "argumentsMs": 40.298737999999844,
+          "resultsMs": 152.1322810000015,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 1023.6498730000001,
+          "cpuMs": 1027.367,
+          "computeMs": 448.466907999926,
+          "argumentsMs": 278.73390800000004,
+          "resultsMs": 265.03241300001065,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 334.42992700000013,
+          "cpuMs": 334.406,
+          "computeMs": 121.3921089999966,
+          "argumentsMs": 43.85850000001642,
+          "resultsMs": 165.58624300000434,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 301.73209900000006,
+          "cpuMs": 301.8,
+          "computeMs": 106.91961800000195,
+          "argumentsMs": 40.575746000000606,
+          "resultsMs": 152.55500100000006,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ]
+    ],
+    "after": [
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 928.287928,
+          "cpuMs": 932.695,
+          "computeMs": 401.75638499990106,
+          "argumentsMs": 277.74444799999725,
+          "resultsMs": 218.44772899997176,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 310.263999,
+          "cpuMs": 310.313,
+          "computeMs": 120.94546099999206,
+          "argumentsMs": 42.66154000001586,
+          "resultsMs": 143.29043000000897,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 287.5230119999999,
+          "cpuMs": 287.594,
+          "computeMs": 110.39538699999764,
+          "argumentsMs": 40.45250900000042,
+          "resultsMs": 134.98637099999968,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 957.36192,
+          "cpuMs": 961.532,
+          "computeMs": 438.35497599993494,
+          "argumentsMs": 277.84913499999783,
+          "resultsMs": 211.20629499997818,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 321.19301400000006,
+          "cpuMs": 321.216,
+          "computeMs": 126.65437000000009,
+          "argumentsMs": 43.720716000016864,
+          "resultsMs": 147.39460999999687,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 286.77042499999993,
+          "cpuMs": 286.833,
+          "computeMs": 110.30223800000124,
+          "argumentsMs": 40.423118000000215,
+          "resultsMs": 134.3625350000006,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 948.9791650000001,
+          "cpuMs": 953.031,
+          "computeMs": 435.4933639999244,
+          "argumentsMs": 273.9804750000008,
+          "resultsMs": 210.06373999995947,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 313.49975599999993,
+          "cpuMs": 313.53,
+          "computeMs": 123.99384799999558,
+          "argumentsMs": 42.517478000018855,
+          "resultsMs": 143.59520700000732,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 286.2119049999999,
+          "cpuMs": 286.249,
+          "computeMs": 109.78255499999818,
+          "argumentsMs": 40.0967339999998,
+          "resultsMs": 134.6147099999999,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 948.915567,
+          "cpuMs": 953.274,
+          "computeMs": 428.77045099993404,
+          "argumentsMs": 274.90378399999867,
+          "resultsMs": 215.33892099995063,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 314.592539,
+          "cpuMs": 314.639,
+          "computeMs": 122.6281360000005,
+          "argumentsMs": 42.76365000001607,
+          "resultsMs": 145.7284970000002,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 289.1082489999999,
+          "cpuMs": 289.152,
+          "computeMs": 110.15424799999823,
+          "argumentsMs": 39.498580000000516,
+          "resultsMs": 137.83251899999965,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 946.609184,
+          "cpuMs": 950.68,
+          "computeMs": 428.413370999913,
+          "argumentsMs": 273.9165969999999,
+          "resultsMs": 215.01527399994106,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 314.990324,
+          "cpuMs": 315.022,
+          "computeMs": 123.17057099999414,
+          "argumentsMs": 44.37962400001817,
+          "resultsMs": 144.05946300001028,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 287.5086939999999,
+          "cpuMs": 287.556,
+          "computeMs": 109.56033999999738,
+          "argumentsMs": 40.83696600000053,
+          "resultsMs": 135.4315820000004,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 975.214982,
+          "cpuMs": 979.499,
+          "computeMs": 448.6475929999282,
+          "argumentsMs": 277.3162619999988,
+          "resultsMs": 217.78984899995973,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 314.65280000000007,
+          "cpuMs": 314.709,
+          "computeMs": 123.63314599999376,
+          "argumentsMs": 42.717522000015265,
+          "resultsMs": 144.7481570000028,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 287.84800300000006,
+          "cpuMs": 287.936,
+          "computeMs": 109.35914599999751,
+          "argumentsMs": 40.490353000000084,
+          "resultsMs": 136.3348129999997,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ],
+      [
+        {
+          "size": 1,
+          "iterations": 128000,
+          "wallMs": 952.141104,
+          "cpuMs": 956.47,
+          "computeMs": 436.58425899992847,
+          "argumentsMs": 276.8123959999957,
+          "resultsMs": 209.13463799995807,
+          "digest": "348a26e0bb773a3e9ae2a98392d3a3babac1f93b94ee9f2cbbabc10ff0ca90b0"
+        },
+        {
+          "size": 16,
+          "iterations": 8000,
+          "wallMs": 313.54999699999985,
+          "cpuMs": 313.608,
+          "computeMs": 123.40081499999485,
+          "argumentsMs": 43.13529700001641,
+          "resultsMs": 143.44000800000933,
+          "digest": "c4faa6f52f40aa34fdfe2f4161f321c579d07862ca0534b502f810ccd7ab7780"
+        },
+        {
+          "size": 128,
+          "iterations": 1000,
+          "wallMs": 287.712937,
+          "cpuMs": 287.802,
+          "computeMs": 110.51186499999778,
+          "argumentsMs": 41.921992999999304,
+          "resultsMs": 133.56225299999932,
+          "digest": "b5259babe8992f038645fdb55c59c8ed9aa215a311bb2b6ebc40aa33dfb5926b"
+        }
+      ]
+    ]
+  }
+}

@@ -235,14 +235,23 @@ fn decode(env: Env, value: Value) -> Result<Json, String> {
 /// objects (types, symbols, nodes), so each distinct key is created once per
 /// result, as an internalized property key, and reused for every object.
 /// Handles stay valid for the whole callback: no handle scope closes inside.
+/// Small responses keep keys inline; wider responses retain hashed lookup.
 struct Encoder<'a> {
     env: Env,
-    keys: HashMap<&'a str, Value>,
+    keys: [Option<(&'a str, Value)>; 8],
+    overflow: HashMap<&'a str, Value>,
 }
 
 impl<'a> Encoder<'a> {
     fn key(&mut self, key: &'a str) -> Result<Value, String> {
-        if let Some(handle) = self.keys.get(key) {
+        for entry in &self.keys {
+            match entry {
+                Some((name, handle)) if *name == key => return Ok(*handle),
+                None => break,
+                _ => {}
+            }
+        }
+        if let Some(handle) = self.overflow.get(key) {
             return Ok(*handle);
         }
         let mut handle = ptr::null_mut();
@@ -250,7 +259,11 @@ impl<'a> Encoder<'a> {
         checked(unsafe {
             node_api_create_property_key_utf8(self.env, key.as_ptr().cast(), key.len(), &mut handle)
         })?;
-        self.keys.insert(key, handle);
+        if let Some(entry) = self.keys.iter_mut().find(|entry| entry.is_none()) {
+            *entry = Some((key, handle));
+        } else {
+            self.overflow.insert(key, handle);
+        }
         Ok(handle)
     }
 
@@ -297,7 +310,8 @@ impl<'a> Encoder<'a> {
 fn encode(env: Env, value: &Json) -> Result<Value, String> {
     Encoder {
         env,
-        keys: HashMap::new(),
+        keys: [None; 8],
+        overflow: HashMap::new(),
     }
     .value(value)
 }
