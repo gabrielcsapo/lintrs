@@ -86,6 +86,28 @@ test("duplicate range starts do not create ambiguous entries", () => {
   assert.equal(forward.get({ type: "Program", range: [0, 100] }), rawFile);
 });
 
+test("modifier aliases skip decorators and stop at other modifiers", () => {
+  const exported = node("Identifier", 2, 19);
+  exported.modifiers = [
+    { kind: SyntaxKind.Decorator, end: 4 },
+    { kind: SyntaxKind.ExportKeyword, end: 7 },
+    { kind: SyntaxKind.DefaultKeyword, end: 11 },
+    { kind: SyntaxKind.Identifier, end: 13 },
+    { kind: SyntaxKind.ExportKeyword, end: 15 },
+  ];
+  const { esTreeNodeToTSNodeMap: forward } = fixture([exported]);
+  for (const start of [2, 7, 11])
+    assert.equal(
+      forward.get({ type: "Identifier", range: [start, 19] }),
+      exported,
+    );
+  for (const start of [4, 13, 15])
+    assert.equal(
+      forward.has({ type: "Identifier", range: [start, 19] }),
+      false,
+    );
+});
+
 test("node-kind indexes keep traversal order and missing lookups stay optional", () => {
   const first = node("Identifier", 2, 4);
   const middle = node("NumericLiteral", 5, 6);
