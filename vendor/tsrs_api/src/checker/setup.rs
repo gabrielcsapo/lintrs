@@ -307,26 +307,27 @@ pub(crate) fn compact_symbol_reference(host: &dyn CheckerHost, symbol: P<Symbol>
 
 /// Go package-level `newTypeResponse(t, id)` (everything except symbol/alias symbol/mapped/tuple labels).
 fn type_response_base(t: P<Type>, id: u32) -> Obj {
-    // Every type emits six fields, before any type-specific additions.
+    // Every type emits at least six fields.
     let mut o = Obj::with_capacity(6);
     o.num("id", id as f64);
     let flags = t.flags();
     o.num("flags", flags.bits() as f64);
-    let mut value = Value::Null;
-    let mut object_flags = 0u32;
-    let mut is_tuple = false;
+    let value = if flags.intersects(TypeFlags::Freshable) && flags.intersects(TypeFlags::Literal) {
+        super::json::literal_value_to_json(t.as_literal_type().value())
+    } else { Value::Null };
+    let object_flags = if flags.intersects(TypeFlags::Object) { t.object_flags().bits() } else { 0 };
+    let is_tuple = flags.intersects(TypeFlags::Object) && tsrs_checker::is_tuple_type_exported(t);
+    // encoding/json v2 `omitempty` only drops empty JSON values (null, "", [], {}): uint32 0 and false
+    // are emitted (pinned Go always sends objectFlags, isTupleType and isThisType).
+    o.num("objectFlags", object_flags as f64);
+    o.set("isTupleType", Value::Bool(is_tuple));
+    o.set("value", value);
     let mut target = 0u32;
-    let mut late = Obj::new();
     if flags.intersects(TypeFlags::Freshable) {
         let lit = t.as_literal_type();
-        if flags.intersects(TypeFlags::Literal) {
-            value = super::json::literal_value_to_json(lit.value());
-        }
-        late.nonzero("freshType", lit.fresh_type().map_or(0.0, |f| f.id().0 as f64));
-        late.nonzero("regularType", lit.regular_type().map_or(0.0, |r| r.id().0 as f64));
+        o.nonzero("freshType", lit.fresh_type().map_or(0.0, |f| f.id().0 as f64));
+        o.nonzero("regularType", lit.regular_type().map_or(0.0, |r| r.id().0 as f64));
     } else if flags.intersects(TypeFlags::Object) {
-        object_flags = t.object_flags().bits();
-        is_tuple = tsrs_checker::is_tuple_type_exported(t);
         let of = t.object_flags();
         if of.intersects(ObjectFlags::Reference) {
             if tsrs_checker::is_tuple_type_target(t) {
@@ -334,19 +335,19 @@ fn type_response_base(t: P<Type>, id: u32) -> Obj {
                 // `elementFlags` is `omitempty`: an empty tuple target omits it (fixedLength/readonly are pointers).
                 let element_flags = tuple.element_flags();
                 if !element_flags.is_empty() {
-                    late.set("elementFlags", Value::Array(element_flags.iter().map(|f| Value::Number(f.bits() as f64)).collect()));
+                    o.set("elementFlags", Value::Array(element_flags.iter().map(|f| Value::Number(f.bits() as f64)).collect()));
                 }
-                late.num("fixedLength", tuple.fixed_length() as f64);
-                late.set("readonly", Value::Bool(tuple.is_readonly()));
+                o.num("fixedLength", tuple.fixed_length() as f64);
+                o.set("readonly", Value::Bool(tuple.is_readonly()));
             }
             target = t.target().map_or(0, |x| x.id().0);
         }
         if of.intersects(ObjectFlags::ClassOrInterface) {
             let iface = t.as_interface_type();
-            late.ids("typeParameters", iface.type_parameters().iter().map(|x| x.id().0 as f64));
-            late.ids("outerTypeParameters", iface.outer_type_parameters().iter().map(|x| x.id().0 as f64));
-            late.ids("localTypeParameters", iface.local_type_parameters().iter().map(|x| x.id().0 as f64));
-            late.nonzero("thisType", iface.this_type().map_or(0.0, |x| x.id().0 as f64));
+            o.ids("typeParameters", iface.type_parameters().iter().map(|x| x.id().0 as f64));
+            o.ids("outerTypeParameters", iface.outer_type_parameters().iter().map(|x| x.id().0 as f64));
+            o.ids("localTypeParameters", iface.local_type_parameters().iter().map(|x| x.id().0 as f64));
+            o.nonzero("thisType", iface.this_type().map_or(0.0, |x| x.id().0 as f64));
         }
     } else if flags.intersects(TypeFlags::UnionOrIntersection) {
         // types omitted; fetched via separate request
@@ -354,38 +355,32 @@ fn type_response_base(t: P<Type>, id: u32) -> Obj {
         target = t.as_index_type().target().map_or(0, |x| x.id().0);
     } else if flags.intersects(TypeFlags::IndexedAccess) {
         let data = t.as_indexed_access_type();
-        late.nonzero("objectType", data.object_type().map_or(0.0, |x| x.id().0 as f64));
-        late.nonzero("indexType", data.index_type().map_or(0.0, |x| x.id().0 as f64));
+        o.nonzero("objectType", data.object_type().map_or(0.0, |x| x.id().0 as f64));
+        o.nonzero("indexType", data.index_type().map_or(0.0, |x| x.id().0 as f64));
     } else if flags.intersects(TypeFlags::Conditional) {
         let data = t.as_conditional_type();
-        late.nonzero("checkType", data.check_type().map_or(0.0, |x| x.id().0 as f64));
-        late.nonzero("extendsType", data.extends_type().map_or(0.0, |x| x.id().0 as f64));
+        o.nonzero("checkType", data.check_type().map_or(0.0, |x| x.id().0 as f64));
+        o.nonzero("extendsType", data.extends_type().map_or(0.0, |x| x.id().0 as f64));
     } else if flags.intersects(TypeFlags::Substitution) {
         let data = t.as_substitution_type();
-        late.nonzero("baseType", data.base_type().map_or(0.0, |x| x.id().0 as f64));
-        late.nonzero("substConstraint", data.subst_constraint().map_or(0.0, |x| x.id().0 as f64));
+        o.nonzero("baseType", data.base_type().map_or(0.0, |x| x.id().0 as f64));
+        o.nonzero("substConstraint", data.subst_constraint().map_or(0.0, |x| x.id().0 as f64));
     } else if flags.intersects(TypeFlags::TemplateLiteral) {
         let texts = t.as_template_literal_type().texts();
         if !texts.is_empty() {
-            late.set("texts", Value::Array(texts.iter().map(|s| Value::String(s.to_string())).collect()));
+            o.set("texts", Value::Array(texts.iter().map(|s| Value::String(s.to_string())).collect()));
         }
     } else if flags.intersects(TypeFlags::StringMapping) {
         target = t.as_string_mapping_type().target().map_or(0, |x| x.id().0);
     } else if flags.intersects(TypeFlags::TypeParameter) {
-        late.set("isThisType", Value::Bool(t.as_type_parameter().is_this_type()));
+        o.set("isThisType", Value::Bool(t.as_type_parameter().is_this_type()));
     } else if flags.intersects(TypeFlags::Intrinsic) {
-        late.str_nonempty("intrinsicName", t.as_intrinsic_type().intrinsic_name());
+        o.str_nonempty("intrinsicName", t.as_intrinsic_type().intrinsic_name());
     }
-    // encoding/json v2 `omitempty` only drops empty JSON values (null, "", [], {}): uint32 0 and false
-    // are emitted (pinned Go always sends objectFlags, isTupleType and isThisType).
-    o.num("objectFlags", object_flags as f64);
-    o.set("isTupleType", Value::Bool(is_tuple));
-    o.set("value", value);
     o.nonzero("target", target as f64);
     if let Some(alias) = t.alias() {
-        late.ids("aliasTypeArguments", alias.type_arguments().iter().map(|x| x.id().0 as f64));
+        o.ids("aliasTypeArguments", alias.type_arguments().iter().map(|x| x.id().0 as f64));
     }
-    o.extend(late);
     if !flags.intersects(TypeFlags::TypeParameter) {
         o.set("isThisType", Value::Bool(false));
     }

@@ -1,0 +1,29 @@
+{
+  "command": "cargo test --locked -p tsrs_api checker",
+  "parent": {
+    "revision": "83ebac7 (0.0.11)",
+    "passed": 40,
+    "failed": 2,
+    "exitCode": 101
+  },
+  "candidate": {
+    "passed": 40,
+    "failed": 2,
+    "exitCode": 101
+  },
+  "failures": [
+    {
+      "name": "checker::session_tests::session_responses_match_pinned_go",
+      "detail": "1 of 84 differs from pinned Go: shape:type.mapped omits templateType",
+      "comparison": [
+        "shape:type.mapped",
+        "  go: {\"aliasSymbol\":{\"file\":\"@1\",\"id\":\"$$1\"},\"constraintType\":\"#1\",\"flags\":1048576,\"id\":\"#2\",\"isThisType\":false,\"isTupleType\":false,\"objectFlags\":32,\"symbol\":{\"file\":\"@1\",\"id\":\"$$2\"},\"templateType\":\"#3\",\"typeParameter\":\"#3\",\"value\":null}",
+        "  rs: {\"aliasSymbol\":{\"file\":\"@1\",\"id\":\"$$1\"},\"constraintType\":\"#1\",\"flags\":1048576,\"id\":\"#2\",\"isThisType\":false,\"isTupleType\":false,\"objectFlags\":32,\"symbol\":{\"file\":\"@1\",\"id\":\"$$2\"},\"typeParameter\":\"#3\",\"value\":null}"
+      ]
+    },
+    {
+      "name": "checker::tests::type_structure_accessors",
+      "detail": "Mapped-type template accessor returns null: not an object (id): Null"
+    }
+  ]
+}

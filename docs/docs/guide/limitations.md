@@ -69,6 +69,13 @@ unchanged response digests; wider responses retain a hash-table fallback.
 These targeted measurements do not establish an equivalent whole-linter
 speedup or a memory or contention improvement.
 
+A [single-map type-response comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/single-type-response-map/README.md)
+removes the intermediate map used to assemble optional fields. Warm Rust
+processing improved 3.7–7.2%; total native-query CPU improved consistently
+only at the largest measured batch size (2.6%). Complete lint gains remain
+inconclusive. Both revisions have the two mapped-type checker failures
+documented in that report.
+
 [Reserving mandatory type-response fields](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/type-response-capacity/README.md)
 reduces another allocation cost while constructing checker answers. Batched
 warm native-query CPU improved 3.3–4.0%; single-response calls were
