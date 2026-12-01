@@ -1,0 +1,306 @@
+{
+  "generatedAt": "2026-12-01T00:22:57.103Z",
+  "machine": {
+    "cpu": "AMD EPYC 9R14",
+    "cores": 16,
+    "memoryGB": 123,
+    "os": "Linux 7.0.0-1018-aws x64"
+  },
+  "versions": {
+    "node": "v24.22.3",
+    "lintrs": "0edf785+working-tree",
+    "eslint": "9.39.5",
+    "typescript-eslint": "8.72.2",
+    "typescript": "5.9.3",
+    "oxlint": "1.83.0",
+    "tsrs": "c21a36ef"
+  },
+  "target": {
+    "repo": "https://github.com/date-fns/date-fns",
+    "ref": "v4.1.0",
+    "commit": "313b902b9a72c64501074db9bc2b9897d2db5140"
+  },
+  "method": {
+    "runs": 5,
+    "warmups": 1,
+    "interleaved": true,
+    "timer": "/usr/bin/time -f lintrs-bench %e %U %S %M (wall, user/system CPU, maximum resident set size)",
+    "cache": "ESLint --cache off; lintrs's Rust rule library prebuilt in its cache before timing"
+  },
+  "suites": [
+    {
+      "id": "typescript-eslint",
+      "title": "typescript-eslint recommendedTypeChecked",
+      "description": "An existing typed ESLint config, unchanged.",
+      "config": "typescript-eslint recommendedTypeChecked on src/**/*.ts (tests excluded), parserOptions.project",
+      "baseline": "eslint",
+      "files": 1228,
+      "scenarios": [
+        {
+          "id": "eslint",
+          "name": "ESLint",
+          "description": "eslint CLI, no cache",
+          "messages": 581,
+          "wallMs": {
+            "median": 5840,
+            "min": 5770,
+            "max": 6150,
+            "samples": [5810, 5840, 6080, 5770, 6150]
+          },
+          "userMs": {
+            "median": 9560,
+            "min": 9520,
+            "max": 10140,
+            "samples": [9540, 9560, 10010, 9520, 10140]
+          },
+          "systemMs": {
+            "median": 870,
+            "min": 840,
+            "max": 1140,
+            "samples": [840, 870, 1120, 870, 1140]
+          },
+          "cpuMs": {
+            "median": 10430,
+            "min": 10380,
+            "max": 11280,
+            "samples": [10380, 10430, 11130, 10390, 11280]
+          },
+          "peakRssMB": {
+            "median": 1027.41015625,
+            "min": 985.296875,
+            "max": 1411.1015625,
+            "samples": [
+              985.296875, 1027.41015625, 1407.3125, 986.57421875, 1411.1015625
+            ]
+          }
+        },
+        {
+          "id": "lintrs",
+          "name": "lintrs",
+          "description": "lintrs CLI, default transport (tsrs session in a child process)",
+          "messages": 581,
+          "wallMs": {
+            "median": 8980,
+            "min": 8760,
+            "max": 9460,
+            "samples": [8760, 8940, 8980, 9460, 9010]
+          },
+          "userMs": {
+            "median": 10580,
+            "min": 10270,
+            "max": 10730,
+            "samples": [10270, 10730, 10640, 10580, 10520]
+          },
+          "systemMs": {
+            "median": 1970,
+            "min": 1920,
+            "max": 2070,
+            "samples": [1950, 1920, 2040, 2070, 1970]
+          },
+          "cpuMs": {
+            "median": 12650,
+            "min": 12220,
+            "max": 12680,
+            "samples": [12220, 12650, 12680, 12650, 12490]
+          },
+          "peakRssMB": {
+            "median": 648.14453125,
+            "min": 647.18359375,
+            "max": 662.44921875,
+            "samples": [
+              648.14453125, 662.44921875, 656.5546875, 647.18359375, 647.890625
+            ]
+          }
+        },
+        {
+          "id": "lintrs-in-process",
+          "name": "lintrs (in-process)",
+          "description": "lintrs CLI with the in-process Node-API binding",
+          "messages": 581,
+          "wallMs": {
+            "median": 6870,
+            "min": 6840,
+            "max": 7040,
+            "samples": [7040, 6870, 7030, 6850, 6840]
+          },
+          "userMs": {
+            "median": 9040,
+            "min": 8860,
+            "max": 9350,
+            "samples": [9040, 9140, 9350, 8930, 8860]
+          },
+          "systemMs": {
+            "median": 890,
+            "min": 820,
+            "max": 950,
+            "samples": [900, 950, 840, 890, 820]
+          },
+          "cpuMs": {
+            "median": 9940,
+            "min": 9680,
+            "max": 10190,
+            "samples": [9940, 10090, 10190, 9820, 9680]
+          },
+          "peakRssMB": {
+            "median": 743.8828125,
+            "min": 729.73828125,
+            "max": 748.19140625,
+            "samples": [
+              743.8828125, 738.23046875, 748.19140625, 746.22265625,
+              729.73828125
+            ]
+          }
+        }
+      ],
+      "parity": {
+        "lintrs": {
+          "onlyBaseline": 0,
+          "onlyThis": 0,
+          "messageTextDifferences": 0
+        },
+        "lintrs-in-process": {
+          "onlyBaseline": 0,
+          "onlyThis": 0,
+          "messageTextDifferences": 0
+        }
+      }
+    },
+    {
+      "id": "custom-typed-rule",
+      "title": "One custom typed rule: JS vs Rust",
+      "description": "A single rule that asks the checker for the type of every call expression and reports unions, written once in JS and once in Rust.",
+      "config": "bench/call-returns-union on src/**/*.ts (tests excluded), parserOptions.project",
+      "baseline": "eslint-js",
+      "files": 1228,
+      "scenarios": [
+        {
+          "id": "eslint-js",
+          "name": "ESLint (JS rule)",
+          "description": "eslint CLI running the JS rule",
+          "messages": 355,
+          "wallMs": {
+            "median": 4240,
+            "min": 4090,
+            "max": 4500,
+            "samples": [4090, 4240, 4130, 4500, 4290]
+          },
+          "userMs": {
+            "median": 7270,
+            "min": 6930,
+            "max": 7410,
+            "samples": [6930, 7300, 7170, 7410, 7270]
+          },
+          "systemMs": {
+            "median": 770,
+            "min": 760,
+            "max": 800,
+            "samples": [770, 780, 800, 760, 760]
+          },
+          "cpuMs": {
+            "median": 8030,
+            "min": 7700,
+            "max": 8170,
+            "samples": [7700, 8080, 7970, 8170, 8030]
+          },
+          "peakRssMB": {
+            "median": 925.37109375,
+            "min": 915.03515625,
+            "max": 974.48046875,
+            "samples": [
+              923.27734375, 925.37109375, 974.48046875, 928.66796875,
+              915.03515625
+            ]
+          }
+        },
+        {
+          "id": "lintrs-js",
+          "name": "lintrs (JS rule)",
+          "description": "lintrs in-process running the same JS rule",
+          "messages": 362,
+          "wallMs": {
+            "median": 1650,
+            "min": 1610,
+            "max": 2000,
+            "samples": [1610, 1620, 1650, 1670, 2000]
+          },
+          "userMs": {
+            "median": 2190,
+            "min": 2050,
+            "max": 2410,
+            "samples": [2050, 2080, 2190, 2240, 2410]
+          },
+          "systemMs": {
+            "median": 580,
+            "min": 530,
+            "max": 660,
+            "samples": [650, 660, 540, 530, 580]
+          },
+          "cpuMs": {
+            "median": 2740,
+            "min": 2700,
+            "max": 2990,
+            "samples": [2700, 2740, 2730, 2770, 2990]
+          },
+          "peakRssMB": {
+            "median": 463.87109375,
+            "min": 460.41796875,
+            "max": 469.58984375,
+            "samples": [
+              462.88671875, 463.87109375, 469.58984375, 460.41796875, 468.3125
+            ]
+          }
+        },
+        {
+          "id": "lintrs-rust",
+          "name": "lintrs (Rust rule)",
+          "description": "lintrs in-process running the rule written in Rust (library already built and cached)",
+          "messages": 362,
+          "wallMs": {
+            "median": 940,
+            "min": 940,
+            "max": 960,
+            "samples": [940, 950, 960, 940, 940]
+          },
+          "userMs": {
+            "median": 980,
+            "min": 950,
+            "max": 1040,
+            "samples": [950, 970, 1010, 1040, 980]
+          },
+          "systemMs": {
+            "median": 400,
+            "min": 350,
+            "max": 490,
+            "samples": [400, 380, 350, 430, 490]
+          },
+          "cpuMs": {
+            "median": 1360,
+            "min": 1350,
+            "max": 1470,
+            "samples": [1350, 1350, 1360, 1470, 1470]
+          },
+          "peakRssMB": {
+            "median": 308.42578125,
+            "min": 307.96484375,
+            "max": 309.06640625,
+            "samples": [
+              308.23046875, 308.42578125, 307.96484375, 309.06640625, 309.046875
+            ]
+          }
+        }
+      ],
+      "parity": {
+        "lintrs-js": {
+          "onlyBaseline": 0,
+          "onlyThis": 7,
+          "messageTextDifferences": 0
+        },
+        "lintrs-rust": {
+          "onlyBaseline": 0,
+          "onlyThis": 7,
+          "messageTextDifferences": 0
+        }
+      }
+    }
+  ]
+}

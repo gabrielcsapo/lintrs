@@ -377,9 +377,9 @@ export function createGetHandler(ctx) {
   // TIMING: property reads on wrapped types, symbols, signatures and nodes
   // are adapter work, billed to the rule doing the reading.
   const profile = profiler();
-  if (profile === undefined) return handlerFor;
-  return options => {
+  const createHandler = options => {
     const handler = handlerFor(options);
+    if (profile === undefined) return handler;
     const { get } = handler;
     const kind = options.isType
       ? "type"
@@ -412,6 +412,23 @@ export function createGetHandler(ctx) {
         profile.exit(frame);
       }
     };
+    return handler;
+  };
+  // Handlers capture project context and category flags; object state lives in ctx.
+  const handlers = new Map();
+  return options => {
+    const key =
+      (options.isNode ? 1 : 0) |
+      (options.isType ? 2 : 0) |
+      (options.isSymbol ? 4 : 0) |
+      (options.isSignature ? 8 : 0) |
+      (options.isHeritageType ? 16 : 0) |
+      (options.isHeritageExpression ? 32 : 0);
+    let handler = handlers.get(key);
+    if (handler === undefined) {
+      handler = createHandler(options);
+      handlers.set(key, handler);
+    }
     return handler;
   };
 }
