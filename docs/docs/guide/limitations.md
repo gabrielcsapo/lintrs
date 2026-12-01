@@ -81,6 +81,12 @@ prototype lookups, and validated array reservation. Argument-conversion
 medians improved 8.3–12.5% in warm native queries; total query CPU improved
 0.9–1.9%. This does not establish an equivalent whole-linter gain.
 
+A [numeric node-range comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/numeric-node-ranges/README.md)
+addresses allocation in the adapter's node-map indexes. Packing ordinary
+integer offsets into exact numeric keys reduced isolated map-workload CPU
+by 18.0% and retained map heap by 13.7%; large offsets keep a string-key
+fallback. Whole-linter CPU, RSS, wall time, and contention remain inconclusive.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.
