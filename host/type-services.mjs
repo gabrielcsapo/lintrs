@@ -357,7 +357,11 @@ export async function createTypeServices({ configs, files, root }) {
       const symbols = snapshots.get(project)?.adapter.symbolStats();
       if (symbols !== undefined)
         symbolStats.push({ path: projectName(project), ...symbols });
-      snapshots.get(project)?.snapshot.dispose();
+      const snapshot = snapshots.get(project)?.snapshot;
+      if (snapshot !== undefined) {
+        if (profile === undefined) snapshot.dispose();
+        else profile.phase("Project release", () => snapshot.dispose());
+      }
       snapshots.delete(project);
     }
   };

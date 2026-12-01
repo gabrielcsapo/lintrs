@@ -1,0 +1,16 @@
+{
+  "runs": 1,
+  "profiling": false,
+  "samples": {
+    "before": {
+      "exitCode": 1,
+      "sha256": "be5de954b08192b4fb07c8ea86743ca166f7f038a8c9f6e4cef25d6c4936a19a",
+      "messages": 581
+    },
+    "after": {
+      "exitCode": 1,
+      "sha256": "be5de954b08192b4fb07c8ea86743ca166f7f038a8c9f6e4cef25d6c4936a19a",
+      "messages": 581
+    }
+  }
+}
