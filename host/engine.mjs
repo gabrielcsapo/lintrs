@@ -686,14 +686,12 @@ async function lint(
       ? result
       : null;
   };
-  const parserThreads = process.env.LINTRS_OXLINT_THREADS;
-  if (
-    parserThreads !== undefined &&
-    (!Number.isSafeInteger(Number(parserThreads)) || Number(parserThreads) < 1)
-  )
+  const parserThreads = process.env.LINTRS_OXLINT_THREADS ?? "1";
+  if (!Number.isSafeInteger(Number(parserThreads)) || Number(parserThreads) < 1)
     throw new Error("LINTRS_OXLINT_THREADS must be a positive integer");
   const args = [
-    ...(parserThreads === undefined ? [] : ["--threads", parserThreads]),
+    "--threads",
+    parserThreads,
     "-c",
     configFile,
     "--silent",

@@ -1,0 +1,94 @@
+{
+  "affinity": "0",
+  "competingProcesses": 1,
+  "rounds": 3,
+  "warmups": 1,
+  "schedulerWaitCounters": "disabled",
+  "digest": "be5de954b08192b4fb07c8ea86743ca166f7f038a8c9f6e4cef25d6c4936a19a",
+  "samples": {
+    "solo": [
+      {
+        "wallMs": 8710,
+        "cpuPercent": 99.88518943742825,
+        "involuntaryContextSwitches": 8852,
+        "voluntaryContextSwitches": 9370,
+        "userMs": 7930,
+        "systemMs": 770,
+        "cpuMs": 8700,
+        "peakRssMB": 612.1484375,
+        "cgroupSomePressureMs": 2841.211,
+        "cgroupFullPressureMs": 2.066
+      },
+      {
+        "wallMs": 8690,
+        "cpuPercent": 99.88492520138091,
+        "involuntaryContextSwitches": 8713,
+        "voluntaryContextSwitches": 9187,
+        "userMs": 7950,
+        "systemMs": 730,
+        "cpuMs": 8680,
+        "peakRssMB": 618.97265625,
+        "cgroupSomePressureMs": 2718.746,
+        "cgroupFullPressureMs": 1.723
+      },
+      {
+        "wallMs": 8650,
+        "cpuPercent": 99.88439306358381,
+        "involuntaryContextSwitches": 8826,
+        "voluntaryContextSwitches": 9392,
+        "userMs": 7870,
+        "systemMs": 770,
+        "cpuMs": 8640,
+        "peakRssMB": 611.64453125,
+        "cgroupSomePressureMs": 2871.537,
+        "cgroupFullPressureMs": 1.933
+      }
+    ],
+    "competing": [
+      {
+        "wallMs": 15990,
+        "cpuPercent": 55.5972482801751,
+        "involuntaryContextSwitches": 7454,
+        "voluntaryContextSwitches": 8213,
+        "userMs": 8119.999999999999,
+        "systemMs": 770,
+        "cpuMs": 8890,
+        "peakRssMB": 610.3671875,
+        "cgroupSomePressureMs": 14166.026,
+        "cgroupFullPressureMs": 4.661
+      },
+      {
+        "wallMs": 16030.000000000002,
+        "cpuPercent": 55.708047411104175,
+        "involuntaryContextSwitches": 7572,
+        "voluntaryContextSwitches": 8393,
+        "userMs": 8180,
+        "systemMs": 750,
+        "cpuMs": 8930,
+        "peakRssMB": 608.8203125,
+        "cgroupSomePressureMs": 14586.738,
+        "cgroupFullPressureMs": 2.618
+      },
+      {
+        "wallMs": 15960,
+        "cpuPercent": 55.764411027568926,
+        "involuntaryContextSwitches": 7514,
+        "voluntaryContextSwitches": 8201,
+        "userMs": 8150,
+        "systemMs": 750,
+        "cpuMs": 8900,
+        "peakRssMB": 608.91015625,
+        "cgroupSomePressureMs": 14241.368,
+        "cgroupFullPressureMs": 2.353
+      }
+    ]
+  },
+  "environment": {
+    "cpuMax": "max 100000",
+    "throttling": {
+      "nr_throttled": 0,
+      "throttled_usec": 0
+    },
+    "schedulerSchedstats": 0
+  }
+}
