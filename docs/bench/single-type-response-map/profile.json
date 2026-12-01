@@ -1,0 +1,190 @@
+{
+  "baseline": "83ebac7 (0.0.11)",
+  "workload": "date-fns v4.1.0 recommendedTypeChecked",
+  "instrumented": true,
+  "wallMs": 7756.244828000001,
+  "binding": {
+    "requestCount": 54502,
+    "totalProcessingTimeMs": 1127.7655949999962,
+    "typedArgumentsMs": 309.59463999999394,
+    "typedResultsMs": 463.58069300000176
+  },
+  "topAdapterEntries": [
+    {
+      "entry": "wrap",
+      "calls": 202835,
+      "ms": 256.0652230000337,
+      "averageUs": 1.2624311534007133
+    },
+    {
+      "entry": "checker.getTypeAtLocation",
+      "calls": 88644,
+      "ms": 226.47574699998881,
+      "averageUs": 2.5548908781190924
+    },
+    {
+      "entry": "checker.getContextualType",
+      "calls": 44252,
+      "ms": 94.97103400006847,
+      "averageUs": 2.146141055773038
+    },
+    {
+      "entry": "get node.initializer",
+      "calls": 38739,
+      "ms": 71.86934800008794,
+      "averageUs": 1.8552194945684695
+    },
+    {
+      "entry": "get type.flags",
+      "calls": 367104,
+      "ms": 46.48185199997454,
+      "averageUs": 0.12661766692810358
+    },
+    {
+      "entry": "checker.getTypeOfSymbolAtLocation",
+      "calls": 13916,
+      "ms": 46.44749200009676,
+      "averageUs": 3.337704225359066
+    },
+    {
+      "entry": "get symbol.valueDeclaration",
+      "calls": 48433,
+      "ms": 46.15166999999508,
+      "averageUs": 0.9528971981912142
+    },
+    {
+      "entry": "type.getCallSignatures",
+      "calls": 67026,
+      "ms": 42.7678390000292,
+      "averageUs": 0.6380783427331065
+    },
+    {
+      "entry": "get node.kind",
+      "calls": 439042,
+      "ms": 42.3570150001874,
+      "averageUs": 0.09647599774096191
+    },
+    {
+      "entry": "get node.expression",
+      "calls": 40368,
+      "ms": 35.193845999979544,
+      "averageUs": 0.8718253567176859
+    }
+  ],
+  "phases": [
+    {
+      "phase": "Configuration load",
+      "totalMs": 289.741663
+    },
+    {
+      "phase": "Type service initialization",
+      "totalMs": 227.73372799999993
+    },
+    {
+      "phase": "Host imports",
+      "totalMs": 91.09936300000001
+    },
+    {
+      "phase": "Project build",
+      "totalMs": 71.19712700000002
+    },
+    {
+      "phase": "File configuration",
+      "totalMs": 68.56757900000002
+    },
+    {
+      "phase": "File discovery",
+      "totalMs": 59.83808000000005
+    },
+    {
+      "phase": "Inline configuration",
+      "totalMs": 17.230628000000024
+    },
+    {
+      "phase": "Project release",
+      "totalMs": 15.543695999999727
+    },
+    {
+      "phase": "Type services setup",
+      "totalMs": 8.012099000002422
+    },
+    {
+      "phase": "Configuration scoping",
+      "totalMs": 5.612728000000004
+    }
+  ],
+  "cpuSamples": [
+    {
+      "file": "host/in-process-client.mjs",
+      "function": "",
+      "line": 35,
+      "samples": 1595
+    },
+    {
+      "file": "host/type-services/wrap.mjs",
+      "function": "wrap",
+      "line": 33,
+      "samples": 367
+    },
+    {
+      "file": "host/profile.mjs",
+      "function": "exit",
+      "line": 97,
+      "samples": 201
+    },
+    {
+      "file": "host/engine.mjs",
+      "function": "create",
+      "line": 328,
+      "samples": 175
+    },
+    {
+      "file": "host/in-process-client.mjs",
+      "function": "request",
+      "line": 22,
+      "samples": 163
+    },
+    {
+      "file": "host/type-services/proxy-get.mjs",
+      "function": "get",
+      "line": 101,
+      "samples": 130
+    },
+    {
+      "file": "host/type-services/queries.mjs",
+      "function": "call",
+      "line": 289,
+      "samples": 123
+    },
+    {
+      "file": "host/type-services/proxy-get.mjs",
+      "function": "handler.get",
+      "line": 393,
+      "samples": 113
+    },
+    {
+      "file": "host/type-services/proxy-get.mjs",
+      "function": "",
+      "line": 344,
+      "samples": 74
+    },
+    {
+      "file": "host/type-services/node-maps.mjs",
+      "function": "visit",
+      "line": 109,
+      "samples": 73
+    },
+    {
+      "file": "host/type-services/node-maps.mjs",
+      "function": "get",
+      "line": 141,
+      "samples": 65
+    },
+    {
+      "file": "host/type-services/queries.mjs",
+      "function": "query",
+      "line": 120,
+      "samples": 64
+    }
+  ]
+}

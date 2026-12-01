@@ -49,10 +49,6 @@ impl Obj {
         }
     }
 
-    pub(crate) fn extend(&mut self, other: Obj) {
-        self.map.extend(other.map);
-    }
-
     pub(crate) fn build(self) -> Value {
         Value::Object(self.map)
     }
