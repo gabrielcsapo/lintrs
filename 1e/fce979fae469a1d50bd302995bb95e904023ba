@@ -1,0 +1,37 @@
+docs/bench/response-order/README.md
+  s_0fb4cde233a800::t_9e320e6530b7d1 1-154
+docs/bench/response-order/after.json
+  s_0fb4cde233a800::t_b342cab1960cc2 1-515
+docs/bench/response-order/before.json
+  s_0fb4cde233a800::t_e2e5efff8729e7 1-516
+docs/bench/response-order/compare-native.mjs
+  s_0fb4cde233a800::t_f2bfa3c9beb411 1-58
+docs/bench/response-order/micro.rs
+  s_0fb4cde233a800::t_d6f6f8e4225520 1-91
+docs/bench/response-order/micro.txt
+  s_0fb4cde233a800::t_848ff64576cb23 1-14
+docs/bench/response-order/native-queries.json
+  s_0fb4cde233a800::t_4607774f4b208f 1-459
+docs/bench/response-order/native-query.mjs
+  s_0fb4cde233a800::t_51b00a7d7dece9 1-64
+docs/docs/guide/limitations.md
+  s_0fb4cde233a800::t_4ede410132a050 58-64
+vendor/tsrs_api/src/checker/json.rs
+  s_0fb4cde233a800::t_aee75c75a271e6 1,58-60,62,89-122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.9",
+  "base_commit_sha": "1efce979fae469a1d50bd302995bb95e904023ba",
+  "prompts": {},
+  "sessions": {
+    "s_0fb4cde233a800": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "s_0fb4cde233a800",
+        "model": "unknown"
+      },
+      "human_author": "Gabriel Csapo <gabecsapo@gmail.com>"
+    }
+  }
+}
