@@ -103,3 +103,34 @@ test("node-kind indexes keep traversal order and missing lookups stay optional",
     /\(0 matches\)/u,
   );
 });
+
+test("shared starts retain distinct ends and large offsets", () => {
+  const short = node("Identifier", 4, 9);
+  const long = node("Identifier", 4, 19);
+  const boundary = node("Identifier", 4, 2 ** 26 + 9);
+  const adjacent = node("Identifier", 5, 9);
+  const large = node("Identifier", 2 ** 32 + 4, 2 ** 32 + 9);
+  const { esTreeNodeToTSNodeMap: forward } = fixture([
+    short,
+    long,
+    boundary,
+    adjacent,
+    large,
+  ]);
+  assert.equal(forward.get({ type: "Identifier", range: [4, 9] }), short);
+  assert.equal(forward.get({ type: "Identifier", range: [4, 19] }), long);
+  assert.equal(
+    forward.get({ type: "Identifier", range: [4, 2 ** 26 + 9] }),
+    boundary,
+  );
+  assert.equal(forward.get({ type: "Identifier", range: [5, 9] }), adjacent);
+  assert.equal(
+    forward.get({ type: "Identifier", range: [2 ** 32 + 4, 2 ** 32 + 9] }),
+    large,
+  );
+  assert.equal(forward.has({ type: "Identifier", range: [4, 29] }), false);
+  assert.equal(
+    forward.has({ type: "Identifier", range: [3.5, 2 ** 25 + 9] }),
+    false,
+  );
+});
