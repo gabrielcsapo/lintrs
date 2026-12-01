@@ -1,0 +1,31 @@
+docs/bench/shared-handlers/README.md
+  s_588eaba9ac952e::t_a858521bd60f67 1-139
+docs/bench/shared-handlers/after.json
+  s_588eaba9ac952e::t_7086e9bce5d510 1-306
+docs/bench/shared-handlers/before.json
+  s_588eaba9ac952e::t_b33462bf4d4c81 1-300
+docs/bench/shared-handlers/compare.mjs
+  s_588eaba9ac952e::t_e371d7c74720b0 1-67
+docs/bench/shared-handlers/interleaved.json
+  s_588eaba9ac952e::t_539f795f1bc418 1-137
+docs/docs/guide/limitations.md
+  s_588eaba9ac952e::t_86c745237b6a07 45-50
+host/type-services/proxy-get.mjs
+  s_588eaba9ac952e::t_4d988cf51bc47e 380,382,417-433
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.9",
+  "base_commit_sha": "06e023293ccf4fc3c1b8464453f6acf094001eca",
+  "prompts": {},
+  "sessions": {
+    "s_588eaba9ac952e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "s_588eaba9ac952e",
+        "model": "unknown"
+      },
+      "human_author": "Gabriel Csapo <gabecsapo@gmail.com>"
+    }
+  }
+}
