@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-25T18:06:19.507Z",
+  "generatedAt": "2026-12-01T20:55:30.342Z",
   "machine": {
     "cpu": "Apple M4 Pro",
     "cores": 14,
@@ -8,7 +8,7 @@
   },
   "versions": {
     "node": "v24.22.3",
-    "lintrs": "6a80aa6+working-tree",
+    "lintrs": "b6f8781+working-tree",
     "eslint": "9.39.5",
     "typescript-eslint": "8.72.2",
     "typescript": "5.9.3",
@@ -24,7 +24,8 @@
     "runs": 7,
     "warmups": 1,
     "interleaved": true,
-    "timer": "/usr/bin/time -l (wall-clock 'real' and maximum resident set size)",
+    "timer": "/usr/bin/time -l (wall, user/system CPU, maximum resident set size)",
+    "cpuPressure": "Linux cgroup mount-root CPU PSI deltas when readable; includes other processes in that cgroup",
     "cache": "ESLint --cache off; lintrs's Rust rule library prebuilt in its cache before timing"
   },
   "suites": [
@@ -42,31 +43,115 @@
           "description": "eslint CLI, no cache",
           "messages": 581,
           "wallMs": {
-            "median": 2980,
-            "min": 2940,
-            "max": 3010,
+            "median": 3000,
+            "min": 2970,
+            "max": 3190,
             "samples": [
-              2940,
-              2940,
+              3000,
+              3090,
+              3190,
+              3150,
+              2990,
               2980,
-              2990,
-              2990,
-              2940,
-              3010
+              2970
+            ]
+          },
+          "userMs": {
+            "median": 5150,
+            "min": 5090,
+            "max": 5320,
+            "samples": [
+              5140,
+              5160,
+              5250,
+              5320,
+              5090,
+              5150,
+              5140
+            ]
+          },
+          "systemMs": {
+            "median": 440,
+            "min": 430,
+            "max": 540,
+            "samples": [
+              440,
+              490,
+              540,
+              530,
+              440,
+              430,
+              430
+            ]
+          },
+          "cpuMs": {
+            "median": 5580,
+            "min": 5530,
+            "max": 5850,
+            "samples": [
+              5580,
+              5650,
+              5790,
+              5850,
+              5530,
+              5580,
+              5570
+            ]
+          },
+          "cpuPercent": {
+            "median": 185.71428571428572,
+            "min": 181.50470219435738,
+            "max": 187.54208754208753,
+            "samples": [
+              186,
+              182.84789644012943,
+              181.50470219435738,
+              185.71428571428572,
+              184.94983277591973,
+              187.248322147651,
+              187.54208754208753
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 19532,
+            "min": 19327,
+            "max": 20299,
+            "samples": [
+              19327,
+              19472,
+              20299,
+              20084,
+              19518,
+              19610,
+              19532
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 0,
+            "min": 0,
+            "max": 2,
+            "samples": [
+              0,
+              2,
+              2,
+              2,
+              0,
+              0,
+              0
             ]
           },
           "peakRssMB": {
-            "median": 987.328125,
-            "min": 975.03125,
-            "max": 994.578125,
+            "median": 992.546875,
+            "min": 968.671875,
+            "max": 1064.53125,
             "samples": [
-              987.328125,
-              985.71875,
-              985.359375,
-              993.875,
-              994.578125,
-              975.03125,
-              988.4375
+              992.546875,
+              1044.078125,
+              1064.53125,
+              968.671875,
+              1046.609375,
+              970.453125,
+              973.53125
             ]
           }
         },
@@ -76,31 +161,115 @@
           "description": "lintrs CLI, default transport (tsrs session in a child process)",
           "messages": 581,
           "wallMs": {
-            "median": 3630,
-            "min": 3520,
-            "max": 3720,
+            "median": 4990,
+            "min": 4840,
+            "max": 5280,
             "samples": [
-              3520,
-              3550,
-              3700,
-              3720,
-              3590,
-              3680,
-              3630
+              4840,
+              4880,
+              5280,
+              5060,
+              4950,
+              5120,
+              4990
+            ]
+          },
+          "userMs": {
+            "median": 5320,
+            "min": 5180,
+            "max": 5480,
+            "samples": [
+              5180,
+              5190,
+              5480,
+              5320,
+              5270,
+              5400,
+              5320
+            ]
+          },
+          "systemMs": {
+            "median": 1200,
+            "min": 1160,
+            "max": 1360,
+            "samples": [
+              1200,
+              1230,
+              1360,
+              1260,
+              1200,
+              1160,
+              1200
+            ]
+          },
+          "cpuMs": {
+            "median": 6520,
+            "min": 6380,
+            "max": 6840,
+            "samples": [
+              6380,
+              6420,
+              6840,
+              6580,
+              6470,
+              6560,
+              6520
+            ]
+          },
+          "cpuPercent": {
+            "median": 130.66132264529057,
+            "min": 128.125,
+            "max": 131.8181818181818,
+            "samples": [
+              131.8181818181818,
+              131.55737704918033,
+              129.54545454545453,
+              130.03952569169962,
+              130.7070707070707,
+              128.125,
+              130.66132264529057
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 13026,
+            "min": 11949,
+            "max": 14634,
+            "samples": [
+              11949,
+              12415,
+              14634,
+              13026,
+              12106,
+              13648,
+              13174
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 191996,
+            "min": 191976,
+            "max": 192000,
+            "samples": [
+              191989,
+              191997,
+              192000,
+              191996,
+              191996,
+              191991,
+              191976
             ]
           },
           "peakRssMB": {
-            "median": 670.4375,
-            "min": 632.203125,
-            "max": 684.5625,
+            "median": 508.984375,
+            "min": 505.59375,
+            "max": 510.328125,
             "samples": [
-              670.4375,
-              632.203125,
-              672.21875,
-              666.328125,
-              684.5625,
-              633.625,
-              683.046875
+              505.59375,
+              507.953125,
+              510.328125,
+              508.984375,
+              509.171875,
+              508.609375,
+              510.171875
             ]
           }
         },
@@ -110,31 +279,115 @@
           "description": "lintrs CLI with the in-process Node-API binding",
           "messages": 581,
           "wallMs": {
-            "median": 3520,
-            "min": 3440,
-            "max": 3560,
+            "median": 3250,
+            "min": 3220,
+            "max": 3440,
             "samples": [
+              3250,
+              3290,
               3440,
-              3480,
-              3530,
-              3540,
-              3490,
-              3560,
-              3520
+              3370,
+              3220,
+              3230,
+              3230
+            ]
+          },
+          "userMs": {
+            "median": 4050,
+            "min": 3960,
+            "max": 4160,
+            "samples": [
+              4050,
+              4050,
+              4160,
+              4100,
+              4000,
+              4019.9999999999995,
+              3960
+            ]
+          },
+          "systemMs": {
+            "median": 620,
+            "min": 610,
+            "max": 950,
+            "samples": [
+              620,
+              620,
+              950,
+              680,
+              610,
+              620,
+              620
+            ]
+          },
+          "cpuMs": {
+            "median": 4670,
+            "min": 4580,
+            "max": 5110,
+            "samples": [
+              4670,
+              4670,
+              5110,
+              4780,
+              4610,
+              4640,
+              4580
+            ]
+          },
+          "cpuPercent": {
+            "median": 143.16770186335404,
+            "min": 141.79566563467492,
+            "max": 148.54651162790697,
+            "samples": [
+              143.6923076923077,
+              141.9452887537994,
+              148.54651162790697,
+              141.83976261127594,
+              143.16770186335404,
+              143.6532507739938,
+              141.79566563467492
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 11306,
+            "min": 10572,
+            "max": 12232,
+            "samples": [
+              11306,
+              11192,
+              12232,
+              12076,
+              10944,
+              11380,
+              10572
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 11,
+            "min": 11,
+            "max": 20,
+            "samples": [
+              20,
+              11,
+              16,
+              18,
+              11,
+              11,
+              11
             ]
           },
           "peakRssMB": {
-            "median": 651.734375,
-            "min": 624.734375,
-            "max": 689.359375,
+            "median": 627.0625,
+            "min": 610.015625,
+            "max": 629.703125,
             "samples": [
-              624.734375,
-              632.484375,
-              679.640625,
-              651.734375,
-              638.28125,
-              686.546875,
-              689.359375
+              628.25,
+              629.703125,
+              627.0625,
+              629.40625,
+              626.25,
+              624.90625,
+              610.015625
             ]
           }
         }
@@ -143,46 +396,12 @@
         "lintrs": {
           "onlyBaseline": 0,
           "onlyThis": 0,
-          "messageTextDifferences": 3,
-          "examples": [
-            {
-              "location": "locale/_lib/buildLocalizeFn/index.ts:29:49:@typescript-eslint/no-redundant-type-constituents",
-              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
-              "lintrs": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
-            },
-            {
-              "location": "locale/_lib/buildLocalizeFn/index.ts:44:45:@typescript-eslint/no-redundant-type-constituents",
-              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
-              "lintrs": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
-            },
-            {
-              "location": "locale/types.ts:225:38:@typescript-eslint/no-redundant-type-constituents",
-              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
-              "lintrs": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
-            }
-          ]
+          "messageTextDifferences": 0
         },
         "lintrs-in-process": {
           "onlyBaseline": 0,
           "onlyThis": 0,
-          "messageTextDifferences": 3,
-          "examples": [
-            {
-              "location": "locale/_lib/buildLocalizeFn/index.ts:29:49:@typescript-eslint/no-redundant-type-constituents",
-              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
-              "lintrs-in-process": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
-            },
-            {
-              "location": "locale/_lib/buildLocalizeFn/index.ts:44:45:@typescript-eslint/no-redundant-type-constituents",
-              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
-              "lintrs-in-process": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
-            },
-            {
-              "location": "locale/types.ts:225:38:@typescript-eslint/no-redundant-type-constituents",
-              "baseline": "0 | 1 | 2 | 10 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 is overridden by number in this union type.",
-              "lintrs-in-process": "0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 is overridden by number in this union type."
-            }
-          ]
+          "messageTextDifferences": 0
         }
       }
     },
@@ -200,31 +419,115 @@
           "description": "eslint CLI running the JS rule",
           "messages": 355,
           "wallMs": {
-            "median": 2140,
-            "min": 2110,
+            "median": 2120,
+            "min": 2080,
             "max": 2170,
             "samples": [
-              2140,
-              2110,
-              2140,
               2170,
-              2170,
+              2120,
+              2100,
+              2080,
               2160,
-              2130
+              2120,
+              2170
+            ]
+          },
+          "userMs": {
+            "median": 3960,
+            "min": 3750,
+            "max": 4050,
+            "samples": [
+              4050,
+              3960,
+              3920,
+              3750,
+              4019.9999999999995,
+              3950,
+              4000
+            ]
+          },
+          "systemMs": {
+            "median": 390,
+            "min": 380,
+            "max": 420,
+            "samples": [
+              400,
+              390,
+              380,
+              390,
+              410,
+              390,
+              420
+            ]
+          },
+          "cpuMs": {
+            "median": 4350,
+            "min": 4140,
+            "max": 4450,
+            "samples": [
+              4450,
+              4350,
+              4300,
+              4140,
+              4430,
+              4340,
+              4420
+            ]
+          },
+          "cpuPercent": {
+            "median": 204.76190476190476,
+            "min": 199.03846153846155,
+            "max": 205.18867924528303,
+            "samples": [
+              205.06912442396313,
+              205.18867924528303,
+              204.76190476190476,
+              199.03846153846155,
+              205.0925925925926,
+              204.7169811320755,
+              203.68663594470044
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 16678,
+            "min": 16502,
+            "max": 17015,
+            "samples": [
+              16849,
+              16678,
+              16512,
+              16539,
+              17015,
+              16890,
+              16502
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 0,
+            "min": 0,
+            "max": 0,
+            "samples": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
             ]
           },
           "peakRssMB": {
-            "median": 937.171875,
-            "min": 913.40625,
-            "max": 940.921875,
+            "median": 934.6875,
+            "min": 917.09375,
+            "max": 947.9375,
             "samples": [
-              913.40625,
-              934.921875,
-              921.796875,
-              940.078125,
-              938.03125,
-              937.171875,
-              940.921875
+              928.109375,
+              947.9375,
+              941.046875,
+              932.46875,
+              934.6875,
+              917.09375,
+              943.984375
             ]
           }
         },
@@ -234,31 +537,115 @@
           "description": "lintrs in-process running the same JS rule",
           "messages": 362,
           "wallMs": {
-            "median": 1000,
-            "min": 960,
-            "max": 1010,
+            "median": 950,
+            "min": 930,
+            "max": 970,
             "samples": [
-              1000,
-              1000,
-              1000,
-              1010,
-              1010,
-              1000,
-              960
+              950,
+              950,
+              930,
+              940,
+              950,
+              970,
+              970
+            ]
+          },
+          "userMs": {
+            "median": 1090,
+            "min": 1080,
+            "max": 1100,
+            "samples": [
+              1100,
+              1080,
+              1080,
+              1100,
+              1090,
+              1100,
+              1090
+            ]
+          },
+          "systemMs": {
+            "median": 530,
+            "min": 500,
+            "max": 540,
+            "samples": [
+              500,
+              540,
+              520,
+              530,
+              530,
+              510,
+              540
+            ]
+          },
+          "cpuMs": {
+            "median": 1620,
+            "min": 1600,
+            "max": 1630,
+            "samples": [
+              1600,
+              1620,
+              1600,
+              1630,
+              1620,
+              1610,
+              1630
+            ]
+          },
+          "cpuPercent": {
+            "median": 170.52631578947367,
+            "min": 165.979381443299,
+            "max": 173.40425531914894,
+            "samples": [
+              168.42105263157893,
+              170.52631578947367,
+              172.04301075268816,
+              173.40425531914894,
+              170.52631578947367,
+              165.979381443299,
+              168.04123711340208
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 8292,
+            "min": 8061,
+            "max": 8638,
+            "samples": [
+              8505,
+              8292,
+              8129,
+              8202,
+              8061,
+              8588,
+              8638
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 12,
+            "min": 11,
+            "max": 20,
+            "samples": [
+              11,
+              12,
+              13,
+              12,
+              11,
+              11,
+              20
             ]
           },
           "peakRssMB": {
-            "median": 351.1875,
-            "min": 346.296875,
-            "max": 355.8125,
+            "median": 339.40625,
+            "min": 334.84375,
+            "max": 343.515625,
             "samples": [
-              351.1875,
-              351.875,
-              353.15625,
-              355.8125,
-              346.296875,
-              347.15625,
-              349.90625
+              339.828125,
+              337.03125,
+              339.40625,
+              340.515625,
+              336.34375,
+              343.515625,
+              334.84375
             ]
           }
         },
@@ -269,30 +656,114 @@
           "messages": 362,
           "wallMs": {
             "median": 650,
-            "min": 620,
+            "min": 640,
             "max": 660,
             "samples": [
               650,
               650,
-              630,
+              640,
               640,
               660,
-              620,
-              650
+              650,
+              640
+            ]
+          },
+          "userMs": {
+            "median": 600,
+            "min": 570,
+            "max": 620,
+            "samples": [
+              570,
+              610,
+              600,
+              570,
+              600,
+              590,
+              620
+            ]
+          },
+          "systemMs": {
+            "median": 450,
+            "min": 400,
+            "max": 490,
+            "samples": [
+              400,
+              480,
+              450,
+              410,
+              430,
+              460,
+              490
+            ]
+          },
+          "cpuMs": {
+            "median": 1050,
+            "min": 970,
+            "max": 1110,
+            "samples": [
+              970,
+              1090,
+              1050,
+              980,
+              1030,
+              1050,
+              1110
+            ]
+          },
+          "cpuPercent": {
+            "median": 161.53846153846155,
+            "min": 149.23076923076923,
+            "max": 173.4375,
+            "samples": [
+              149.23076923076923,
+              167.6923076923077,
+              164.0625,
+              153.125,
+              156.06060606060606,
+              161.53846153846155,
+              173.4375
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 3513,
+            "min": 3209,
+            "max": 4142,
+            "samples": [
+              3425,
+              3209,
+              3513,
+              3603,
+              4142,
+              3892,
+              3280
+            ]
+          },
+          "voluntaryContextSwitches": {
+            "median": 11,
+            "min": 11,
+            "max": 13,
+            "samples": [
+              11,
+              11,
+              11,
+              13,
+              11,
+              11,
+              11
             ]
           },
           "peakRssMB": {
-            "median": 308.984375,
-            "min": 305.59375,
-            "max": 311.609375,
+            "median": 306.984375,
+            "min": 301.890625,
+            "max": 308.75,
             "samples": [
-              311.609375,
-              309.4375,
-              308.984375,
-              308.484375,
-              309.140625,
-              305.890625,
-              305.59375
+              301.890625,
+              305.125,
+              308.75,
+              306.640625,
+              306.984375,
+              307.5,
+              308.609375
             ]
           }
         }
