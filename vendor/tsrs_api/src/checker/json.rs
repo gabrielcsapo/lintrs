@@ -15,6 +15,10 @@ impl Obj {
         Obj::default()
     }
 
+    pub(crate) fn with_capacity(capacity: usize) -> Obj {
+        Obj { map: OrderedMap::with_capacity_and_hasher(capacity, Default::default()) }
+    }
+
     pub(crate) fn set(&mut self, key: &str, value: Value) {
         self.map.insert(key.to_string(), value);
     }

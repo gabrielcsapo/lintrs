@@ -307,7 +307,8 @@ pub(crate) fn compact_symbol_reference(host: &dyn CheckerHost, symbol: P<Symbol>
 
 /// Go package-level `newTypeResponse(t, id)` (everything except symbol/alias symbol/mapped/tuple labels).
 fn type_response_base(t: P<Type>, id: u32) -> Obj {
-    let mut o = Obj::new();
+    // Every type emits six fields, before any type-specific additions.
+    let mut o = Obj::with_capacity(6);
     o.num("id", id as f64);
     let flags = t.flags();
     o.num("flags", flags.bits() as f64);
