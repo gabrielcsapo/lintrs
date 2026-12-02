@@ -166,6 +166,11 @@ impl<'h> Setup<'h> {
         }
         if t.object_flags().intersects(ObjectFlags::Mapped) {
             let mapped = t.as_mapped_type();
+            // Pinned Go resolves the components before reporting them; lintrs keeps TypeScript's lazily
+            // cached fields (resolving them early changes later checker answers).
+            if !self.sd.host.lintrs_lazy_mapped_types() {
+                mapped.resolve_components(&mut self.checker, t);
+            }
             let tp = self.register_opt_type(mapped.type_parameter())?;
             let ct = self.register_opt_type(mapped.constraint_type())?;
             let nt = self.register_opt_type(mapped.name_type())?;

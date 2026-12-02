@@ -43,7 +43,7 @@ npm run dist
 
 ```sh
 cargo test --locked -p lintrs
-cargo test --locked -p tsrs_api lintrs_   # lintrs' tsrs_api extensions
+cargo test --locked -p tsrs_api           # vendored tsrs_api, including lintrs' extensions
 npm run test:host   # `pretest:host` runs `cargo build --locked` first
 ```
 

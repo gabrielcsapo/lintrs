@@ -60,7 +60,9 @@ jobs:
         run: cargo clippy --locked --all-targets --features typed-native -p lintrs -- -D warnings
       - name: Run the tsrs_api extension tests
         if: matrix.mode == 'lazy'
-        run: cargo test --locked -p tsrs_api lintrs_
+        # The whole vendored suite: upstream's own tests catch changes that
+        # drift from pinned Go behavior, not only lintrs' extensions.
+        run: cargo test --locked -p tsrs_api
       # The host reads each flag as on only when it is exactly "1", so the
       # other mode's flags are left empty.
       - name: Host tests (${{ matrix.mode == 'eager' && 'eager typed native' || 'lazy objects' }})
