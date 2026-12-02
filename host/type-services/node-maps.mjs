@@ -1,5 +1,7 @@
 import { IdentityMap } from "./state.mjs";
 
+const kindIndexes = new IdentityMap();
+
 const nodeKinds = {
   Program: ["SourceFile"],
   Literal: [
@@ -159,8 +161,14 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
   const forward = new IdentityMap();
   const reverse = new IdentityMap();
   let reverseIndexed = false;
+  let kindsForType = kindIndexes.get(sdk.ast.SyntaxKind);
+  if (kindsForType === undefined) {
+    kindsForType = new Map();
+    kindIndexes.set(sdk.ast.SyntaxKind, kindsForType);
+  }
   const get = (node, required = true) => {
-    if (forward.has(node)) return forward.get(node);
+    const existing = forward.get(node);
+    if (existing !== undefined) return existing;
     if (
       node.type === "AssignmentPattern" &&
       node.parent?.type === "TSParameterProperty"
@@ -231,7 +239,12 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
       if (mapped !== undefined) forward.set(node, mapped);
       return mapped;
     }
-    const names = nodeKinds[node.type] ?? [node.type.replace(/^TS/u, "")];
+    let kinds = kindsForType.get(node.type);
+    if (kinds === undefined) {
+      const names = nodeKinds[node.type] ?? [node.type.replace(/^TS/u, "")];
+      kinds = names.map(name => sdk.ast.SyntaxKind[name]);
+      kindsForType.set(node.type, kinds);
+    }
     let range = node.range;
     if (
       node.type === "Identifier" &&
@@ -247,19 +260,24 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
         sourceCode.getTokenBefore(node.typeAnnotation).range[1],
       ];
     const candidates = byRange.get(rangeKey(range[0], range[1]));
-    const matchingKind = candidate =>
-      names.some(name => sdk.ast.SyntaxKind[name] === candidate.kind);
-    const matches = Array.isArray(candidates)
-      ? candidates.filter(matchingKind)
-      : candidates !== undefined && matchingKind(candidates)
-        ? [candidates]
-        : [];
-    if (matches.length === 0 && !required) return undefined;
-    if (matches.length !== 1)
+    let match;
+    let count = 0;
+    if (Array.isArray(candidates)) {
+      for (const candidate of candidates)
+        if (kinds.includes(candidate.kind)) {
+          match = candidate;
+          count++;
+        }
+    } else if (candidates !== undefined && kinds.includes(candidates.kind)) {
+      match = candidates;
+      count = 1;
+    }
+    if (count === 0 && !required) return undefined;
+    if (count !== 1)
       throw new Error(
-        `Cannot map ${node.type} at ${node.range.join(":")} to one tsrs node (${matches.length} matches)`,
+        `Cannot map ${node.type} at ${node.range.join(":")} to one tsrs node (${count} matches)`,
       );
-    const mapped = adapter.wrap(matches[0]);
+    const mapped = adapter.wrap(match);
     forward.set(node, mapped);
     reverse.set(mapped, node);
     return mapped;

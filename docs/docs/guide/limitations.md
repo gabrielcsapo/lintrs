@@ -100,6 +100,12 @@ CPU improved another 8.1% against the numeric-key parent. Retained map heap
 was unchanged, and complete lint runs did not establish overall CPU, RSS,
 wall-time, or contention gains.
 
+A [node-map lookup comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/node-map-lookups/README.md)
+caches numeric kind lists per SDK enum, counts matching nodes without
+temporary arrays, and removes a redundant cache read. Isolated map-workload
+CPU improves 2.6% and wall time 2.3%; retained map heap is unchanged.
+Complete lint and contention gains remain inconclusive.
+
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.
