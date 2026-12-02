@@ -121,6 +121,36 @@ final output. Configuration imports are included, so a cold run can show
 whether loading plugins costs more than executing their rules. Compare
 unprofiled runs separately when measuring a performance change.
 
+Large flat configurations can spend substantial time merging rule options
+before any rule runs. lintrs retains already-normalized options during the
+merge, delegates overrides and validation to ESLint, and copies options
+before ESLint applies defaults to each final configuration. Look at
+`File configuration` when rule execution alone does not explain the cost.
+
+## Measuring an improvement
+
+Profile the actual configuration and enabled rules on complete, representative
+workspaces. A component benchmark can identify cheaper operations without
+making the full lint invocation faster.
+
+Use profiling to choose a hotspot, then disable it for measurements. Build
+artifacts before timing. Hold input files, declarations, native rule libraries,
+runtime flags, concurrency, and cache policy fixed between variants. Warm each
+variant once, alternate their execution order over repeated fresh processes,
+and compare complete diagnostics and linted file coverage in every run.
+
+Record process CPU time, wall time, and peak RSS separately. CPU utilization is
+CPU time divided by wall time, with 100% representing one core; a lower value
+alone does not establish less work. Context switches and Linux cgroup CPU PSI
+describe scheduling pressure, and PSI includes other processes in the cgroup.
+They do not measure lock waits directly. To test behavior under CPU contention,
+compare the same concurrent workloads with a fixed shared CPU budget and record
+their combined CPU time and completion time.
+
+Keep claims scoped to the measured workload. Report mixed results, unchanged
+memory, and setup failures alongside improvements, and distinguish direct lint
+validation from a successful build or CI rollout.
+
 ## JSON
 
 `LINTRS_TYPE_PROFILE=profile.json` writes the same numbers under `timing`,
