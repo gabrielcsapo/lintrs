@@ -217,7 +217,7 @@ impl Decoder {
         if count as usize > self.remaining {
             return Err("Typed query object exceeds its size limit".to_owned());
         }
-        let mut fields = OrderedMap::default();
+        let mut fields = OrderedMap::with_capacity_and_hasher(count as usize, Default::default());
         for index in 0..count {
             let key_value = element(env, names, index)?;
             let key = strict_string(env, key_value)?;

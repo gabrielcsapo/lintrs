@@ -88,6 +88,12 @@ prototype lookups, and validated array reservation. Argument-conversion
 medians improved 8.3–12.5% in warm native queries; total query CPU improved
 0.9–1.9%. This does not establish an equivalent whole-linter gain.
 
+A [typed object-reservation comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/typed-object-reservation/README.md)
+reserves input maps from their validated enumerated field count. Warm
+four-field queries reduce argument-conversion time 5.8% and total CPU
+1.4%; three-field controls and complete lint gains remain inconclusive.
+Undefined or deleted fields can leave reserved capacity unused.
+
 A [numeric node-range comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/numeric-node-ranges/README.md)
 addresses allocation in the adapter's node-map indexes. Packing ordinary
 integer offsets into exact numeric keys reduced isolated map-workload CPU

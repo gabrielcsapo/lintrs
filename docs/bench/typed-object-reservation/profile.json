@@ -1,0 +1,318 @@
+{
+  "baseline": "bfe07e0 (0.0.13)",
+  "workload": "date-fns v4.1.0 recommendedTypeChecked",
+  "instrumented": true,
+  "wallMs": 10907.070699,
+  "binding": {
+    "requestCount": 54502,
+    "totalProcessingTimeMs": 1105.0630239999828,
+    "typedArgumentsMs": 316.5673399999922,
+    "typedResultsMs": 470.71508999999946
+  },
+  "topAdapterEntries": [
+    {
+      "entry": "wrap",
+      "calls": 202835,
+      "ms": 248.43583800006945,
+      "averageUs": 1.22481740330845
+    },
+    {
+      "entry": "checker.getTypeAtLocation",
+      "calls": 88644,
+      "ms": 218.5530420002351,
+      "averageUs": 2.4655142141626634
+    },
+    {
+      "entry": "checker.getContextualType",
+      "calls": 44252,
+      "ms": 92.0875449998548,
+      "averageUs": 2.080980407661909
+    },
+    {
+      "entry": "get node.initializer",
+      "calls": 38739,
+      "ms": 69.663153000085,
+      "averageUs": 1.798269263535068
+    },
+    {
+      "entry": "get node.kind",
+      "calls": 439042,
+      "ms": 50.421852000511535,
+      "averageUs": 0.11484516743389366
+    },
+    {
+      "entry": "checker.getTypeOfSymbolAtLocation",
+      "calls": 13916,
+      "ms": 46.14924300000894,
+      "averageUs": 3.316272132797423
+    },
+    {
+      "entry": "get type.flags",
+      "calls": 367104,
+      "ms": 45.851874000177304,
+      "averageUs": 0.12490159191993905
+    },
+    {
+      "entry": "get symbol.valueDeclaration",
+      "calls": 48433,
+      "ms": 44.696542999918165,
+      "averageUs": 0.9228530753807975
+    },
+    {
+      "entry": "type.getCallSignatures",
+      "calls": 67026,
+      "ms": 41.48604000018804,
+      "averageUs": 0.6189544355949638
+    },
+    {
+      "entry": "program.getSourceFile",
+      "calls": 1228,
+      "ms": 33.94331900002271,
+      "averageUs": 27.641139250832826
+    },
+    {
+      "entry": "get type.getCallSignatures",
+      "calls": 67026,
+      "ms": 33.47369899983096,
+      "averageUs": 0.499413645448497
+    },
+    {
+      "entry": "get node.expression",
+      "calls": 40368,
+      "ms": 32.254177000038,
+      "averageUs": 0.7990035919549643
+    },
+    {
+      "entry": "object.some",
+      "calls": 15746,
+      "ms": 31.562479000177518,
+      "averageUs": 2.0044759939144874
+    },
+    {
+      "entry": "get array.[index]",
+      "calls": 36710,
+      "ms": 30.004887999934,
+      "averageUs": 0.8173491691619177
+    },
+    {
+      "entry": "get type.types",
+      "calls": 20798,
+      "ms": 24.904595999986668,
+      "averageUs": 1.1974514857191398
+    },
+    {
+      "entry": "type.getProperty",
+      "calls": 43320,
+      "ms": 24.143258000135575,
+      "averageUs": 0.5573235918775525
+    },
+    {
+      "entry": "get signature.parameters",
+      "calls": 4314,
+      "ms": 23.969592999967972,
+      "averageUs": 5.556233889654143
+    },
+    {
+      "entry": "checker.getContextualTypeForArgumentAtIndex",
+      "calls": 11530,
+      "ms": 22.809297999969203,
+      "averageUs": 1.9782565481326282
+    },
+    {
+      "entry": "signature.getParameters",
+      "calls": 3744,
+      "ms": 20.93047300005037,
+      "averageUs": 5.590404113261316
+    },
+    {
+      "entry": "type.getSymbol",
+      "calls": 12731,
+      "ms": 20.69142100006411,
+      "averageUs": 1.6252785327204549
+    }
+  ],
+  "phases": [
+    {
+      "phase": "Configuration load",
+      "totalMs": 1096.432121
+    },
+    {
+      "phase": "File discovery",
+      "totalMs": 859.777235
+    },
+    {
+      "phase": "Inline configuration",
+      "totalMs": 673.8722159999998
+    },
+    {
+      "phase": "Type service initialization",
+      "totalMs": 533.1885730000004
+    },
+    {
+      "phase": "Host imports",
+      "totalMs": 532.402762
+    },
+    {
+      "phase": "File configuration",
+      "totalMs": 104.84493299999986
+    },
+    {
+      "phase": "Project build",
+      "totalMs": 79.85930499999995
+    },
+    {
+      "phase": "Project release",
+      "totalMs": 17.15874199999962
+    },
+    {
+      "phase": "Type services setup",
+      "totalMs": 7.995465999989392
+    },
+    {
+      "phase": "Configuration scoping",
+      "totalMs": 5.360801999999694
+    }
+  ],
+  "topCpuFrames": [
+    {
+      "frame": "(anonymous) host/in-process-client.mjs:35",
+      "microseconds": 1730592
+    },
+    {
+      "frame": "readFileUtf8 :0",
+      "microseconds": 1299559
+    },
+    {
+      "frame": "readdir :0",
+      "microseconds": 820778
+    },
+    {
+      "frame": "compileFunctionForCJSLoader :0",
+      "microseconds": 471026
+    },
+    {
+      "frame": "wrap host/type-services/wrap.mjs:33",
+      "microseconds": 405906
+    },
+    {
+      "frame": "(garbage collector) :0",
+      "microseconds": 334090
+    },
+    {
+      "frame": "(idle) :0",
+      "microseconds": 238585
+    },
+    {
+      "frame": "now :0",
+      "microseconds": 212148
+    },
+    {
+      "frame": "exit host/profile.mjs:97",
+      "microseconds": 210004
+    },
+    {
+      "frame": "create host/engine.mjs:328",
+      "microseconds": 192309
+    },
+    {
+      "frame": "request host/in-process-client.mjs:22",
+      "microseconds": 191571
+    },
+    {
+      "frame": "spawnSync node:internal/child_process:1176",
+      "microseconds": 156637
+    },
+    {
+      "frame": "call host/type-services/queries.mjs:289",
+      "microseconds": 154622
+    },
+    {
+      "frame": "readPackageJSON :0",
+      "microseconds": 149353
+    },
+    {
+      "frame": "get host/type-services/proxy-get.mjs:101",
+      "microseconds": 146616
+    },
+    {
+      "frame": "ModuleWrap :0",
+      "microseconds": 117376
+    },
+    {
+      "frame": "handler.get host/type-services/proxy-get.mjs:393",
+      "microseconds": 110684
+    },
+    {
+      "frame": "query host/type-services/queries.mjs:120",
+      "microseconds": 93360
+    },
+    {
+      "frame": "getCompileCacheEntry :0",
+      "microseconds": 92293
+    },
+    {
+      "frame": "internalModuleStat :0",
+      "microseconds": 90507
+    },
+    {
+      "frame": "structuredClone node:internal/worker/js_transferable:113",
+      "microseconds": 74867
+    },
+    {
+      "frame": "(anonymous) host/type-services/proxy-get.mjs:344",
+      "microseconds": 67370
+    },
+    {
+      "frame": "read :0",
+      "microseconds": 62856
+    },
+    {
+      "frame": "run host/profile.mjs:152",
+      "microseconds": 62596
+    },
+    {
+      "frame": "readLabel host/type-services/proxy-get.mjs:7",
+      "microseconds": 60675
+    },
+    {
+      "frame": "exit host/profile.mjs:212",
+      "microseconds": 60417
+    },
+    {
+      "frame": "get host/type-services/node-maps.mjs:162",
+      "microseconds": 59607
+    },
+    {
+      "frame": "now host/profile.mjs:65",
+      "microseconds": 48898
+    },
+    {
+      "frame": "(program) :0",
+      "microseconds": 48306
+    },
+    {
+      "frame": "dlopen :0",
+      "microseconds": 43519
+    },
+    {
+      "frame": "wrapSafe node:internal/modules/cjs/loader:1819",
+      "microseconds": 43119
+    },
+    {
+      "frame": "invoke host/type-services/queries.mjs:277",
+      "microseconds": 42823
+    },
+    {
+      "frame": "walkNode node_modules/oxlint/dist/lint.js:20762",
+      "microseconds": 42072
+    },
+    {
+      "frame": "lintFileImpl node_modules/oxlint/dist/lint.js:23879",
+      "microseconds": 40292
+    },
+    {
+      "frame": "mergeVisitFns node_modules/oxlint/dist/lint.js:23746",
+      "microseconds": 39863
+    }
+  ]
+}
