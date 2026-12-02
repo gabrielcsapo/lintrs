@@ -232,23 +232,18 @@ pub fn collect(
         } else {
             rule_ids.into_iter().map(Some).collect()
         };
-        for mut rule_id in targets {
-            if matches!(syntax, Syntax::Extra(position) if extra_prefixes[position] == "oxlint")
+        for rule_id in targets {
+            // Extra-prefix IDs match by rule name (see `rule_matches`), so
+            // only ESLint directives must name a registered rule.
+            if syntax == Syntax::Eslint
                 && let Some(id) = rule_id.as_deref().filter(|id| !is_known_rule(id))
-                && let Some(canonical) = oxlint_alias(id)
-                && is_known_rule(&canonical)
             {
-                rule_id = Some(canonical);
-            }
-            if let Some(id) = rule_id.as_deref().filter(|id| !is_known_rule(id)) {
-                if syntax == Syntax::Eslint {
-                    result.problems.push(comment_problem(
-                        index,
-                        comment,
-                        Some(id),
-                        format!("Definition for rule '{id}' was not found."),
-                    ));
-                }
+                result.problems.push(comment_problem(
+                    index,
+                    comment,
+                    Some(id),
+                    format!("Definition for rule '{id}' was not found."),
+                ));
                 continue;
             }
             let position = if kind == DirectiveType::DisableNextLine {
@@ -270,13 +265,21 @@ pub fn collect(
     result
 }
 
-/// The ESLint rule ID for Oxlint's plugin-qualified names: `eslint/<rule>` for
-/// core rules and `typescript/<rule>` for typescript-eslint rules.
-fn oxlint_alias(id: &str) -> Option<String> {
-    if let Some(name) = id.strip_prefix("typescript/") {
-        Some(format!("@typescript-eslint/{name}"))
-    } else {
-        id.strip_prefix("eslint/").map(str::to_owned)
+/// Whether a directive's rule ID covers a problem's. ESLint directives need
+/// the exact ID. Extra-prefix directives compare rule names without the plugin
+/// namespace, as Oxlint does, so `typescript/no-explicit-any` matches
+/// `@typescript-eslint/no-explicit-any` and `eslint/no-debugger` matches
+/// `no-debugger`.
+fn rule_matches(syntax: Syntax, directive: Option<&str>, problem: Option<&str>) -> bool {
+    fn rule_name(id: &str) -> &str {
+        id.rsplit_once('/').map_or(id, |(_, name)| name)
+    }
+    match (directive, problem) {
+        (None, _) => true,
+        (Some(directive), Some(problem)) if syntax != Syntax::Eslint => {
+            rule_name(directive) == rule_name(problem)
+        }
+        (directive, problem) => directive == problem,
     }
 }
 
@@ -425,7 +428,7 @@ impl Directives {
                 {
                     break;
                 }
-                if directive.rule_id.is_none() || directive.rule_id == problem.rule_id.as_deref() {
+                if rule_matches(syntax, directive.rule_id, problem.rule_id.as_deref()) {
                     if directive.toggle == Toggle::Disable {
                         disabling.push(position);
                     } else {
@@ -450,7 +453,7 @@ impl Directives {
                                     DirectiveType::DisableLine | DirectiveType::DisableNextLine
                                 )
                                 && d.rule_id.is_some()
-                                && d.rule_id == problem.rule_id.as_deref()
+                                && rule_matches(syntax, d.rule_id, problem.rule_id.as_deref())
                                 && (problem.line + 1..=end).contains(&d.line)
                         })
                         .map(|(position, _)| position),

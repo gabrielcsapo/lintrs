@@ -6,7 +6,7 @@ import { comparable, fixture, oracle, run } from "./test-support/fixture.mjs";
 
 const optIn = `{ settings: { lintrs: { directivePrefixes: ["oxlint"] } } }`;
 
-test("Oxlint's eslint/ core-rule names match registered core rules", t => {
+test("Oxlint's eslint/ names match core rules; ESLint directives stay exact", t => {
   const f = fixture(t, {
     rules: { "no-debugger": "error" },
     source:
@@ -75,7 +75,7 @@ let fourth: any;
   );
 });
 
-test("an exact registered TypeScript rule ID takes precedence over its alias", t => {
+test("extra-prefix rule IDs match rules of that name in any plugin, as in Oxlint", t => {
   const f = fixture(t, {
     rules: { "@typescript-eslint/no-explicit-any": "error" },
     source:
@@ -86,15 +86,12 @@ test("an exact registered TypeScript rule ID takes precedence over its alias", t
       } } } }, rules: { "typescript/no-explicit-any": "error" } }`,
   });
   const actual = run(f);
-  assert.equal(actual.status, 1, actual.stderr);
+  assert.equal(actual.status, 0, actual.stderr);
   const [result] = JSON.parse(actual.stdout);
+  assert.deepEqual(result.messages, []);
   assert.deepEqual(
-    result.messages.map(message => message.ruleId),
-    ["@typescript-eslint/no-explicit-any"],
-  );
-  assert.deepEqual(
-    result.suppressedMessages.map(message => message.ruleId),
-    ["typescript/no-explicit-any"],
+    result.suppressedMessages.map(message => message.ruleId).sort(),
+    ["@typescript-eslint/no-explicit-any", "typescript/no-explicit-any"],
   );
 });
 
