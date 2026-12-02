@@ -190,13 +190,18 @@ function normalizeVisitorFields(sourceCode) {
   const visit = node => {
     if (node.type === "TSEnumDeclaration" && node.members === undefined)
       Object.defineProperty(node, "members", { value: node.body.members });
-    for (const key of sourceCode.visitorKeys[node.type] ?? []) {
+    // Indexed loops: this visits every node of every file, and iterators
+    // allocated hundreds of megabytes on a large project.
+    const keys = sourceCode.visitorKeys[node.type] ?? [];
+    for (let k = 0; k < keys.length; k++) {
+      const key = keys[k];
       const child = node[key];
       // Oxlint's code-path traverser requires absent children to be null.
       if (child === undefined)
         Object.defineProperty(node, key, { value: null });
       else if (Array.isArray(child)) {
-        for (const item of child) if (item != null) visit(item);
+        for (let i = 0; i < child.length; i++)
+          if (child[i] != null) visit(child[i]);
       } else if (child !== null) visit(child);
     }
   };

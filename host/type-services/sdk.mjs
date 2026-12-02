@@ -74,9 +74,31 @@ export async function loadSdk(root) {
     const { installInProcessClient } = await import("../in-process.mjs");
     installInProcessClient(source);
   }
-  const [api, ast] = await Promise.all([
+  const [api, ast, nodes] = await Promise.all([
     import(pathToFileURL(join(source, "api/sync/api.ts")).href),
     import(pathToFileURL(join(source, "ast/index.ts")).href),
+    import(pathToFileURL(join(source, "api/node/node.ts")).href),
   ]);
+  // A source file's path and name are decoded from its buffer on every read,
+  // and type queries read the path for each node they pass: over 2 GB of
+  // strings on a large project. Neither changes for a file, so keep the first.
+  memoizeGetters(nodes.RemoteSourceFile?.prototype, ["path", "fileName"]);
   return { api, ast };
+}
+
+function memoizeGetters(prototype, keys) {
+  for (const key of keys) {
+    const descriptor =
+      prototype && Object.getOwnPropertyDescriptor(prototype, key);
+    if (typeof descriptor?.get !== "function") continue;
+    Object.defineProperty(prototype, key, {
+      configurable: true,
+      enumerable: descriptor.enumerable,
+      get() {
+        const value = descriptor.get.call(this);
+        Object.defineProperty(this, key, { value, enumerable: false });
+        return value;
+      },
+    });
+  }
 }
