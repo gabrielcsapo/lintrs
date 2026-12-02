@@ -21,8 +21,8 @@ pub fn stylish(results: &[LintResult]) -> String {
             let _ = writeln!(
                 out,
                 "  {}:{}  {level}  {}  {}",
-                message.line,
-                message.column,
+                printed(message.line),
+                printed(message.column),
                 message.message.replace('\n', " "),
                 message.rule_id.as_deref().unwrap_or("")
             );
@@ -42,4 +42,13 @@ pub fn stylish(results: &[LintResult]) -> String {
         );
     }
     out
+}
+
+/// ESLint prints a missing location as 0.
+fn printed(position: u32) -> u32 {
+    if position == crate::diagnostic::UNLOCATED {
+        0
+    } else {
+        position
+    }
 }

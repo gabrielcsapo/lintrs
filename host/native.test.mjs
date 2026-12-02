@@ -880,9 +880,15 @@ export default [{ files: ["**/*.ts"], plugins: { demo },
  rules: { "demo/value-is-string": "error" } }];\n`;
       },
     });
+    // As in ESLint, the file gets a parsing error and the run continues.
     const out = run(dir3, cache3, ["-f", "json", "src/other/case.ts"]);
-    assert.equal(out.status, 2);
-    assert.match(out.stderr, /not included in a TypeScript project/u);
+    assert.equal(out.status, 1, out.stderr);
+    const [outside] = JSON.parse(out.stdout);
+    assert.equal(outside.fatalErrorCount, 1);
+    assert.match(
+      outside.messages[0].message,
+      /was not found by the project service/u,
+    );
   });
 
   await t.test("plain ESLint rejects the native stub", async () => {

@@ -502,10 +502,10 @@ async function lint(
     });
   // Files whose enabled rules are all native skip the oxlint runtime
   // entirely; they are linted through the native session after it.
-  const jsFiles = scriptFiles.filter(file =>
+  let jsFiles = scriptFiles.filter(file =>
     hasEnabledJsRules(configs.getConfig(file)),
   );
-  const nativeOnlyFiles = scriptFiles.filter(
+  let nativeOnlyFiles = scriptFiles.filter(
     file => !hasEnabledJsRules(configs.getConfig(file)),
   );
   // Resolve every native rule library now, building local crates, before
@@ -526,6 +526,39 @@ async function lint(
   services ??= await (profile?.phaseAsync("Type service initialization", () =>
     createTypeServices({ configs, files: scriptFiles, root }),
   ) ?? createTypeServices({ configs, files: scriptFiles, root }));
+  // Files the project service cannot find get ESLint's fatal parsing error
+  // and no rules, as typescript-eslint's parser fails on them.
+  const unparsed = new Set();
+  for (const filePath of scriptFiles) {
+    const message = services.projectServiceError?.(filePath);
+    if (message === undefined) continue;
+    unparsed.add(filePath);
+    const config = configs.getConfig(filePath);
+    output.push({
+      filePath,
+      text: readFileSync(filePath, "utf8").replace(/^\uFEFF/u, ""),
+      messages: [
+        {
+          ruleId: null,
+          severity: 2,
+          // No line or column, as in ESLint.
+          message,
+          nodeType: null,
+          fatal: true,
+        },
+      ],
+      usedDeprecatedRules: deprecatedRules(config, rules),
+      noInlineConfig: false,
+      reportUnusedDisableDirectives: 0,
+      reportUnusedInlineConfigs: 0,
+      skippedRules: [],
+      parseFailed: true,
+    });
+  }
+  if (unparsed.size > 0) {
+    jsFiles = jsFiles.filter(file => !unparsed.has(file));
+    nativeOnlyFiles = nativeOnlyFiles.filter(file => !unparsed.has(file));
+  }
   const oxlintRoot = dirname(require.resolve("oxlint/package.json"));
   const bindings = await import(
     pathToFileURL(join(oxlintRoot, "dist/bindings.js")).href

@@ -410,3 +410,44 @@ test("installed ESNext library aliases preserve collection and iterator types", 
   assert.deepEqual(expected.messages, []);
   assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
 });
+
+test("files outside the project service get ESLint's per-file parsing error", async t => {
+  const f = fixture(t, {
+    typed: true,
+    rules: { "no-debugger": "error" },
+    source: "debugger;\n",
+  });
+  // The tsconfig includes only top-level files.
+  const outside = join(f.dir, "nested/outside.ts");
+  mkdirSync(join(f.dir, "nested"));
+  writeFileSync(
+    outside,
+    "// eslint-disable-next-line no-debugger\ndebugger;\ndebugger;\n",
+  );
+  const actual = run(f, [outside]);
+  assert.equal(actual.status, 1, actual.stderr);
+  const eslint = new ESLint({ cwd: f.dir, overrideConfigFile: f.config });
+  const expected = await eslint.lintFiles([outside, f.file]);
+  const shape = ({
+    filePath,
+    messages,
+    suppressedMessages,
+    errorCount,
+    fatalErrorCount,
+  }) => ({
+    filePath,
+    messages,
+    suppressedMessages,
+    errorCount,
+    fatalErrorCount,
+  });
+  // As ESLint's JSON formatter prints it: the message has no line or column.
+  assert.deepEqual(
+    JSON.parse(actual.stdout).map(shape),
+    JSON.parse(JSON.stringify(expected.map(shape))),
+  );
+  assert.match(
+    expected[0].messages[0].message,
+    /was not found by the project service/u,
+  );
+});

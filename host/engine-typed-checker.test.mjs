@@ -464,3 +464,61 @@ test("const-enum-only modules preserve TypeScript 6 symbol flags and metadata", 
   assert.match(expected.messages[0].message, /:true$/u);
   assert.deepEqual(result.messages, expected.messages);
 });
+
+test("this in a type query maps to the checker node ESLint uses", async t => {
+  const f = fixture(t, {
+    typed: true,
+    rules: { "@typescript-eslint/no-unnecessary-qualifier": "error" },
+    source: `export class Runner {
+  run() { return 1; }
+  check() {
+    const result: ReturnType<typeof this.run> = this.run();
+    return result;
+  }
+}
+`,
+    extraConfig: `{plugins: {probe: {rules: {this: {meta: {schema: []}, create(context) {
+      const services = context.sourceCode.parserServices;
+      const checker = services.program.getTypeChecker();
+      return {
+        ThisExpression(node) {
+          const type = checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node));
+          context.report({node, message: checker.typeToString(type)});
+        },
+      };
+    }}}}}, rules: {"probe/this": "error"}}`,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  assert.deepEqual(
+    JSON.parse(actual.stdout)[0].messages.map(comparable),
+    (await oracle(f)).messages.map(comparable),
+  );
+});
+
+test("typeof import types map to the checker node ESLint uses", async t => {
+  const f = fixture(t, {
+    typed: true,
+    rules: { "@typescript-eslint/no-duplicate-type-constituents": "error" },
+    source: `export const value = 1;
+export type Value = typeof import("./sample").value | undefined;
+export type Module = typeof import("./sample");
+export type Plain = import("./sample").Value;
+`,
+    extraConfig: `{plugins: {probe: {rules: {imports: {meta: {schema: []}, create(context) {
+      const services = context.sourceCode.parserServices;
+      const checker = services.program.getTypeChecker();
+      const report = node => {
+        const type = checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node));
+        context.report({node, message: node.type + " " + checker.typeToString(type)});
+      };
+      return { TSTypeQuery: report, TSImportType: report };
+    }}}}}, rules: {"probe/imports": "error"}}`,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  assert.deepEqual(
+    JSON.parse(actual.stdout)[0].messages.map(comparable),
+    (await oracle(f)).messages.map(comparable),
+  );
+});

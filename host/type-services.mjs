@@ -399,6 +399,18 @@ export async function createTypeServices({ configs, files, root }) {
     });
     return diagnostics;
   };
+  // typescript-eslint fails to parse a project-service file that its tsconfig
+  // does not include; ESLint reports that per file and lints the rest.
+  services.projectServiceError = file => {
+    const options = configs.getConfig(file).languageOptions.parserOptions ?? {};
+    const projectPath = projects.get(file);
+    if (!options.projectService || typeof projectPath !== "string") return;
+    if (options.projectService.allowDefaultProject !== undefined) return;
+    const entry = ensureEntry(projectPath);
+    entry.files ??= new Set(entry.project.program.getSourceFileNames());
+    if (entry.files.has(file)) return;
+    return `Parsing error: ${file} was not found by the project service. Consider either including it in the tsconfig.json or including it in allowDefaultProject.`;
+  };
   services.close = () => {
     if (
       profile !== undefined &&
