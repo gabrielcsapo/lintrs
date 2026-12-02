@@ -94,6 +94,12 @@ integer offsets into exact numeric keys reduced isolated map-workload CPU
 by 18.0% and retained map heap by 13.7%; large offsets keep a string-key
 fallback. Whole-linter CPU, RSS, wall time, and contention remain inconclusive.
 
+A [small range-key comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/small-range-keys/README.md)
+keeps offsets in 30-bit numeric keys for files shorter than 32,768 code units.
+Isolated node-map CPU improves 7.6%, wall time 8.0%, and retained map heap
+16.3%. Larger files retain wide keys; complete lint and contention gains
+remain inconclusive.
+
 The following [temporary start-set comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/node-map-start-allocation/README.md)
 removes per-node sets when a node has no modifier aliases. Isolated node-map
 CPU improved another 8.1% against the numeric-key parent. Retained map heap
