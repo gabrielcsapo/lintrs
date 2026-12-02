@@ -148,3 +148,57 @@ RUNS=5 npm run bench -- --host bench/.work/after/host \
   cover shared ranges, multiple matching candidates, missing optional
   mappings, modifier/source-file aliases, and forward/reverse identity.
 - Formatting and whitespace checks pass.
+
+## Actual consumer lint validation
+
+The component results above do not establish a whole-linter improvement.
+Two complete private consumer workspaces were measured with their actual
+flat config, JavaScript and native lint rules, declaration-based type
+services, quiet output, and concurrency off. The runtime baseline is
+0.0.13; only this candidate changes. Native consumer rules and available
+declaration artifacts are identical between variants.
+
+One untimed warmup per variant precedes seven alternating fresh-process
+pairs. Builds, tests, and profiling are outside measured runs. File
+coverage and complete diagnostic JSON match in every run. The backend
+reports 50 existing errors and the frontend 35; exit code 1 is expected
+for both variants. These measurements do not claim a clean lint run.
+
+A scoped declaration preflight stopped at an existing TS5069 configuration
+error. Direct linting uses the available declarations held fixed between
+variants; this does not establish a successful full CI rollout. Private
+sources, paths, rule names, and raw profiles are not published.
+[Sanitized samples](./consumer-workloads.json) retain all measured values.
+
+### Backend: 130 linted files (130 candidate inputs)
+
+| Metric               | Before median | After median | Lower pairs / 7 |
+| -------------------- | ------------: | -----------: | --------------: |
+| CPU ms               |         7,070 |        7,040 |               2 |
+| Wall ms              |         4,980 |        4,920 |               4 |
+| Peak RSS MiB         |        720.07 |       720.42 |               3 |
+| CPU utilization %    |        141.77 |       142.28 |               4 |
+| Voluntary switches   |         9,212 |        8,990 |               5 |
+| Involuntary switches |         3,816 |        4,165 |               2 |
+| CPU PSI some ms      |          6.57 |         6.88 |               3 |
+| CPU PSI full ms      |          2.54 |         2.49 |               4 |
+
+### Frontend: 213 linted files (3573 candidate inputs)
+
+| Metric               | Before median | After median | Lower pairs / 7 |
+| -------------------- | ------------: | -----------: | --------------: |
+| CPU ms               |        12,860 |       12,840 |               3 |
+| Wall ms              |         8,890 |        8,850 |               5 |
+| Peak RSS MiB         |      1,185.19 |     1,184.28 |               4 |
+| CPU utilization %    |        144.33 |       145.08 |               1 |
+| Voluntary switches   |        16,006 |       16,943 |               2 |
+| Involuntary switches |        10,784 |        4,462 |               6 |
+| CPU PSI some ms      |         18.05 |        12.61 |               5 |
+| CPU PSI full ms      |          6.11 |         4.78 |               6 |
+
+Small median changes have inconsistent paired directions. These results
+do **not** establish a repeatable whole-linter CPU, memory, wall-time, or
+contention improvement. CPU utilization is CPU/wall, 100% per core; lower
+utilization is not independently evidence of less work. Context switches
+and cgroup CPU PSI measure scheduling pressure rather than lock waits,
+and PSI includes other processes in the cgroup.
