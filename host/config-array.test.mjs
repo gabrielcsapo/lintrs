@@ -195,3 +195,12 @@ test("scope reconstruction retains optimized config semantics", async () => {
   for (const name of files)
     assert.deepEqual(scoped.configs.getConfig(name), original.getConfig(name));
 });
+
+test("falls back to ESLint's FlatConfigArray when its internals are missing", () => {
+  const missing = specifier => {
+    if (specifier === "@eslint/config-array") return {};
+    return eslintRequire(specifier);
+  };
+  assert.equal(configArrayClass(missing), FlatConfigArray);
+  assert.notEqual(configArrayClass(eslintRequire), FlatConfigArray);
+});

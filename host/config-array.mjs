@@ -1,9 +1,33 @@
+function internals(eslintRequire) {
+  try {
+    const { ConfigArray, ConfigArraySymbol } = eslintRequire(
+      "@eslint/config-array",
+    );
+    const { flatConfigSchema } = eslintRequire(
+      "./config/flat-config-schema.js",
+    );
+    if (
+      typeof ConfigArray === "function" &&
+      typeof ConfigArraySymbol?.schema === "symbol" &&
+      typeof ConfigArraySymbol?.finalizeConfig === "symbol" &&
+      typeof flatConfigSchema?.rules?.merge === "function"
+    )
+      return { ConfigArray, ConfigArraySymbol, flatConfigSchema };
+  } catch {}
+  return undefined;
+}
+
+/**
+ * ESLint's FlatConfigArray, retaining normalized rule options between config
+ * layers instead of deep-copying every accumulated rule at each one. Relies on
+ * ESLint internals; when the consumer's ESLint lacks them, returns the stock
+ * class unchanged.
+ */
 export function configArrayClass(eslintRequire) {
   const { FlatConfigArray } = eslintRequire("./config/flat-config-array.js");
-  const { ConfigArray, ConfigArraySymbol } = eslintRequire(
-    "@eslint/config-array",
-  );
-  const { flatConfigSchema } = eslintRequire("./config/flat-config-schema.js");
+  const found = internals(eslintRequire);
+  if (found === undefined) return FlatConfigArray;
+  const { ConfigArray, ConfigArraySymbol, flatConfigSchema } = found;
   const rulesSchema = flatConfigSchema.rules;
 
   return class extends FlatConfigArray {
