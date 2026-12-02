@@ -87,12 +87,31 @@ export function createWrapping(ctx) {
     if (Array.isArray(value)) return value.map(unwrap);
     return value;
   };
+  // Header ids by file path, so a finished file's headers can be released.
+  const headersByPath = new Map();
   const seedDeclarations = headers => {
     if (!symbolFacts.compact) return;
     for (const header of headers) {
-      if (!declarationHeaders.has(header.id)) symbolStats.headers++;
+      if (!declarationHeaders.has(header.id)) {
+        symbolStats.headers++;
+        const path = header.id.slice(
+          header.id.indexOf(".", header.id.indexOf(".") + 1) + 1,
+        );
+        let ids = headersByPath.get(path);
+        if (ids === undefined) headersByPath.set(path, (ids = []));
+        ids.push(header.id);
+      }
       declarationHeaders.set(header.id, header);
     }
+  };
+  // Drops lintrs's own per-file state. Proxies a rule still holds keep working;
+  // reaching the file again creates new ones.
+  const releaseFile = (fileName, path) => {
+    sourceFiles.delete(fileName);
+    nodeProxies.files.delete(path);
+    for (const id of headersByPath.get(path) ?? [])
+      declarationHeaders.delete(id);
+    headersByPath.delete(path);
   };
   const readSymbols = nodes => {
     const response = symbolFacts.locations(nodes);
@@ -183,6 +202,7 @@ export function createWrapping(ctx) {
     sourceFile,
     unwrap,
     seedDeclarations,
+    releaseFile,
     readSymbols,
     handleId,
     compactDeclaration,

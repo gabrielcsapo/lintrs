@@ -80,6 +80,7 @@ export function compatibility(
     checker,
     program,
     prepareFile,
+    releaseFile: ctx.releaseFile,
     lazyStats: () => ctx.lazy?.stats,
     symbolStats: () =>
       symbolFacts === undefined ? undefined : ctx.symbolStats,
