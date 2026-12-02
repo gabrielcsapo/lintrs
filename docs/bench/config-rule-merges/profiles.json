@@ -1,0 +1,77 @@
+{
+  "instrumented": true,
+  "method": "One Node/V8 CPU profile and TIMING/type profile per variant and consumer workload. Only allowlisted public runtime categories are aggregated; no source paths or rule IDs.",
+  "limitation": "Single instrumented discovery snapshots, not performance confirmation. Instrumentation changes runtime and sampling is approximate. Whole-lint CPU and wall claims use separate uninstrumented alternating runs.",
+  "workloads": [
+    {
+      "label": "Backend",
+      "before": {
+        "sampledDurationMs": 5817.107999999927,
+        "structuredCloneMs": 272.1159999999996,
+        "rulesMergeMs": 143.18099999999993,
+        "garbageCollectionMs": 235.25400000000002,
+        "phases": [
+          {
+            "phase": "Configuration load",
+            "totalMs": 1880.306774
+          },
+          {
+            "phase": "File configuration",
+            "totalMs": 674.2397930000002
+          }
+        ]
+      },
+      "after": {
+        "sampledDurationMs": 5268.918999999944,
+        "structuredCloneMs": 31.131,
+        "rulesMergeMs": 14.103000000000002,
+        "garbageCollectionMs": 271.51799999999986,
+        "phases": [
+          {
+            "phase": "Configuration load",
+            "totalMs": 1928.9654480000002
+          },
+          {
+            "phase": "File configuration",
+            "totalMs": 322.383519
+          }
+        ]
+      }
+    },
+    {
+      "label": "Frontend",
+      "before": {
+        "sampledDurationMs": 10289.126000000122,
+        "structuredCloneMs": 554.6080000000002,
+        "rulesMergeMs": 327.3249999999997,
+        "garbageCollectionMs": 341.98199999999986,
+        "phases": [
+          {
+            "phase": "Configuration load",
+            "totalMs": 2095.5547300000003
+          },
+          {
+            "phase": "File configuration",
+            "totalMs": 1465.4686330000004
+          }
+        ]
+      },
+      "after": {
+        "sampledDurationMs": 9107.65099999999,
+        "structuredCloneMs": 67.18699999999998,
+        "rulesMergeMs": 26.163,
+        "garbageCollectionMs": 331.5839999999997,
+        "phases": [
+          {
+            "phase": "Configuration load",
+            "totalMs": 1892.6151399999999
+          },
+          {
+            "phase": "File configuration",
+            "totalMs": 674.9790939999998
+          }
+        ]
+      }
+    }
+  ]
+}

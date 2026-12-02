@@ -2,6 +2,8 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { configArrayClass } from "./config-array.mjs";
+
 // Identity-based config hashes must not expand every project root into each
 // import resolver cache key. Keep the metadata readable and JSON-serializable.
 class NativeProject {
@@ -43,7 +45,7 @@ export async function loadConfig(
   }
   const require = createRequire(entry);
   const eslintRequire = createRequire(require.resolve("eslint"));
-  const { FlatConfigArray } = eslintRequire("./config/flat-config-array.js");
+  const FlatConfigArray = configArrayClass(eslintRequire);
   const { builtinRules } = require("eslint/use-at-your-own-risk");
   const imported = (await import(pathToFileURL(entry).href))[exportName];
   if (imported === undefined)

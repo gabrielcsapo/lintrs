@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { test } from "node:test";
+
+import { configArrayClass } from "./config-array.mjs";
+import { scopeConfig } from "./config-scope.mjs";
+
+const require = createRequire(import.meta.url);
+const eslintRequire = createRequire(require.resolve("eslint"));
+const { FlatConfigArray } = eslintRequire("./config/flat-config-array.js");
+const OptimizedConfigArray = configArrayClass(eslintRequire);
+const root = resolve("/tmp/rule-config-merge");
+const file = name => resolve(root, name);
+
+async function configs(Class, entries) {
+  const result = new Class(entries, { basePath: root });
+  await result.normalize();
+  return result;
+}
+
+test("rule merges preserve ESLint severities, inherited options, matching and settings", async () => {
+  for (const severity of ["off", "warn", "error", 0, 1, 2]) {
+    for (const override of [
+      severity,
+      [severity],
+      [severity, { allow: ["error"] }],
+    ]) {
+      const entries = [
+        { ignores: ["ignored/**"] },
+        {
+          files: ["**/*.js"],
+          rules: {
+            "no-console": ["error", { allow: ["warn"] }],
+            "no-debugger": "warn",
+          },
+          settings: { nested: { first: true } },
+        },
+        { files: ["special/**"], rules: { "no-console": override } },
+        { settings: { nested: { second: true } } },
+        { rules: {} },
+        { files: ["special/off.js"], rules: { "no-debugger": "off" } },
+      ];
+      const before = await configs(FlatConfigArray, entries);
+      const after = await configs(OptimizedConfigArray, entries);
+      for (const name of [
+        "a.js",
+        "special/a.js",
+        "special/off.js",
+        "ignored/a.js",
+        "a.ts",
+      ])
+        assert.deepEqual(
+          after.getConfigWithStatus(file(name)),
+          before.getConfigWithStatus(file(name)),
+        );
+      assert.deepEqual(entries[1].rules["no-console"], [
+        "error",
+        { allow: ["warn"] },
+      ]);
+    }
+  }
+});
+
+test("final rule defaults and nested option mutations stay isolated between config combinations", async () => {
+  const plugin = {
+    rules: {
+      example: {
+        meta: {
+          schema: [{ type: "object", additionalProperties: true }],
+          defaultOptions: [{ nested: { defaulted: true } }],
+        },
+        create: () => ({}),
+      },
+    },
+  };
+  for (const Class of [FlatConfigArray, OptimizedConfigArray]) {
+    const options = { nested: { explicit: ["initial"] } };
+    const entries = [
+      {
+        files: ["**/*.js"],
+        plugins: { local: plugin },
+        rules: { "local/example": ["error", options] },
+      },
+      { files: ["other/**"], settings: { other: true } },
+    ];
+    const array = await configs(Class, entries);
+    const first = array.getConfig(file("a.js"));
+    const second = array.getConfig(file("other/a.js"));
+    const expected = structuredClone(second.rules);
+    first.rules["local/example"][1].nested.explicit.push("changed");
+    first.rules["local/example"][1].nested.defaulted = false;
+    assert.deepEqual(second.rules, expected);
+    assert.deepEqual(options, { nested: { explicit: ["initial"] } });
+    assert.deepEqual(plugin.rules.example.meta.defaultOptions, [
+      { nested: { defaulted: true } },
+    ]);
+  }
+});
+
+test("matched invalid rule configs retain ESLint errors and unmatched configs stay unevaluated", async () => {
+  const cases = [
+    [{ rules: null }],
+    [{ rules: { "no-debugger": "fatal" } }],
+    [{ rules: { "no-console": ["error", { allow: 1 }] } }],
+    [{ rules: { "missing-rule": "error" } }],
+    [
+      { rules: { "no-console": ["error", { allow: () => [] }] } },
+      { rules: { "no-console": "off" } },
+    ],
+    [
+      {
+        files: ["unmatched/**"],
+        rules: { "no-console": ["error", { allow: () => [] }] },
+      },
+    ],
+    [{ rules: JSON.parse('{"__proto__":"error","no-debugger":"warn"}') }],
+    [{ rules: { constructor: "off" } }],
+    [
+      { rules: { "no-console": ["error", { allow: ["warn"] }] } },
+      { rules: Object.create({ "no-console": "warn" }) },
+    ],
+    [
+      { rules: { "no-console": ["error", { allow: ["warn"] }] } },
+      {
+        rules: Object.defineProperty({}, "no-console", {
+          value: "warn",
+          enumerable: false,
+        }),
+      },
+    ],
+  ];
+  for (const entries of cases) {
+    const outcome = async Class => {
+      const array = await configs(Class, [{ files: ["**/*.js"] }, ...entries]);
+      try {
+        return { rules: array.getConfig(file("a.js")).rules };
+      } catch (error) {
+        return { name: error.name, message: error.message };
+      }
+    };
+    assert.deepEqual(
+      await outcome(OptimizedConfigArray),
+      await outcome(FlatConfigArray),
+    );
+  }
+});
+
+test("overridden option getters retain ESLint evaluation behavior", async () => {
+  const outcome = async Class => {
+    let reads = 0;
+    const array = await configs(Class, [
+      {
+        files: ["**/*.js"],
+        rules: { "no-console": ["error", { allow: ["warn"] }] },
+      },
+      {
+        rules: {
+          "no-console": [
+            "warn",
+            {
+              get allow() {
+                reads++;
+                return ["error"];
+              },
+            },
+          ],
+        },
+      },
+      { settings: { extra: true } },
+    ]);
+    return { rules: array.getConfig(file("a.js")).rules, reads };
+  };
+  assert.deepEqual(
+    await outcome(OptimizedConfigArray),
+    await outcome(FlatConfigArray),
+  );
+});
+
+test("scope reconstruction retains optimized config semantics", async () => {
+  const entries = [
+    {
+      files: ["**/*.js"],
+      rules: { "no-console": ["error", { allow: ["warn"] }] },
+    },
+    { files: ["other/**"], rules: { "no-console": "warn" } },
+    { files: ["unused/**"], rules: { "no-debugger": "error" } },
+  ];
+  const original = await configs(FlatConfigArray, entries);
+  const optimized = await configs(OptimizedConfigArray, entries);
+  const files = [file("a.js"), file("other/a.js")];
+  const scoped = await scopeConfig({ configs: optimized, root }, files);
+  assert.notEqual(scoped.configs, optimized);
+  assert.ok(scoped.configs instanceof OptimizedConfigArray);
+  for (const name of files)
+    assert.deepEqual(scoped.configs.getConfig(name), original.getConfig(name));
+});
