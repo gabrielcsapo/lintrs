@@ -62,6 +62,11 @@ jobs:
         if: matrix.mode == 'lazy'
         # The whole vendored suite: upstream's own tests catch changes that
         # drift from pinned Go behavior, not only lintrs' extensions.
+        # The checker lease tests scale every sleep and bound from this grace
+        # period. At the 300 ms default, a waiter delayed about 120 ms by a
+        # loaded macOS runner exceeds it, so give them more room here.
+        env:
+          TSRS_CHECKER_TEST_GRACE_MS: "1000"
         run: cargo test --locked -p tsrs_api
       # The host reads each flag as on only when it is exactly "1", so the
       # other mode's flags are left empty.
