@@ -179,7 +179,19 @@ function SuiteSection({ suite }: { suite: Suite }) {
         );
   return (
     <section className="lintrs-bench-suite">
-      <h3>{suite.title}</h3>
+      {/* Rspress anchors only Markdown headings; match its markup so each
+          suite can be linked, e.g. /benchmarks#n8n-cli. */}
+      <h3 id={suite.id} className="rp-toc-include">
+        <a
+          href={`#${suite.id}`}
+          className="rp-header-anchor rp-link"
+          aria-hidden="true"
+          tabIndex={-1}
+        >
+          #
+        </a>
+        {suite.title}
+      </h3>
       <p>{suite.description}</p>
       <ul className="lintrs-bench-meta rp-not-doc">
         {suite.target && (
