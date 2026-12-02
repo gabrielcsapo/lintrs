@@ -104,24 +104,25 @@ const nodeKinds = {
   JSXNamespacedName: ["JsxNamespacedName"],
 };
 
-// Two 26-bit offsets fit exactly in a JavaScript number. Larger ranges keep
-// string keys so arbitrary source offsets retain their original identity.
-const rangeKey = (start, end) =>
+// Small files use 30-bit keys that V8 can store as immediate integers.
+// Wider keys remain exact; offsets outside the stride retain string keys.
+const rangeKey = (start, end, stride) =>
   Number.isInteger(start) &&
   Number.isInteger(end) &&
   start >= 0 &&
-  start < 2 ** 26 &&
+  start < stride &&
   end >= 0 &&
-  end < 2 ** 26
-    ? start * 2 ** 26 + end
+  end < stride
+    ? start * stride + end
     : `${start}:${end}`;
 
 export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
   const { ts } = adapter;
+  const stride = rawFile.end < 2 ** 15 ? 2 ** 15 : 2 ** 26;
   const byRange = new Map();
   const byKind = new Map();
   const addRange = (start, node) => {
-    const key = rangeKey(start, node.end);
+    const key = rangeKey(start, node.end, stride);
     const matches = byRange.get(key);
     if (matches === undefined) byRange.set(key, node);
     else if (Array.isArray(matches)) matches.push(node);
@@ -259,7 +260,7 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
         node.range[0],
         sourceCode.getTokenBefore(node.typeAnnotation).range[1],
       ];
-    const candidates = byRange.get(rangeKey(range[0], range[1]));
+    const candidates = byRange.get(rangeKey(range[0], range[1], stride));
     let match;
     let count = 0;
     if (Array.isArray(candidates)) {

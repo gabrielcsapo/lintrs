@@ -177,3 +177,40 @@ test("node-kind lookup caches remain scoped to their SDK enum", () => {
       expected,
     );
 });
+
+test("small range keys keep stride-boundary and unusual offsets distinct", () => {
+  const short = node("Identifier", 4, 9);
+  const boundary = node("Identifier", 4, 2 ** 15 + 9);
+  const adjacent = node("Identifier", 5, 9);
+  const fractional = node("Identifier", 3.5, 2 ** 14 + 9);
+  const negative = node("Identifier", -1, 9);
+  const { esTreeNodeToTSNodeMap: forward } = fixture([
+    short,
+    boundary,
+    adjacent,
+    fractional,
+    negative,
+  ]);
+  for (const candidate of [short, boundary, adjacent, fractional, negative])
+    assert.equal(
+      forward.get({
+        type: "Identifier",
+        range: [candidate.pos, candidate.end],
+      }),
+      candidate,
+    );
+});
+
+test("files at and above the small-key boundary retain wide numeric ranges", () => {
+  for (const end of [2 ** 15 - 1, 2 ** 15, 2 ** 15 + 1]) {
+    const identifier = node("Identifier", end - 3, end);
+    const { esTreeNodeToTSNodeMap: forward, rawFile } = fixture([identifier], {
+      end,
+    });
+    assert.equal(forward.get({ type: "Program", range: [0, end] }), rawFile);
+    assert.equal(
+      forward.get({ type: "Identifier", range: [end - 3, end] }),
+      identifier,
+    );
+  }
+});

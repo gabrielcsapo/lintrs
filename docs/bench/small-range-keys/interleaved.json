@@ -1,0 +1,179 @@
+{
+  "runs": 7,
+  "warmups": 1,
+  "diagnosticSha256": "be5de954b08192b4fb07c8ea86743ca166f7f038a8c9f6e4cef25d6c4936a19a",
+  "samples": {
+    "before": [
+      {
+        "wallMs": 6270,
+        "cpuPercent": 134.44976076555025,
+        "involuntaryContextSwitches": 1397,
+        "voluntaryContextSwitches": 8402,
+        "userMs": 7650,
+        "systemMs": 780,
+        "cpuMs": 8430,
+        "peakRssMB": 630.859375,
+        "somePressureMs": 11.606,
+        "fullPressureMs": 2.782
+      },
+      {
+        "wallMs": 6300,
+        "cpuPercent": 133.17460317460316,
+        "involuntaryContextSwitches": 4302,
+        "voluntaryContextSwitches": 8191,
+        "userMs": 7660,
+        "systemMs": 730,
+        "cpuMs": 8390,
+        "peakRssMB": 592.68359375,
+        "somePressureMs": 13.386,
+        "fullPressureMs": 4.179
+      },
+      {
+        "wallMs": 6300,
+        "cpuPercent": 134.76190476190476,
+        "involuntaryContextSwitches": 1235,
+        "voluntaryContextSwitches": 8848,
+        "userMs": 7670,
+        "systemMs": 820,
+        "cpuMs": 8490,
+        "peakRssMB": 632.078125,
+        "somePressureMs": 5.459,
+        "fullPressureMs": 3.454
+      },
+      {
+        "wallMs": 6620,
+        "cpuPercent": 128.24773413897282,
+        "involuntaryContextSwitches": 2170,
+        "voluntaryContextSwitches": 8164,
+        "userMs": 7700,
+        "systemMs": 790,
+        "cpuMs": 8490,
+        "peakRssMB": 630.82421875,
+        "somePressureMs": 10.583,
+        "fullPressureMs": 3.035
+      },
+      {
+        "wallMs": 6350,
+        "cpuPercent": 134.33070866141733,
+        "involuntaryContextSwitches": 1038,
+        "voluntaryContextSwitches": 8238,
+        "userMs": 7740,
+        "systemMs": 790,
+        "cpuMs": 8530,
+        "peakRssMB": 631.92578125,
+        "somePressureMs": 6.415,
+        "fullPressureMs": 3.462
+      },
+      {
+        "wallMs": 6610,
+        "cpuPercent": 129.34947049924358,
+        "involuntaryContextSwitches": 2067,
+        "voluntaryContextSwitches": 8349,
+        "userMs": 7790,
+        "systemMs": 760,
+        "cpuMs": 8550,
+        "peakRssMB": 622.94921875,
+        "somePressureMs": 11.25,
+        "fullPressureMs": 5.02
+      },
+      {
+        "wallMs": 6610,
+        "cpuPercent": 130.8623298033283,
+        "involuntaryContextSwitches": 3577,
+        "voluntaryContextSwitches": 8693,
+        "userMs": 7870,
+        "systemMs": 780,
+        "cpuMs": 8650,
+        "peakRssMB": 632.7421875,
+        "somePressureMs": 16.175,
+        "fullPressureMs": 3.406
+      }
+    ],
+    "after": [
+      {
+        "wallMs": 6290,
+        "cpuPercent": 135.13513513513513,
+        "involuntaryContextSwitches": 890,
+        "voluntaryContextSwitches": 8663,
+        "userMs": 7730,
+        "systemMs": 770,
+        "cpuMs": 8500,
+        "peakRssMB": 632.484375,
+        "somePressureMs": 6.813,
+        "fullPressureMs": 4.591
+      },
+      {
+        "wallMs": 6620,
+        "cpuPercent": 130.36253776435046,
+        "involuntaryContextSwitches": 2076,
+        "voluntaryContextSwitches": 8529,
+        "userMs": 7820,
+        "systemMs": 810,
+        "cpuMs": 8630,
+        "peakRssMB": 631.00390625,
+        "somePressureMs": 13.23,
+        "fullPressureMs": 5.855
+      },
+      {
+        "wallMs": 6370,
+        "cpuPercent": 133.43799058084772,
+        "involuntaryContextSwitches": 2647,
+        "voluntaryContextSwitches": 8223,
+        "userMs": 7760,
+        "systemMs": 740,
+        "cpuMs": 8500,
+        "peakRssMB": 630.953125,
+        "somePressureMs": 7.153,
+        "fullPressureMs": 3.653
+      },
+      {
+        "wallMs": 6350,
+        "cpuPercent": 134.64566929133858,
+        "involuntaryContextSwitches": 829,
+        "voluntaryContextSwitches": 9122,
+        "userMs": 7760,
+        "systemMs": 790,
+        "cpuMs": 8550,
+        "peakRssMB": 629.8828125,
+        "somePressureMs": 5.888,
+        "fullPressureMs": 3.205
+      },
+      {
+        "wallMs": 6310,
+        "cpuPercent": 137.08399366085578,
+        "involuntaryContextSwitches": 1003,
+        "voluntaryContextSwitches": 8644,
+        "userMs": 7870,
+        "systemMs": 780,
+        "cpuMs": 8650,
+        "peakRssMB": 632.42578125,
+        "somePressureMs": 13.673,
+        "fullPressureMs": 4.038
+      },
+      {
+        "wallMs": 6360,
+        "cpuPercent": 133.96226415094338,
+        "involuntaryContextSwitches": 1403,
+        "voluntaryContextSwitches": 8726,
+        "userMs": 7750,
+        "systemMs": 770,
+        "cpuMs": 8520,
+        "peakRssMB": 632.55859375,
+        "somePressureMs": 7.748,
+        "fullPressureMs": 5.271
+      },
+      {
+        "wallMs": 6330,
+        "cpuPercent": 136.17693522906794,
+        "involuntaryContextSwitches": 1585,
+        "voluntaryContextSwitches": 8456,
+        "userMs": 7860,
+        "systemMs": 760,
+        "cpuMs": 8620,
+        "peakRssMB": 631.86328125,
+        "somePressureMs": 7.591,
+        "fullPressureMs": 3.225
+      }
+    ]
+  }
+}
