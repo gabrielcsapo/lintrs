@@ -12,7 +12,7 @@
 
 use std::sync::Weak;
 use rustc_hash::FxHashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tsrs_compiler::{CheckerHandle, Program};
@@ -104,6 +104,8 @@ pub struct Session {
     /// Leaked once per session: tsoptions requires a `&'static dyn ParseConfigHost`.
     pub(crate) parse_config_host: &'static crate::config::ApiParseConfigHost,
     binary_responses: bool,
+    /// lintrs: see `set_lintrs_lazy_mapped_types`.
+    lintrs_lazy_mapped_types: AtomicBool,
     /// Registered snapshots with their API reference count (Go `snapshotData.refCount`).
     snapshots: RwLock<FxHashMap<SnapshotID, (Arc<SnapshotData>, usize)>>,
     conn: Mutex<Option<Arc<dyn ClientConn>>>,
@@ -156,6 +158,7 @@ impl Session {
             snapshot_host: tsrs_project::new_snapshot_host(&init),
             parse_config_host,
             binary_responses: options.binary_responses,
+            lintrs_lazy_mapped_types: AtomicBool::new(false),
             snapshots: RwLock::new(FxHashMap::default()),
             conn: Mutex::new(None),
             closed: Mutex::new(false),
@@ -209,6 +212,17 @@ impl Session {
 
     pub fn binary_responses(&self) -> bool {
         self.binary_responses
+    }
+
+    /// lintrs: keep mapped-type components (type parameter, constraint, name and template types) as the
+    /// checker last cached them, like TypeScript's lazily resolved `MappedType` fields, instead of resolving
+    /// them for responses and accessors as pinned Go does. Off by default; lintrs's sessions turn it on.
+    pub fn set_lintrs_lazy_mapped_types(&self, lazy: bool) {
+        self.lintrs_lazy_mapped_types.store(lazy, Ordering::Relaxed);
+    }
+
+    pub fn lintrs_lazy_mapped_types(&self) -> bool {
+        self.lintrs_lazy_mapped_types.load(Ordering::Relaxed)
     }
 
     pub fn current_directory(&self) -> &str {

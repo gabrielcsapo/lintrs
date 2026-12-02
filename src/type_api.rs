@@ -282,6 +282,8 @@ pub fn run() -> anyhow::Result<()> {
         fs,
         true,
     ));
+    // Mapped-type fields stay as TypeScript caches them; see vendor/tsrs_api.
+    session.set_lintrs_lazy_mapped_types(true);
     let mut options = transport::ServeOptions::new(false);
     options.collect_timing = flags.timing;
     transport::serve(None, options, |caller| {

@@ -410,6 +410,8 @@ unsafe extern "C" fn create_session(env: Env, info: CallbackInfo) -> Value {
         let library_path = crate::type_api::library_path(std::path::Path::new(&cwd));
         let fs = crate::type_api::library_fs(&library_path);
         let session = Session::new(SessionOptions::new(cwd, library_path, fs, true));
+        // Mapped-type fields stay as TypeScript caches them; see vendor/tsrs_api.
+        session.set_lintrs_lazy_mapped_types(true);
         let shared = Arc::new(SharedSession {
             session: Arc::clone(&session),
             open: AtomicBool::new(true),

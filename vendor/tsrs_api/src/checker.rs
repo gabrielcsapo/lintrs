@@ -99,6 +99,10 @@ impl CheckerHost for SessionHost<'_> {
         Context::background()
     }
 
+    fn lintrs_lazy_mapped_types(&self) -> bool {
+        self.session.lintrs_lazy_mapped_types()
+    }
+
     fn snapshot(&self, handle: u64) -> CheckerResult<SnapshotScope> {
         let sd = self.session.snapshot_data(handle).map_err(from_api_error)?;
         let snapshot = Arc::clone(&sd.snapshot);

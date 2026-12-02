@@ -1,3 +1,4 @@
+// Modified by lintrs: see vendor/tsrs_api/README.md.
 // Contract between the checker lane and the core session (Go `snapshotData`, `checkerSetup` and the
 // node-handle / source-file-descriptor helpers in tsc/internal/api/session.go).
 //
@@ -107,6 +108,11 @@ impl Drop for CachedFileScope {
 pub trait CheckerHost {
     /// Request context (cancellation, locale). The checker module adds `CheckerLifetime::API`.
     fn context(&self) -> Context;
+
+    /// lintrs: see `Session::set_lintrs_lazy_mapped_types`. Hosts without it keep Go behavior.
+    fn lintrs_lazy_mapped_types(&self) -> bool {
+        false
+    }
 
     /// Go `getSnapshotData`: an unknown or released handle is a client error.
     fn snapshot(&self, handle: u64) -> CheckerResult<SnapshotScope>;

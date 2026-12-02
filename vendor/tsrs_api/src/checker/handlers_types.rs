@@ -155,9 +155,19 @@ fn type_property(t: P<Type>, property: TypeProperty) -> CheckerResult<Option<P<T
 pub(crate) fn resolve_type_property(host: &dyn CheckerHost, p: &Params, property: TypeProperty) -> CheckerResult<Value> {
     let mut s = setup(host, p)?;
     let t = s.resolve_type(p.u32("objectId")?)?;
-    if let TypeProperty::MappedConstraintType = property {
+    if matches!(
+        property,
+        TypeProperty::MappedTypeParameter | TypeProperty::MappedConstraintType | TypeProperty::MappedNameType | TypeProperty::MappedTemplateType
+    ) {
         let mapped = tagged(t, TypeDataTag::Mapped)?.as_mapped_type();
-        if mapped.constraint_type().is_none() && let Some(parameter) = mapped.type_parameter() {
+        if !s.sd.host.lintrs_lazy_mapped_types() {
+            // Pinned Go's accessors resolve the mapped type's components.
+            mapped.resolve_components(&mut s.checker, t);
+        } else if let TypeProperty::MappedConstraintType = property
+            && mapped.constraint_type().is_none()
+            && let Some(parameter) = mapped.type_parameter()
+        {
+            // lintrs resolves only the requested constraint, never the template.
             mapped.constraint_type.set(s.checker.get_constraint_of_type_parameter(parameter));
         }
     }

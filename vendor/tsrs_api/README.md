@@ -26,6 +26,15 @@ inherits from its workspace, spelled out) and this README, `LICENSE` and
 `rustfmt.toml`. Every later change is lintrs'. Files lintrs modified or added
 start with a `// Modified by lintrs` or `// Added by lintrs` line.
 
+One behavior differs from pinned Go on purpose, behind a session switch:
+`Session::set_lintrs_lazy_mapped_types(true)`, which lintrs's sessions set,
+keeps a mapped type's components (type parameter, constraint, name and
+template types) as the checker last cached them, like TypeScript's lazily
+resolved `MappedType` fields. Resolving them early changes later checker
+answers, so typed ESLint rules would disagree with TypeScript. Without the
+switch, responses and accessors resolve the components as Go does, which
+upstream's tests check.
+
 To see lintrs' changes against upstream:
 
 ```sh
@@ -41,7 +50,8 @@ git diff <vendoring commit> -- vendor/tsrs_api
    then `git apply --directory=vendor/tsrs_api -p3` here). Resolve conflicts
    against lintrs' changes.
 3. Update the revision above, then run
-   `cargo test --locked -p tsrs_api lintrs_` and the host tests.
+   `cargo test --locked -p tsrs_api` (upstream's tests and lintrs') and the
+   host tests.
 
 The formatting is upstream's (tsrs does not run rustfmt), and `rustfmt.toml`
 keeps `cargo fmt` from rewriting it, so upstream diffs keep applying cleanly.
