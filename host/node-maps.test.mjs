@@ -22,7 +22,10 @@ function node(kind, start, end, children = []) {
   };
 }
 
-function fixture(children, { start = 0, end = 100 } = {}) {
+function fixture(
+  children,
+  { start = 0, end = 100, syntaxKind = SyntaxKind } = {},
+) {
   const rawFile = node("SourceFile", start, end, children);
   rawFile.text = " ".repeat(end);
   let kinds;
@@ -34,7 +37,7 @@ function fixture(children, { start = 0, end = 100 } = {}) {
       wrap: value => value,
       prepareFile: value => (kinds = value),
     },
-    { ast: { SyntaxKind } },
+    { ast: { SyntaxKind: syntaxKind } },
   );
   return { ...maps, rawFile, kinds };
 }
@@ -155,4 +158,22 @@ test("shared starts retain distinct ends and large offsets", () => {
     forward.has({ type: "Identifier", range: [3.5, 2 ** 25 + 9] }),
     false,
   );
+});
+
+test("node-kind lookup caches remain scoped to their SDK enum", () => {
+  const first = node("Identifier", 4, 9);
+  const alternate = { ...SyntaxKind, Identifier: 42 };
+  const second = { ...node("Identifier", 4, 9), kind: alternate.Identifier };
+  const a = fixture([first]);
+  const b = fixture([second], { syntaxKind: alternate });
+  const c = fixture([first]);
+  for (const [maps, expected] of [
+    [a, first],
+    [b, second],
+    [c, first],
+  ])
+    assert.equal(
+      maps.esTreeNodeToTSNodeMap.get({ type: "Identifier", range: [4, 9] }),
+      expected,
+    );
 });
