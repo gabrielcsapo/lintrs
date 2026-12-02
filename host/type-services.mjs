@@ -13,6 +13,18 @@ import {
 } from "./type-services/project.mjs";
 import { loadSdk } from "./type-services/sdk.mjs";
 
+// Each linted file's syntax tree stays in the SDK's source-file cache until
+// its snapshot is released, which for one large project means the whole run.
+// Release a finished file early; reaching it again, such as through another
+// file's declarations, fetches it anew. Relies on the pinned SDK's cache
+// internals, and keeps everything when they are absent.
+function releaseSourceFile(api, snapshotId, projectId, path) {
+  const cache = api.sourceFileCache;
+  if (typeof cache?.releaseRef !== "function") return;
+  cache.releaseRef(path, `snapshot:${snapshotId}:${projectId}`);
+  cache.snapshotProjectPaths?.get(snapshotId)?.get(projectId)?.delete(path);
+}
+
 export async function createTypeServices({ configs, files, root }) {
   const projects = new Map();
   const nativeProjects = new Map();
@@ -190,6 +202,8 @@ export async function createTypeServices({ configs, files, root }) {
       entry = {
         project,
         snapshot,
+        // SDK paths of linted files whose syntax tree was materialized.
+        paths: new Map(),
         // The pinned SDK client can call the compact extension without generic per-item envelopes.
         adapter: compatibility(
           sdk,
@@ -297,6 +311,7 @@ export async function createTypeServices({ configs, files, root }) {
           `Rust type snapshot differs from linted source: ${file}`,
         );
       built = nodeMaps(sourceCode, rawFile, entry.adapter, sdk);
+      entry.paths.set(file, rawFile.path);
       return built;
     };
     const lazyMap = key => ({
@@ -348,6 +363,13 @@ export async function createTypeServices({ configs, files, root }) {
     plans?.finishFile();
     const project = projects.get(file);
     if (project === undefined) return;
+    const finished = snapshots.get(project);
+    const path = finished?.paths.get(file);
+    if (path !== undefined) {
+      finished.paths.delete(file);
+      finished.adapter.releaseFile(file, path);
+      releaseSourceFile(api, finished.snapshot.id, finished.project.id, path);
+    }
     const count = remaining.get(project) - 1;
     remaining.set(project, count);
     if (count === 0) {

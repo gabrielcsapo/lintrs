@@ -3,6 +3,33 @@ import { IdentityMap } from "./state.mjs";
 
 // Checker-query routing: memoization, per-kind batching, native node-fact
 // batches, the assignability bulk extension, and fused symbol reads.
+// One level of the checker query memo. Object arguments, mostly nodes, are
+// held weakly, so answers for a released file's nodes go with them.
+class MemoLevel {
+  objects = new IdentityMap();
+  primitives = new Map();
+
+  #of(key) {
+    return key !== null &&
+      (typeof key === "object" || typeof key === "function")
+      ? this.objects
+      : this.primitives;
+  }
+
+  has(key) {
+    return this.#of(key).has(key);
+  }
+
+  get(key) {
+    return this.#of(key).get(key);
+  }
+
+  set(key, value) {
+    this.#of(key).set(key, value);
+    return this;
+  }
+}
+
 export function createQueries(ctx) {
   const {
     sdk,
@@ -299,12 +326,12 @@ export function createQueries(ctx) {
         if (memo !== undefined) {
           entry = memo.get(rawArgs.length);
           if (entry === undefined) {
-            entry = new Map();
+            entry = new MemoLevel();
             memo.set(rawArgs.length, entry);
           }
           for (let index = 0; index < rawArgs.length - 1; index++) {
             const argument = rawArgs[index];
-            if (!entry.has(argument)) entry.set(argument, new Map());
+            if (!entry.has(argument)) entry.set(argument, new MemoLevel());
             entry = entry.get(argument);
           }
         }
