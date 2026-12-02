@@ -1,4 +1,5 @@
 // Rule profiling behind ESLint's TIMING variable (and LINTRS_TYPE_PROFILE).
+import { tracer } from "./trace.mjs";
 //
 // Time is accounted exclusively on a stack of frames:
 //   - "rule" frames wrap a JS rule's create() and each listener call;
@@ -62,7 +63,10 @@ function emptyEntry() {
 }
 
 /** Exported for tests, which inject a deterministic clock. */
-export function createProfiler({ now = () => performance.now() } = {}) {
+export function createProfiler({
+  now = () => performance.now(),
+  trace = tracer(),
+} = {}) {
   const entries = { rule: new Map(), phase: new Map() };
   const native = new Map();
   const stack = [];
@@ -176,15 +180,32 @@ export function createProfiler({ now = () => performance.now() } = {}) {
         : run({ kind: "rule", key: owner.key }, fn);
     },
     /** Runs fn as engine phase `name`. */
-    phase: (name, fn) => run({ kind: "phase", key: name }, fn),
+    phase: (name, fn) =>
+      trace === undefined
+        ? run({ kind: "phase", key: name }, fn)
+        : trace.span(name, {}, () => run({ kind: "phase", key: name }, fn)),
     /** Runs sequential asynchronous engine work as phase `name`. */
     async phaseAsync(name, fn) {
+      const span = trace?.start(name);
       const frame = enter({ kind: "phase", key: name });
       try {
         return await fn();
       } finally {
         exit(frame);
+        if (span !== undefined) trace.end(span);
       }
+    },
+    /** Each rule's total time so far (all buckets), for per-file deltas. */
+    ruleTotals() {
+      const totals = new Map();
+      for (const [id, entry] of entries.rule) {
+        // Disjoint buckets; computeMs is part of checkerMs.
+        totals.set(
+          id,
+          entry.selfMs + entry.checkerMs + entry.adapterMs + entry.nodeMapsMs,
+        );
+      }
+      return totals;
     },
     /** Bills fn to the enclosing rule or phase under `bucket`. */
     charge(bucket, label, fn) {
@@ -250,7 +271,8 @@ export function profiler() {
   if (
     current === undefined &&
     (timingLimit() !== undefined ||
-      (process.env.LINTRS_TYPE_PROFILE ?? "") !== "")
+      (process.env.LINTRS_TYPE_PROFILE ?? "") !== "" ||
+      tracer() !== undefined)
   )
     current = createProfiler();
   return current;

@@ -151,6 +151,31 @@ Keep claims scoped to the measured workload. Report mixed results, unchanged
 memory, and setup failures alongside improvements, and distinguish direct lint
 validation from a successful build or CI rollout.
 
+## Traces
+
+`LINTRS_TRACE=trace.json` writes an OpenTelemetry trace (OTLP/JSON) of the
+run to a local file. It has one span for the run and for each engine phase, and one span
+per linted file with:
+
+- `file.path`, `file.bytes` and `file.messages`;
+- `lintrs.rule_ms`: each rule's time on that file, in milliseconds;
+- `memory.rss` and `memory.heap_used` when the file finished.
+
+Garbage collection pauses are events on the run span. Load the file into any
+OTLP-capable trace viewer to see where time and memory went over the run.
+Nothing is sent anywhere.
+
+Tracing turns on the same profiler as `TIMING`, which slows the run, so
+compare traces only with other traces. `bench/trace-diff.mjs` compares two
+sets of runs and prints the medians per side: run time, garbage collection,
+peak memory, phases, rules, and the files whose time changed most.
+
+```sh
+LINTRS_TRACE=a1.json lintrs src   # build or configuration A, repeated
+LINTRS_TRACE=b1.json lintrs src   # B
+node bench/trace-diff.mjs --a a1.json a2.json --b b1.json b2.json
+```
+
 ## JSON
 
 `LINTRS_TYPE_PROFILE=profile.json` writes the same numbers under `timing`,
