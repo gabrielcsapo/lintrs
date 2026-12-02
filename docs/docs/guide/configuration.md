@@ -66,12 +66,22 @@ A listed prefix must use ESLint's grammar: `<prefix>-disable`,
 Tools with their own syntax, such as `biome-ignore` or `deno-lint-ignore`,
 cannot be listed. `eslint` is always honored and cannot be listed.
 
-In JavaScript and TypeScript files, these comments suppress registered lintrs
-rule IDs, including native plugins. IDs use the same names as the flat config;
-Oxlint built-in aliases such as `typescript/no-explicit-any` are not
-translated. Unknown IDs are ignored without becoming disable-all comments. A
-directive without IDs, such as a bare `/* oxlint-disable */`, applies to all
-lint rules.
+In JavaScript and TypeScript files, these comments suppress lintrs
+diagnostics, including those from native plugins. As in Oxlint, a rule ID
+matches by rule name, ignoring its plugin namespace: `typescript/no-explicit-any`
+matches `@typescript-eslint/no-explicit-any`, and `eslint/no-debugger` matches
+`no-debugger`. A name shared by several plugins, such as `no-unused-vars`,
+matches all of them. IDs no lintrs rule uses are ignored without becoming
+disable-all comments or errors. A directive without IDs, such as a bare
+`/* oxlint-disable */`, applies to all lint rules.
+
+Another linter may report the same finding at an inner node: Oxlint reports
+`typescript/consistent-indexed-object-style` at an index signature, where
+typescript-eslint reports the enclosing interface. So a `-disable-line` or
+`-disable-next-line` directive that names a rule also matches that rule's
+diagnostics spanning the target line, not only those starting on it.
+Directives without IDs, and `eslint-*` directives, match only where a
+diagnostic starts. Diagnostic locations and fix ranges are unchanged.
 
 Each prefix keeps independent block state: an `oxlint-enable` closes an
 `oxlint-disable` range, and `eslint-enable` closes an `eslint-disable` range.

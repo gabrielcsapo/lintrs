@@ -233,15 +233,17 @@ pub fn collect(
             rule_ids.into_iter().map(Some).collect()
         };
         for rule_id in targets {
-            if let Some(id) = rule_id.as_deref().filter(|id| !is_known_rule(id)) {
-                if syntax == Syntax::Eslint {
-                    result.problems.push(comment_problem(
-                        index,
-                        comment,
-                        Some(id),
-                        format!("Definition for rule '{id}' was not found."),
-                    ));
-                }
+            // Extra-prefix IDs match by rule name (see `rule_matches`), so
+            // only ESLint directives must name a registered rule.
+            if syntax == Syntax::Eslint
+                && let Some(id) = rule_id.as_deref().filter(|id| !is_known_rule(id))
+            {
+                result.problems.push(comment_problem(
+                    index,
+                    comment,
+                    Some(id),
+                    format!("Definition for rule '{id}' was not found."),
+                ));
                 continue;
             }
             let position = if kind == DirectiveType::DisableNextLine {
@@ -261,6 +263,24 @@ pub fn collect(
         }
     }
     result
+}
+
+/// Whether a directive's rule ID covers a problem's. ESLint directives need
+/// the exact ID. Extra-prefix directives compare rule names without the plugin
+/// namespace, as Oxlint does, so `typescript/no-explicit-any` matches
+/// `@typescript-eslint/no-explicit-any` and `eslint/no-debugger` matches
+/// `no-debugger`.
+fn rule_matches(syntax: Syntax, directive: Option<&str>, problem: Option<&str>) -> bool {
+    fn rule_name(id: &str) -> &str {
+        id.rsplit_once('/').map_or(id, |(_, name)| name)
+    }
+    match (directive, problem) {
+        (None, _) => true,
+        (Some(directive), Some(problem)) if syntax != Syntax::Eslint => {
+            rule_name(directive) == rule_name(problem)
+        }
+        (directive, problem) => directive == problem,
+    }
 }
 
 fn extra_directive(label: &str, extra_prefixes: &[String]) -> Option<(usize, DirectiveType)> {
@@ -408,13 +428,36 @@ impl Directives {
                 {
                     break;
                 }
-                if directive.rule_id.is_none() || directive.rule_id == problem.rule_id.as_deref() {
+                if rule_matches(syntax, directive.rule_id, problem.rule_id.as_deref()) {
                     if directive.toggle == Toggle::Disable {
                         disabling.push(position);
                     } else {
                         disabling.clear();
                     }
                 }
+            }
+            // Another linter may anchor the same finding at an inner node, such
+            // as Oxlint reporting an index signature where typescript-eslint
+            // reports its interface. A line directive naming the rule matches
+            // anywhere within the reported lines.
+            if disabling.is_empty() && syntax != Syntax::Eslint {
+                let end = problem.end_line.unwrap_or(problem.line);
+                disabling.extend(
+                    directives
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, d)| {
+                            d.toggle == Toggle::Disable
+                                && matches!(
+                                    d.directive.kind,
+                                    DirectiveType::DisableLine | DirectiveType::DisableNextLine
+                                )
+                                && d.rule_id.is_some()
+                                && rule_matches(syntax, d.rule_id, problem.rule_id.as_deref())
+                                && (problem.line + 1..=end).contains(&d.line)
+                        })
+                        .map(|(position, _)| position),
+                );
             }
             let Some(&last) = disabling.last() else {
                 continue;
