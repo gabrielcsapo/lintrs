@@ -20,11 +20,23 @@ export interface Parity {
   messageTextDifferences: number;
 }
 
+export interface Target {
+  repo: string;
+  ref: string;
+  commit: string;
+}
+
 export interface Suite {
   id: string;
   title: string;
   description: string;
   config: string;
+  /** The project linted; older results have only the top-level target. */
+  target?: Target;
+  /** Timed runs per scenario, when a suite differs from the top-level count. */
+  runs?: number;
+  /** Tool versions the suite's project brings, such as its own ESLint. */
+  versions?: Record<string, string>;
   baseline: string;
   files: number;
   scenarios: Scenario[];
@@ -35,7 +47,7 @@ export interface BenchmarkResults {
   generatedAt: string;
   machine: { cpu: string; cores: number; memoryGB: number; os: string };
   versions: Record<string, string>;
-  target: { repo: string; ref: string; commit: string };
+  target: Target;
   method: {
     runs: number;
     warmups: number;
