@@ -273,9 +273,10 @@ fn async_ordinary_contention_waits_past_the_grace_period() {
             } else {
                 result(&v);
             }
-            ids.push(get(&v, "id"));
+            ids.push(ms(&get(&v, "id")));
         }
-        assert_eq!(ids[0], Value::Number(1.0), "the holder finishes first: {ids:?}");
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2, 3]);
         assert!(waited >= (g * 2).as_millis(), "waitOne waited only {waited} ms behind a {hold} ms holder");
         a.finish();
     });
@@ -303,13 +304,15 @@ fn async_unrelated_attributed_callback_does_not_reject_a_legitimate_wait() {
         // Longer than the grace period: a spurious rejection would have answered request 3 by now.
         thread::sleep(g * 3);
         a.ctl.release();
-        let first = a.read();
-        assert_eq!(get(&first, "id"), Value::Number(1.0), "the holder answers first: {}", json::marshal(&first).unwrap());
-        result(&first);
-        let waiter = a.read();
-        assert_eq!(get(&waiter, "id"), Value::Number(3.0));
+        // Releasing the checker gate does not order concurrent transport response writes.
+        let mut responses = [a.read(), a.read()];
+        responses.sort_by_key(|v| ms(&get(v, "id")));
+        assert_eq!(get(&responses[0], "id"), Value::Number(1.0));
+        assert_eq!(result(&responses[0]), Value::String("held".into()));
+        let waiter = &responses[1];
+        assert_eq!(get(waiter, "id"), Value::Number(3.0));
         // Not rejected, and it really waited behind the holder for longer than the grace period.
-        assert!(ms(&result(&waiter)) >= (g * 3).as_millis(), "{}", json::marshal(&waiter).unwrap());
+        assert!(ms(&result(waiter)) >= (g * 3).as_millis(), "{}", json::marshal(waiter).unwrap());
         a.answer(&cb, "null");
         assert_eq!(get(&a.read(), "id"), Value::Number(2.0));
         a.finish();
