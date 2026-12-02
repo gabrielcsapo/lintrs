@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +17,32 @@ export function tsrsSdkRoot(root) {
   // Installed distributions ship the SDK next to host/ at <dist>/tsrs-sdk.
   const bundled = join(import.meta.dirname, "../../tsrs-sdk");
   if (existsSync(join(bundled, "package.json"))) return bundled;
+  // A checkout resolves the SDK through rustc and cargo metadata, about
+  // 100 ms on every lint. Reuse the answer while Cargo.lock is unchanged.
+  const checkout = resolve(import.meta.dirname, "../..");
+  const cacheFile = join(checkout, "target", "lintrs-tsrs-sdk.json");
+  let lockHash;
+  try {
+    lockHash = createHash("sha256")
+      .update(readFileSync(join(checkout, "Cargo.lock")))
+      .digest("hex");
+    const cached = JSON.parse(readFileSync(cacheFile, "utf8"));
+    if (
+      cached.lockHash === lockHash &&
+      existsSync(join(cached.root, "package.json"))
+    )
+      return cached.root;
+  } catch {}
+  const sdk = resolveCheckoutSdk(checkout);
+  if (lockHash !== undefined)
+    try {
+      mkdirSync(dirname(cacheFile), { recursive: true });
+      writeFileSync(cacheFile, JSON.stringify({ lockHash, root: sdk }));
+    } catch {}
+  return sdk;
+}
+
+function resolveCheckoutSdk(checkout) {
   const compiler = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
   if (compiler.error !== undefined) throw compiler.error;
   if (compiler.status !== 0) throw new Error(compiler.stderr.trim());
@@ -29,7 +62,7 @@ export function tsrsSdkRoot(root) {
     ],
     {
       // The pinned tsrs checkout belongs to this lintrs checkout, not the linted project.
-      cwd: resolve(import.meta.dirname, "../.."),
+      cwd: checkout,
       encoding: "utf8",
       maxBuffer: 32 * 1024 * 1024,
     },
