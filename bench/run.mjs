@@ -327,6 +327,15 @@ suites.push({
       args: ["-f", "json", "src"],
       env: { ...inProcess(join(native, "lib/liblintrs.node")), ...largeHeap },
     },
+    {
+      id: "lintrs-native-cycle",
+      name: "lintrs + native no-cycle",
+      description:
+        "lintrs in-process with import-x/no-cycle swapped for a benchmark-only Rust port (bench/rules/import-cycle; not shipped, library built before timing), 16 GB heap limit",
+      command: join(native, "bin/lintrs"),
+      args: ["-c", "eslint.lintrs-native-cycle.mjs", "-f", "json", "src"],
+      env: { ...nativeEnv, ...largeHeap },
+    },
   ],
 });
 // Without --suite, the date-fns suites; large suites need their own setup.
