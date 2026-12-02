@@ -6,6 +6,26 @@ import { comparable, fixture, oracle, run } from "./test-support/fixture.mjs";
 
 const optIn = `{ settings: { lintrs: { directivePrefixes: ["oxlint"] } } }`;
 
+test("Oxlint's eslint/ core-rule names match registered core rules", t => {
+  const f = fixture(t, {
+    rules: { "no-debugger": "error" },
+    source:
+      "// oxlint-disable-next-line eslint/no-debugger\ndebugger;\ndebugger;\n// eslint-disable-next-line eslint/no-debugger\ndebugger;\n",
+    extraConfig: optIn,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const [result] = JSON.parse(actual.stdout);
+  assert.deepEqual(
+    result.messages.map(message => [message.ruleId, message.line]),
+    [
+      ["no-debugger", 3],
+      ["eslint/no-debugger", 4],
+      ["no-debugger", 5],
+    ],
+  );
+});
+
 for (const [extraConfig, expected] of [
   [optIn, [3]],
   ["", [2, 3]],
@@ -78,7 +98,8 @@ test("an exact registered TypeScript rule ID takes precedence over its alias", t
   );
 });
 
-test("index-signature directives retain member anchors, source and UTF-16 fixes", async t => {
+test("named Oxlint line directives match inside a multi-line report", async t => {
+  // Oxlint reports the index signature; typescript-eslint reports the interface.
   const source = `const emoji = "😀";
 export interface Suppressed {
   // oxlint-disable-next-line typescript/consistent-indexed-object-style -- preserve schema interface
@@ -89,15 +110,25 @@ export interface Reported {
   [name: string]: string;
 }
 
-export interface WrongLine {
-  // oxlint-disable-next-line typescript/consistent-indexed-object-style
-
+export interface Bare {
+  // oxlint-disable-next-line
   [name: string]: string;
 }
 
-export interface Unrelated {
-  // oxlint-disable-next-line typescript/consistent-indexed-object-style
-  value: string;
+export interface OtherRule {
+  // oxlint-disable-next-line typescript/no-explicit-any
+  [name: string]: string;
+}
+
+// oxlint-disable-next-line typescript/consistent-indexed-object-style
+
+export interface Outside {
+  [name: string]: string;
+}
+
+export interface Eslint {
+  // eslint-disable-next-line @typescript-eslint/consistent-indexed-object-style
+  [name: string]: string;
 }
 `;
   const f = fixture(t, {
@@ -112,53 +143,30 @@ export interface Unrelated {
   assert.equal(readFileSync(f.file, "utf8"), source);
   assert.equal(result.source, source);
   assert.deepEqual(
-    result.messages.map(message => message.line),
-    [7, 11],
+    result.messages.map(message => [message.ruleId, message.line]),
+    [
+      ["@typescript-eslint/consistent-indexed-object-style", 7],
+      ["@typescript-eslint/consistent-indexed-object-style", 11],
+      ["@typescript-eslint/consistent-indexed-object-style", 16],
+      ["@typescript-eslint/consistent-indexed-object-style", 23],
+      ["@typescript-eslint/consistent-indexed-object-style", 27],
+      [null, 28],
+    ],
   );
+  assert.match(result.messages[5].message, /Unused eslint-disable directive/u);
   assert.equal(result.suppressedMessages.length, 1);
   const [{ suppressions, ...suppressed }] = result.suppressedMessages;
+  assert.equal(suppressed.line, 2);
   assert.deepEqual(suppressions, [
     { kind: "directive", justification: "preserve schema interface" },
   ]);
+  // Locations, suggestions and UTF-16 fix ranges stay typescript-eslint's.
+  const reports = [suppressed, ...result.messages.slice(0, 5)];
   assert.deepEqual(
-    [suppressed, ...result.messages].map(comparable),
-    expected.messages.map(comparable),
-  );
-  assert.equal(
-    source.slice(...result.messages[0].fix.range),
-    "interface Reported {\n  [name: string]: string;\n}",
-  );
-});
-
-test("index-signature alternate anchors do not affect ESLint or other prefixes", t => {
-  const f = fixture(t, {
-    rules: { "@typescript-eslint/consistent-indexed-object-style": "error" },
-    source: `// eslint-disable-next-line @typescript-eslint/consistent-indexed-object-style
-interface EslintHeader {
-  [name: string]: string;
-}
-interface OtherMember {
-  // mylint-disable-next-line @typescript-eslint/consistent-indexed-object-style
-  [name: string]: string;
-}
-// oxlint-disable-next-line typescript/consistent-indexed-object-style
-interface OxlintHeader {
-  [name: string]: string;
-}
-`,
-    extraConfig:
-      '{ settings: { lintrs: { directivePrefixes: ["oxlint", "mylint"] } } }',
-  });
-  const actual = run(f);
-  assert.equal(actual.status, 1, actual.stderr);
-  const [result] = JSON.parse(actual.stdout);
-  assert.deepEqual(
-    result.messages.map(message => message.line),
-    [5, 10],
-  );
-  assert.deepEqual(
-    result.suppressedMessages.map(message => message.line),
-    [2],
+    reports.map(comparable),
+    expected.messages
+      .filter(message => message.ruleId !== null)
+      .map(comparable),
   );
 });
 

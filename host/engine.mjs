@@ -18,7 +18,6 @@ import { createNativeRulePreparer } from "./native/config.mjs";
 import { createGraphQLHost } from "./graphql.mjs";
 import {
   directivePrefixes,
-  oxlintReportLocation,
   skippedDirectiveRules,
 } from "./directive-options.mjs";
 import {
@@ -390,7 +389,6 @@ async function lint(
                 nodeType: descriptor.node?.type ?? descriptor.type ?? null,
                 loc: descriptor.loc,
                 suggestionData,
-                oxlintLocation: oxlintReportLocation(id, descriptor),
               });
             },
           },
@@ -668,9 +666,6 @@ async function lint(
           : { endLine: end.line, endColumn: end.column }),
         ...(fix === undefined ? {} : { fix }),
         suggestions,
-        ...(report.oxlintLocation === undefined
-          ? {}
-          : { oxlintLocation: report.oxlintLocation }),
       };
     });
     messages.push(...nativeMessages);
