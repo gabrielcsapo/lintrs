@@ -25,6 +25,10 @@ pub struct HostFile {
     handled_inline_globals: bool,
     report_unused_disable_directives: u8,
     report_unused_inline_configs: u8,
+    /// The parser rejected the file (ESLint's fatal parsing error): no rules
+    /// ran and no directives apply.
+    #[serde(default)]
+    parse_failed: bool,
     /// `settings.lintrs.directivePrefixes`: extra prefixes whose
     /// disable/enable comments also suppress diagnostics.
     #[serde(default)]
@@ -124,6 +128,16 @@ pub fn finalize_json(input: &str) -> anyhow::Result<String> {
 }
 
 fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Result<LintResult> {
+    if file.parse_failed {
+        let mut result = LintResult::new(
+            file.file_path.to_string_lossy().into_owned(),
+            &file.text,
+            file.messages,
+            Vec::new(),
+        );
+        result.used_deprecated_rules = file.used_deprecated_rules;
+        return Ok(result);
+    }
     let is_graphql = file
         .file_path
         .extension()

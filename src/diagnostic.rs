@@ -40,7 +40,10 @@ pub struct LintMessage {
     pub rule_id: Option<String>,
     pub severity: u8,
     pub message: String,
+    /// [`UNLOCATED`] when the message has no location.
+    #[serde(default = "unlocated", skip_serializing_if = "is_unlocated")]
     pub line: u32,
+    #[serde(default = "unlocated", skip_serializing_if = "is_unlocated")]
     pub column: u32,
     pub node_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -156,4 +159,16 @@ impl LintResult {
         self.recount();
         Some(self)
     }
+}
+
+/// The `line` and `column` of a message without a location, such as ESLint's
+/// project-service parsing error: absent from JSON, and printed as 0.
+pub const UNLOCATED: u32 = u32::MAX;
+
+fn unlocated() -> u32 {
+    UNLOCATED
+}
+
+fn is_unlocated(value: &u32) -> bool {
+    *value == UNLOCATED
 }

@@ -61,7 +61,10 @@ const nodeKinds = {
     "PropertyAccessExpression",
     "ElementAccessExpression",
   ],
-  ThisExpression: ["ThisKeyword"],
+  // tsrs parses `this` in a type query (`typeof this.run`) as an identifier.
+  ThisExpression: ["ThisKeyword", "Identifier"],
+  // `typeof import("x").y` is one ImportType with isTypeOf, not a TypeQuery.
+  TSTypeQuery: ["TypeQuery", "ImportType"],
   Super: ["SuperKeyword"],
   SpreadElement: ["SpreadElement", "SpreadAssignment"],
   RestElement: ["Parameter", "BindingElement"],
@@ -173,6 +176,17 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
     if (
       node.type === "AssignmentPattern" &&
       node.parent?.type === "TSParameterProperty"
+    ) {
+      const mapped = get(node.parent, required);
+      if (mapped !== undefined) forward.set(node, mapped);
+      return mapped;
+    }
+    // typescript-estree maps both the TSTypeQuery of `typeof import("x")` and
+    // its TSImportType, which starts after `typeof`, to the one ImportType.
+    if (
+      node.type === "TSImportType" &&
+      node.parent?.type === "TSTypeQuery" &&
+      node.parent.exprName === node
     ) {
       const mapped = get(node.parent, required);
       if (mapped !== undefined) forward.set(node, mapped);
