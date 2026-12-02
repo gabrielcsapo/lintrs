@@ -124,3 +124,57 @@ Node-map boundary and identity tests plus eager checker/batching integration:
 22 passed. Lazy checker/batching integration: 13 passed, none skipped.
 All focused map digests and complete lint diagnostics match. Formatting
 and `git diff --check` pass. No dependency or native ABI changes.
+
+## Actual consumer lint validation
+
+The component results above do not establish a whole-linter improvement.
+Two complete private consumer workspaces were measured with their actual
+flat config, JavaScript and native lint rules, declaration-based type
+services, quiet output, and concurrency off. The runtime baseline is
+0.0.13; only this candidate changes. Native consumer rules and available
+declaration artifacts are identical between variants.
+
+One untimed warmup per variant precedes seven alternating fresh-process
+pairs. Builds, tests, and profiling are outside measured runs. File
+coverage and complete diagnostic JSON match in every run. The backend
+reports 50 existing errors and the frontend 35; exit code 1 is expected
+for both variants. These measurements do not claim a clean lint run.
+
+A scoped declaration preflight stopped at an existing TS5069 configuration
+error. Direct linting uses the available declarations held fixed between
+variants; this does not establish a successful full CI rollout. Private
+sources, paths, rule names, and raw profiles are not published.
+[Sanitized samples](./consumer-workloads.json) retain all measured values.
+
+### Backend: 130 linted files (130 candidate inputs)
+
+| Metric               | Before median | After median | Lower pairs / 7 |
+| -------------------- | ------------: | -----------: | --------------: |
+| CPU ms               |         7,260 |        7,250 |               3 |
+| Wall ms              |         4,970 |        4,940 |               4 |
+| Peak RSS MiB         |        720.51 |       719.28 |               5 |
+| CPU utilization %    |        145.67 |       146.75 |               2 |
+| Voluntary switches   |         8,967 |        8,840 |               3 |
+| Involuntary switches |         4,859 |        4,917 |               2 |
+| CPU PSI some ms      |          10.8 |          9.9 |               3 |
+| CPU PSI full ms      |           2.8 |         3.61 |               2 |
+
+### Frontend: 213 linted files (3573 candidate inputs)
+
+| Metric               | Before median | After median | Lower pairs / 7 |
+| -------------------- | ------------: | -----------: | --------------: |
+| CPU ms               |        12,940 |       12,820 |               5 |
+| Wall ms              |         8,930 |        8,860 |               5 |
+| Peak RSS MiB         |      1,182.74 |     1,184.86 |               2 |
+| CPU utilization %    |        145.42 |       144.94 |               4 |
+| Voluntary switches   |        16,877 |       16,798 |               5 |
+| Involuntary switches |         6,070 |        3,150 |               5 |
+| CPU PSI some ms      |         13.61 |        12.57 |               4 |
+| CPU PSI full ms      |          5.14 |         5.18 |               3 |
+
+Small median changes have inconsistent paired directions. These results
+do **not** establish a repeatable whole-linter CPU, memory, wall-time, or
+contention improvement. CPU utilization is CPU/wall, 100% per core; lower
+utilization is not independently evidence of less work. Context switches
+and cgroup CPU PSI measure scheduling pressure rather than lock waits,
+and PSI includes other processes in the cgroup.
