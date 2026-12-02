@@ -1,8 +1,9 @@
 //! Disable directive handling, ported from
 //! ESLint 9's `apply-disable-directives.js` and its directive comment parsing
 //! so existing comments suppress, and are reported as unused, exactly as
-//! they did under ESLint. Oxlint comments independently suppress registered
-//! rules without reporting unknown rules or unused directives.
+//! they did under ESLint. Comments with a configured extra prefix (such as
+//! `oxlint-disable`) independently suppress registered rules without
+//! reporting unknown rules or unused directives.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -36,10 +37,12 @@ enum DirectiveType {
     DisableNextLine,
 }
 
+/// Which comment prefix a directive used: `eslint-`, or an index into the
+/// configured extra prefixes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Syntax {
     Eslint,
-    Oxlint,
+    Extra(usize),
 }
 
 struct ParentDirective {
@@ -64,6 +67,7 @@ pub struct Directive {
 pub struct Directives {
     parents: Vec<ParentDirective>,
     directives: Vec<Directive>,
+    extra_prefixes: usize,
     pub problems: Vec<LintMessage>,
 }
 
@@ -85,7 +89,7 @@ static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s-{2,}\s").un
 static LABEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([a-z]+(?:-[a-z]+)*)(?:\s|$)").unwrap());
 static INLINE_DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(eslint(?:-env|-enable|-disable(?:(?:-next)?-line)?)?|oxlint-(?:enable|disable(?:(?:-next)?-line)?)|exported|globals?)(?:\s|$)")
+    Regex::new(r"^(eslint(?:-env|-enable|-disable(?:(?:-next)?-line)?)?|exported|globals?)(?:\s|$)")
         .unwrap()
 });
 
@@ -111,11 +115,8 @@ fn parse_directive(text: &str) -> Option<ParsedDirective<'_>> {
     })
 }
 
-fn directive_type(label: &str) -> Option<DirectiveType> {
-    match label
-        .strip_prefix("eslint-")
-        .or_else(|| label.strip_prefix("oxlint-"))?
-    {
+fn directive_type(label: &str, prefix: &str) -> Option<DirectiveType> {
+    match label.strip_prefix(prefix)?.strip_prefix('-')? {
         "disable" => Some(DirectiveType::Disable),
         "enable" => Some(DirectiveType::Enable),
         "disable-line" => Some(DirectiveType::DisableLine),
@@ -170,31 +171,32 @@ fn comment_problem(
 
 /// Collects disable directives from comments. ESLint directives naming a rule
 /// that `is_known_rule` rejects become "Definition for rule ... was not found."
-/// errors. Oxlint directives ignore unknown IDs used by separate lint stages.
+/// errors. Directives with an `extra_prefixes` prefix ignore unknown IDs,
+/// which belong to separate lint stages.
 pub fn collect(
     index: &LineIndex,
     comments: &[Comment],
     language: &str,
+    extra_prefixes: &[String],
     is_known_rule: &dyn Fn(&str) -> bool,
 ) -> Directives {
     let mut result = Directives {
         parents: Vec::new(),
         directives: Vec::new(),
+        extra_prefixes: extra_prefixes.len(),
         problems: Vec::new(),
     };
     for comment in comments {
         let Some(parsed) = parse_directive(&comment.value) else {
             continue;
         };
-        if !INLINE_DIRECTIVE.is_match(parsed.label) {
-            continue;
-        }
-        let syntax = if parsed.label.starts_with("oxlint-") {
-            Syntax::Oxlint
+        let (syntax, kind) = if INLINE_DIRECTIVE.is_match(parsed.label) {
+            (Syntax::Eslint, directive_type(parsed.label, "eslint"))
+        } else if let Some((position, kind)) = extra_directive(parsed.label, extra_prefixes) {
+            (Syntax::Extra(position), Some(kind))
         } else {
-            Syntax::Eslint
+            continue;
         };
-        let kind = directive_type(parsed.label);
         if comment.kind == CommentKind::Line
             && !matches!(
                 kind,
@@ -259,6 +261,20 @@ pub fn collect(
         }
     }
     result
+}
+
+fn extra_directive(label: &str, extra_prefixes: &[String]) -> Option<(usize, DirectiveType)> {
+    extra_prefixes
+        .iter()
+        .enumerate()
+        .find_map(|(position, prefix)| Some((position, directive_type(label, prefix)?)))
+}
+
+/// Whether a comment is a disable/enable directive using one of
+/// `extra_prefixes`.
+pub fn is_extra_directive(comment: &str, extra_prefixes: &[String]) -> bool {
+    parse_directive(comment)
+        .is_some_and(|parsed| extra_directive(parsed.label, extra_prefixes).is_some())
 }
 
 fn location_key(line: u32, column: u32) -> (u32, u32) {
@@ -380,7 +396,7 @@ impl Directives {
         let mut used_disable: HashSet<usize> = HashSet::new();
         for problem in problems.iter_mut() {
             // Preserve ESLint's suppression and directive-validation results.
-            if syntax == Syntax::Oxlint
+            if syntax != Syntax::Eslint
                 && (problem.suppressions.is_some() || self.problems.contains(problem))
             {
                 continue;
@@ -416,7 +432,7 @@ impl Directives {
             }
         }
 
-        if syntax == Syntax::Oxlint {
+        if syntax != Syntax::Eslint {
             return Vec::new();
         }
 
@@ -494,8 +510,9 @@ impl Directives {
     /// Marks suppressed problems and appends unused-directive errors, matching
     /// ESLint with `reportUnusedDisableDirectives: "error"`. `problems` must
     /// be sorted by location. Directives for `ignored_rule_ids`, rules that
-    /// exist but were not run, are never reported as unused. Oxlint comments
-    /// suppress remaining lint problems without changing ESLint validation.
+    /// exist but were not run, are never reported as unused. Extra-prefix
+    /// comments suppress remaining lint problems without changing ESLint
+    /// validation; each prefix keeps its own block state.
     pub fn apply_to(
         &self,
         mut problems: Vec<LintMessage>,
@@ -503,7 +520,9 @@ impl Directives {
         index: &LineIndex,
     ) -> Vec<LintMessage> {
         let mut unused = Vec::new();
-        for syntax in [Syntax::Eslint, Syntax::Oxlint] {
+        let syntaxes =
+            std::iter::once(Syntax::Eslint).chain((0..self.extra_prefixes).map(Syntax::Extra));
+        for syntax in syntaxes {
             let mut block: Vec<Expanded> = self
                 .directives
                 .iter()

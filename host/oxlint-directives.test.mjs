@@ -4,7 +4,9 @@ import { test } from "node:test";
 
 import { fixture, run } from "./test-support/fixture.mjs";
 
-function lint(t, source, extraConfig = "") {
+const optIn = `{ settings: { lintrs: { directivePrefixes: ["oxlint"] } } }`;
+
+function lint(t, source, extraConfig = optIn) {
   const f = fixture(t, {
     rules: { "no-debugger": "error" },
     source,
@@ -188,11 +190,86 @@ for (const syntax of ["eslint", "oxlint"]) {
     const f = fixture(t, {
       rules: { "no-debugger": "error" },
       source: `// ${syntax}-disable-next-line no-debugger\ndebugger;\n`,
-      extraConfig: "{ linterOptions: { noInlineConfig: true } }",
+      extraConfig: `{ linterOptions: { noInlineConfig: true }, settings: { lintrs: { directivePrefixes: ["oxlint"] } } }`,
     });
     const actual = run(f);
     assert.equal(actual.status, 2, actual.stderr);
     assert.match(actual.stderr, /unsupported inline configuration/u);
     assert.equal(actual.stdout, "");
+  });
+}
+
+test("Oxlint comments are ignored unless settings.lintrs.directivePrefixes opts in", t => {
+  const result = lint(
+    t,
+    "/* oxlint-disable */\n// oxlint-disable-next-line no-debugger\ndebugger;\n",
+    "",
+  );
+  assert.deepEqual(
+    result.messages.map(message => [message.ruleId, message.line]),
+    [["no-debugger", 3]],
+  );
+  assert.deepEqual(result.suppressedMessages, []);
+});
+
+test("without opting in, noInlineConfig ignores Oxlint comments", t => {
+  const f = fixture(t, {
+    rules: { "no-debugger": "error" },
+    source: "// oxlint-disable-next-line no-debugger\ndebugger;\n",
+    extraConfig: "{ linterOptions: { noInlineConfig: true } }",
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const [result] = JSON.parse(actual.stdout);
+  assert.deepEqual(
+    result.messages.map(message => [message.ruleId, message.line]),
+    [["no-debugger", 2]],
+  );
+});
+
+test("any configured prefix uses the ESLint directive grammar", t => {
+  const result = lint(
+    t,
+    `// mylint-disable-next-line no-debugger -- why
+debugger;
+// oxlint-disable-next-line no-debugger
+debugger;
+/* mylint-disable */
+debugger;
+/* mylint-enable */
+debugger;
+`,
+    `{ settings: { lintrs: { directivePrefixes: ["mylint"] } } }`,
+  );
+  assert.deepEqual(
+    result.messages.map(message => message.line),
+    [4, 8],
+  );
+  assert.deepEqual(
+    result.suppressedMessages.map(message => [
+      message.line,
+      message.suppressions,
+    ]),
+    [
+      [2, [{ kind: "directive", justification: "why" }]],
+      [6, [{ kind: "directive", justification: "" }]],
+    ],
+  );
+});
+
+for (const [value, pattern] of [
+  ['"oxlint"', /must be an array of lowercase prefixes/u],
+  ['["oxlint-"]', /must be an array of lowercase prefixes/u],
+  ['["eslint"]', /must not include "eslint"/u],
+]) {
+  test(`settings.lintrs.directivePrefixes rejects ${value}`, t => {
+    const f = fixture(t, {
+      rules: { "no-debugger": "error" },
+      source: "debugger;\n",
+      extraConfig: `{ settings: { lintrs: { directivePrefixes: ${value} } } }`,
+    });
+    const actual = run(f);
+    assert.equal(actual.status, 2, actual.stderr);
+    assert.match(actual.stderr, pattern);
   });
 }

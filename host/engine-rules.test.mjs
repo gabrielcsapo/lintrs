@@ -387,19 +387,19 @@ test("inline configuration enables original rules and retains configured options
   assert.deepEqual(JSON.parse(actual.stdout)[0], await oracle(f));
 });
 
-test("oxlint-disable comments suppress configured rules", t => {
+test("oxlint-disable comments are ignored like ESLint", async t => {
   const f = fixture(t, {
     rules: { "no-debugger": "error" },
-    source: `// oxlint-disable-next-line no-debugger\ndebugger;\ndebugger;\n`,
+    source: `// oxlint-disable-next-line no-debugger\ndebugger;\n`,
   });
   const actual = run(f);
   assert.equal(actual.status, 1, actual.stderr);
   const result = JSON.parse(actual.stdout)[0];
   assert.deepEqual(
     result.messages.map(message => [message.ruleId, message.line]),
-    [["no-debugger", 3]],
+    [["no-debugger", 2]],
   );
-  assert.equal(result.suppressedMessages.length, 1);
+  assert.equal(result.suppressedMessages.length, 0);
 });
 
 // oxlint picks its own output format from the environment (an AI agent,

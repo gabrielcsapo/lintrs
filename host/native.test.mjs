@@ -257,7 +257,7 @@ const text = "/* oxlint-disable demo/rename-value */";
       files: { "directives.ts": source },
       config: ({ crateDir }) => `
 import {nativePlugin} from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
-export default [{files:['**/*.ts'],plugins:{demo:nativePlugin({name:'demo',rules:['rename-value'],crate:${JSON.stringify(crateDir)}})},languageOptions:{parserOptions:{projectService:true}},linterOptions:{reportUnusedDisableDirectives:'error'},rules:{'demo/rename-value':['error',{match:'oldName',replacement:'newName'}]}}];`,
+export default [{files:['**/*.ts'],plugins:{demo:nativePlugin({name:'demo',rules:['rename-value'],crate:${JSON.stringify(crateDir)}})},languageOptions:{parserOptions:{projectService:true}},linterOptions:{reportUnusedDisableDirectives:'error'},settings:{lintrs:{directivePrefixes:['oxlint']}},rules:{'demo/rename-value':['error',{match:'oldName',replacement:'newName'}]}}];`,
     });
     const actual = run(dir, cache, [
       "--require-native",
