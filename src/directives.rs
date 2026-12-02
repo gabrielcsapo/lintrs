@@ -1,7 +1,9 @@
-//! `eslint-disable` directive handling for every language, ported from
+//! Disable directive handling, ported from
 //! ESLint 9's `apply-disable-directives.js` and its directive comment parsing
 //! so existing comments suppress, and are reported as unused, exactly as
-//! they did under ESLint.
+//! they did under ESLint. Comments with a configured extra prefix (such as
+//! `oxlint-disable`) independently suppress registered rules without
+//! reporting unknown rules or unused directives.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -35,6 +37,14 @@ enum DirectiveType {
     DisableNextLine,
 }
 
+/// Which comment prefix a directive used: `eslint-`, or an index into the
+/// configured extra prefixes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Syntax {
+    Eslint,
+    Extra(usize),
+}
+
 struct ParentDirective {
     value: String,
     rule_ids: Vec<String>,
@@ -44,6 +54,7 @@ struct ParentDirective {
 }
 
 pub struct Directive {
+    syntax: Syntax,
     parent: usize,
     kind: DirectiveType,
     line: u32,
@@ -56,6 +67,7 @@ pub struct Directive {
 pub struct Directives {
     parents: Vec<ParentDirective>,
     directives: Vec<Directive>,
+    extra_prefixes: usize,
     pub problems: Vec<LintMessage>,
 }
 
@@ -76,7 +88,7 @@ struct Expanded<'a> {
 static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s-{2,}\s").unwrap());
 static LABEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([a-z]+(?:-[a-z]+)*)(?:\s|$)").unwrap());
-static ESLINT_DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
+static INLINE_DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(eslint(?:-env|-enable|-disable(?:(?:-next)?-line)?)?|exported|globals?)(?:\s|$)")
         .unwrap()
 });
@@ -103,12 +115,12 @@ fn parse_directive(text: &str) -> Option<ParsedDirective<'_>> {
     })
 }
 
-fn directive_type(label: &str) -> Option<DirectiveType> {
-    match label {
-        "eslint-disable" => Some(DirectiveType::Disable),
-        "eslint-enable" => Some(DirectiveType::Enable),
-        "eslint-disable-line" => Some(DirectiveType::DisableLine),
-        "eslint-disable-next-line" => Some(DirectiveType::DisableNextLine),
+fn directive_type(label: &str, prefix: &str) -> Option<DirectiveType> {
+    match label.strip_prefix(prefix)?.strip_prefix('-')? {
+        "disable" => Some(DirectiveType::Disable),
+        "enable" => Some(DirectiveType::Enable),
+        "disable-line" => Some(DirectiveType::DisableLine),
+        "disable-next-line" => Some(DirectiveType::DisableNextLine),
         _ => None,
     }
 }
@@ -157,28 +169,34 @@ fn comment_problem(
     }
 }
 
-/// Collects disable directives from comments. Directives naming a rule that
-/// `is_known_rule` rejects become "Definition for rule ... was not found."
-/// errors, as in ESLint.
+/// Collects disable directives from comments. ESLint directives naming a rule
+/// that `is_known_rule` rejects become "Definition for rule ... was not found."
+/// errors. Directives with an `extra_prefixes` prefix ignore unknown IDs,
+/// which belong to separate lint stages.
 pub fn collect(
     index: &LineIndex,
     comments: &[Comment],
     language: &str,
+    extra_prefixes: &[String],
     is_known_rule: &dyn Fn(&str) -> bool,
 ) -> Directives {
     let mut result = Directives {
         parents: Vec::new(),
         directives: Vec::new(),
+        extra_prefixes: extra_prefixes.len(),
         problems: Vec::new(),
     };
     for comment in comments {
         let Some(parsed) = parse_directive(&comment.value) else {
             continue;
         };
-        if !ESLINT_DIRECTIVE.is_match(parsed.label) {
+        let (syntax, kind) = if INLINE_DIRECTIVE.is_match(parsed.label) {
+            (Syntax::Eslint, directive_type(parsed.label, "eslint"))
+        } else if let Some((position, kind)) = extra_directive(parsed.label, extra_prefixes) {
+            (Syntax::Extra(position), Some(kind))
+        } else {
             continue;
-        }
-        let kind = directive_type(parsed.label);
+        };
         if comment.kind == CommentKind::Line
             && !matches!(
                 kind,
@@ -216,12 +234,14 @@ pub fn collect(
         };
         for rule_id in targets {
             if let Some(id) = rule_id.as_deref().filter(|id| !is_known_rule(id)) {
-                result.problems.push(comment_problem(
-                    index,
-                    comment,
-                    Some(id),
-                    format!("Definition for rule '{id}' was not found."),
-                ));
+                if syntax == Syntax::Eslint {
+                    result.problems.push(comment_problem(
+                        index,
+                        comment,
+                        Some(id),
+                        format!("Definition for rule '{id}' was not found."),
+                    ));
+                }
                 continue;
             }
             let position = if kind == DirectiveType::DisableNextLine {
@@ -230,6 +250,7 @@ pub fn collect(
                 start
             };
             result.directives.push(Directive {
+                syntax,
                 parent,
                 kind,
                 line: position.line,
@@ -240,6 +261,20 @@ pub fn collect(
         }
     }
     result
+}
+
+fn extra_directive(label: &str, extra_prefixes: &[String]) -> Option<(usize, DirectiveType)> {
+    extra_prefixes
+        .iter()
+        .enumerate()
+        .find_map(|(position, prefix)| Some((position, directive_type(label, prefix)?)))
+}
+
+/// Whether a comment is a disable/enable directive using one of
+/// `extra_prefixes`.
+pub fn is_extra_directive(comment: &str, extra_prefixes: &[String]) -> bool {
+    parse_directive(comment)
+        .is_some_and(|parsed| extra_directive(parsed.label, extra_prefixes).is_some())
 }
 
 fn location_key(line: u32, column: u32) -> (u32, u32) {
@@ -353,9 +388,19 @@ impl Directives {
         directives: &[Expanded<'a>],
         rules_to_ignore: &HashSet<Option<&str>>,
         index: &LineIndex,
+        syntax: Syntax,
     ) -> Vec<LintMessage> {
+        if directives.is_empty() {
+            return Vec::new();
+        }
         let mut used_disable: HashSet<usize> = HashSet::new();
         for problem in problems.iter_mut() {
+            // Preserve ESLint's suppression and directive-validation results.
+            if syntax != Syntax::Eslint
+                && (problem.suppressions.is_some() || self.problems.contains(problem))
+            {
+                continue;
+            }
             let mut disabling: Vec<usize> = Vec::new();
             for (position, directive) in directives.iter().enumerate() {
                 if location_key(directive.line, directive.column)
@@ -385,6 +430,10 @@ impl Directives {
                     used_disable.insert(last);
                 }
             }
+        }
+
+        if syntax != Syntax::Eslint {
+            return Vec::new();
         }
 
         let unused_disable: Vec<&Expanded> = directives
@@ -461,75 +510,83 @@ impl Directives {
     /// Marks suppressed problems and appends unused-directive errors, matching
     /// ESLint with `reportUnusedDisableDirectives: "error"`. `problems` must
     /// be sorted by location. Directives for `ignored_rule_ids`, rules that
-    /// exist but were not run, are never reported as unused.
+    /// exist but were not run, are never reported as unused. Extra-prefix
+    /// comments suppress remaining lint problems without changing ESLint
+    /// validation; each prefix keeps its own block state.
     pub fn apply_to(
         &self,
         mut problems: Vec<LintMessage>,
         ignored_rule_ids: &HashSet<String>,
         index: &LineIndex,
     ) -> Vec<LintMessage> {
-        let mut block: Vec<Expanded> = self
-            .directives
-            .iter()
-            .filter_map(|d| {
-                let toggle = match d.kind {
-                    DirectiveType::Disable => Toggle::Disable,
-                    DirectiveType::Enable => Toggle::Enable,
-                    _ => return None,
-                };
-                Some(Expanded {
-                    toggle,
-                    line: d.line,
-                    column: d.column,
-                    rule_id: d.rule_id.as_deref(),
-                    directive: d,
+        let mut unused = Vec::new();
+        let syntaxes =
+            std::iter::once(Syntax::Eslint).chain((0..self.extra_prefixes).map(Syntax::Extra));
+        for syntax in syntaxes {
+            let mut block: Vec<Expanded> = self
+                .directives
+                .iter()
+                .filter(|d| d.syntax == syntax)
+                .filter_map(|d| {
+                    let toggle = match d.kind {
+                        DirectiveType::Disable => Toggle::Disable,
+                        DirectiveType::Enable => Toggle::Enable,
+                        _ => return None,
+                    };
+                    Some(Expanded {
+                        toggle,
+                        line: d.line,
+                        column: d.column,
+                        rule_id: d.rule_id.as_deref(),
+                        directive: d,
+                    })
                 })
-            })
-            .collect();
-        block.sort_by_key(|d| location_key(d.line, d.column));
+                .collect();
+            block.sort_by_key(|d| location_key(d.line, d.column));
 
-        let mut line: Vec<Expanded> = self
-            .directives
-            .iter()
-            .flat_map(|d| {
-                let target = match d.kind {
-                    DirectiveType::DisableLine => d.line,
-                    DirectiveType::DisableNextLine => d.line + 1,
-                    _ => return Vec::new(),
-                };
-                vec![
-                    Expanded {
-                        toggle: Toggle::Disable,
-                        line: target,
-                        column: 1,
-                        rule_id: d.rule_id.as_deref(),
-                        directive: d,
-                    },
-                    Expanded {
-                        toggle: Toggle::Enable,
-                        line: target + 1,
-                        column: 0,
-                        rule_id: d.rule_id.as_deref(),
-                        directive: d,
-                    },
-                ]
-            })
-            .collect();
-        line.sort_by_key(|d| location_key(d.line, d.column));
+            let mut line: Vec<Expanded> = self
+                .directives
+                .iter()
+                .filter(|d| d.syntax == syntax)
+                .flat_map(|d| {
+                    let target = match d.kind {
+                        DirectiveType::DisableLine => d.line,
+                        DirectiveType::DisableNextLine => d.line + 1,
+                        _ => return Vec::new(),
+                    };
+                    vec![
+                        Expanded {
+                            toggle: Toggle::Disable,
+                            line: target,
+                            column: 1,
+                            rule_id: d.rule_id.as_deref(),
+                            directive: d,
+                        },
+                        Expanded {
+                            toggle: Toggle::Enable,
+                            line: target + 1,
+                            column: 0,
+                            rule_id: d.rule_id.as_deref(),
+                            directive: d,
+                        },
+                    ]
+                })
+                .collect();
+            line.sort_by_key(|d| location_key(d.line, d.column));
 
-        let mut rules_to_ignore: HashSet<Option<&str>> = ignored_rule_ids
-            .iter()
-            .map(|id| Some(id.as_str()))
-            .collect();
-        // A directive without rule ids can't be judged unused if any rule was skipped.
-        if !rules_to_ignore.is_empty() {
-            rules_to_ignore.insert(None);
+            let mut rules_to_ignore: HashSet<Option<&str>> = ignored_rule_ids
+                .iter()
+                .map(|id| Some(id.as_str()))
+                .collect();
+            // A directive without rule ids can't be judged unused if any rule was skipped.
+            if !rules_to_ignore.is_empty() {
+                rules_to_ignore.insert(None);
+            }
+
+            unused.extend(self.apply(&mut problems, &block, &rules_to_ignore, index, syntax));
+            unused.extend(self.apply(&mut problems, &line, &rules_to_ignore, index, syntax));
         }
-
-        let block_unused = self.apply(&mut problems, &block, &rules_to_ignore, index);
-        let line_unused = self.apply(&mut problems, &line, &rules_to_ignore, index);
-        problems.extend(block_unused);
-        problems.extend(line_unused);
+        problems.extend(unused);
         problems.sort_by_key(|p| location_key(p.line, p.column));
         problems
     }

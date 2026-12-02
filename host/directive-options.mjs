@@ -21,3 +21,30 @@ export function skippedDirectiveRules(config, quiet, knownRules) {
     )
     .map(([id]) => id);
 }
+
+const PREFIX = /^[a-z]+(?:-[a-z]+)*$/u;
+
+/**
+ * Extra comment prefixes that use ESLint's directive grammar
+ * (`<prefix>-disable`, `-enable`, `-disable-line`, `-disable-next-line`),
+ * from `settings.lintrs.directivePrefixes`. None by default, so only
+ * `eslint-*` comments suppress diagnostics, as in ESLint.
+ */
+export function directivePrefixes(config) {
+  const configured = config.settings?.lintrs?.directivePrefixes;
+  if (configured === undefined) return [];
+  if (
+    !Array.isArray(configured) ||
+    configured.some(
+      prefix => typeof prefix !== "string" || !PREFIX.test(prefix),
+    )
+  )
+    throw new Error(
+      'settings.lintrs.directivePrefixes must be an array of lowercase prefixes such as "oxlint"',
+    );
+  if (configured.includes("eslint"))
+    throw new Error(
+      'settings.lintrs.directivePrefixes must not include "eslint"; eslint-* directives are always honored',
+    );
+  return [...new Set(configured)];
+}

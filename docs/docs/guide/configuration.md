@@ -15,8 +15,9 @@ directory, or `-c <file>`. It reads the default export (or the export named by
 - inline `/* eslint rule: setting */` comments
 - inline `/* global name: readonly */` and `/* globals name: writable */`
   declarations, including `off` values and `--` justifications
-- `eslint-disable`, `eslint-disable-next-line`, `eslint-enable`, with `--`
-  justifications
+- `eslint-disable`, `eslint-disable-line`, `eslint-disable-next-line`,
+  `eslint-enable`, with `--` justifications, plus the same forms under
+  [extra prefixes](#other-linters-directive-comments) such as `oxlint-`
 
 Rules use the standard `create(context)` API. Typed rules get
 `@typescript-eslint`-compatible `parserServices`.
@@ -44,9 +45,46 @@ stay compact. Its fields and JSON representation remain available to rules;
 the original configuration objects are not mutated.
 
 Every enabled rule runs on every file it covers. lintrs never runs oxlint's
-built-in rules and ignores `oxlint-disable` comments.
+built-in rules.
+
+### Other linters' directive comments
+
+By default only `eslint-*` comments suppress diagnostics, as in ESLint;
+`oxlint-disable` and other tools' comments are ignored. To let another
+linter's comments suppress lintrs diagnostics too, list its prefix:
+
+```js
+export default [
+  {
+    settings: { lintrs: { directivePrefixes: ["oxlint"] } },
+  },
+];
+```
+
+A listed prefix must use ESLint's grammar: `<prefix>-disable`,
+`<prefix>-enable`, `<prefix>-disable-line` and `<prefix>-disable-next-line`.
+Tools with their own syntax, such as `biome-ignore` or `deno-lint-ignore`,
+cannot be listed. `eslint` is always honored and cannot be listed.
+
+In JavaScript and TypeScript files, these comments suppress registered lintrs
+rule IDs, including native plugins. IDs use the same names as the flat config;
+Oxlint built-in aliases such as `typescript/no-explicit-any` are not
+translated. Unknown IDs are ignored without becoming disable-all comments. A
+directive without IDs, such as a bare `/* oxlint-disable */`, applies to all
+lint rules.
+
+Each prefix keeps independent block state: an `oxlint-enable` closes an
+`oxlint-disable` range, and `eslint-enable` closes an `eslint-disable` range.
+Block toggles require block comments; line directives use physical line numbers.
+Extra-prefix comments do not produce unused-directive errors and cannot
+suppress ESLint's unknown-rule or unused-directive errors. With
+`linterOptions.noInlineConfig`, a listed prefix's directives fail the run like
+`eslint-*` directives; unlisted prefixes stay ignored. Source text and
+diagnostic/fix offsets remain unchanged.
+
 Rules inspecting disable directives receive ESLint's comment semantics over
-the Rust-parsed AST, including its restrictions on line comments.
+the Rust-parsed AST, including its restrictions on line comments; these APIs
+continue to expose only ESLint directives. GraphQL directive behavior is unchanged.
 
 When combining an ESLint quiet stage with another linter, the original stage
 may skip warning placeholders for rules enforced by the other linter. To keep
@@ -128,4 +166,6 @@ These fail with an error:
 - processors
 - inline `/* exported */` comments
 - inline global declarations with `linterOptions.noInlineConfig`
+- disable/enable directives (`eslint-*` or a listed prefix) with
+  `linterOptions.noInlineConfig`
 - symlinked discovery paths

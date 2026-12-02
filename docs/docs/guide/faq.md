@@ -23,7 +23,13 @@ See [Compared with](./introduction#compared-with).
 
 ## Are `oxlint-disable` comments honored?
 
-No. Only `eslint-disable*` and `eslint-enable`, as in ESLint.
+Not by default: only `eslint-disable*` and `eslint-enable`, as in ESLint. Set
+`settings: { lintrs: { directivePrefixes: ["oxlint"] } }` to let them suppress
+lintrs diagnostics too, in JavaScript and TypeScript files, for registered
+lintrs rule IDs. They keep their own block state and do not take part in
+ESLint's unknown-rule or unused-directive reporting. Oxlint built-in rule
+aliases are not translated. See
+[Configuration](./configuration#other-linters-directive-comments).
 
 ## Can I mix JS and Rust rules?
 

@@ -16,7 +16,10 @@ import { nativeFixText } from "./native/fix-text.mjs";
 import { loadConfig } from "./config.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
 import { createGraphQLHost } from "./graphql.mjs";
-import { skippedDirectiveRules } from "./directive-options.mjs";
+import {
+  directivePrefixes,
+  skippedDirectiveRules,
+} from "./directive-options.mjs";
 import {
   applyInlineGlobals,
   hasInlineGlobals,
@@ -679,6 +682,7 @@ async function lint(
       reportUnusedInlineConfigs:
         config.linterOptions?.reportUnusedInlineConfigs ?? 0,
       skippedRules: skippedRulesFor(config),
+      directivePrefixes: directivePrefixes(config),
     });
     services?.finish?.(filePath);
     current = undefined;
@@ -757,6 +761,7 @@ async function lint(
       reportUnusedInlineConfigs:
         config.linterOptions?.reportUnusedInlineConfigs ?? 0,
       skippedRules: skippedRulesFor(config),
+      directivePrefixes: directivePrefixes(config),
     });
     services?.finish?.(filePath);
   }

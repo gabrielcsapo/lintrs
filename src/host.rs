@@ -25,6 +25,10 @@ pub struct HostFile {
     handled_inline_globals: bool,
     report_unused_disable_directives: u8,
     report_unused_inline_configs: u8,
+    /// `settings.lintrs.directivePrefixes`: extra prefixes whose
+    /// disable/enable comments also suppress diagnostics.
+    #[serde(default)]
+    directive_prefixes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +129,11 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         .extension()
         .is_some_and(|extension| extension == "graphql");
     let comments = source_comments(&file.file_path, &file.text)?;
+    let extra_prefixes: &[String] = if is_graphql {
+        &[]
+    } else {
+        &file.directive_prefixes
+    };
     let is_global = |comment: &Comment| {
         comment.kind == CommentKind::Block
             && matches!(
@@ -136,7 +145,9 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         let value = comment.value.trim();
         if (is_global(comment) && (!file.handled_inline_globals || file.no_inline_config))
             || (comment.kind == CommentKind::Block && value.starts_with("exported "))
-            || (file.no_inline_config && value.starts_with("eslint-"))
+            || (file.no_inline_config
+                && (value.starts_with("eslint-")
+                    || directives::is_extra_directive(&comment.value, extra_prefixes)))
         {
             bail!(
                 "unsupported inline configuration in {} at byte {}; unused-inline severity {}",
@@ -159,6 +170,7 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         &index,
         &disable_comments,
         if is_graphql { "GraphQL" } else { "TypeScript" },
+        extra_prefixes,
         &|id| known_rules.contains(id),
     );
     let mut all = directives.problems.clone();
