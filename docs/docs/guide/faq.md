@@ -27,8 +27,8 @@ Not by default: only `eslint-disable*` and `eslint-enable`, as in ESLint. Set
 `settings: { lintrs: { directivePrefixes: ["oxlint"] } }` to let them suppress
 lintrs diagnostics too, in JavaScript and TypeScript files, for registered
 lintrs rule IDs. They keep their own block state and do not take part in
-ESLint's unknown-rule or unused-directive reporting. Oxlint built-in rule
-aliases are not translated. See
+ESLint's unknown-rule or unused-directive reporting. Oxlint's `typescript/*`
+IDs match registered `@typescript-eslint/*` rules when no exact ID is registered. See
 [Configuration](./configuration#other-linters-directive-comments).
 
 ## Can I mix JS and Rust rules?

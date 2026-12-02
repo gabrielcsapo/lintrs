@@ -67,11 +67,19 @@ Tools with their own syntax, such as `biome-ignore` or `deno-lint-ignore`,
 cannot be listed. `eslint` is always honored and cannot be listed.
 
 In JavaScript and TypeScript files, these comments suppress registered lintrs
-rule IDs, including native plugins. IDs use the same names as the flat config;
-Oxlint built-in aliases such as `typescript/no-explicit-any` are not
-translated. Unknown IDs are ignored without becoming disable-all comments. A
+rule IDs, including native plugins. IDs use the same names as the flat config.
+For the `oxlint` prefix, `typescript/<rule>` also matches a registered
+`@typescript-eslint/<rule>` when the exact ID is not registered. Unknown IDs
+are ignored without becoming disable-all comments. A
 directive without IDs, such as a bare `/* oxlint-disable */`, applies to all
 lint rules.
+
+Oxlint's `typescript/consistent-indexed-object-style` reports a single index
+signature where typescript-eslint reports its enclosing interface. Oxlint
+directives for this case match the index signature's line. Diagnostic locations
+and fix ranges retain typescript-eslint's coordinates; ESLint directives keep
+their usual declaration location. Other rules and prefixes use the reported
+diagnostic location.
 
 Each prefix keeps independent block state: an `oxlint-enable` closes an
 `oxlint-disable` range, and `eslint-enable` closes an `eslint-disable` range.

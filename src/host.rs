@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -17,7 +17,7 @@ use crate::text::LineIndex;
 pub struct HostFile {
     file_path: PathBuf,
     text: String,
-    messages: Vec<LintMessage>,
+    messages: Vec<HostMessage>,
     used_deprecated_rules: Vec<serde_json::Value>,
     skipped_rules: HashSet<String>,
     no_inline_config: bool,
@@ -29,6 +29,20 @@ pub struct HostFile {
     /// disable/enable comments also suppress diagnostics.
     #[serde(default)]
     directive_prefixes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HostMessage {
+    #[serde(flatten)]
+    message: LintMessage,
+    oxlint_location: Option<HostLocation>,
+}
+
+#[derive(Deserialize)]
+struct HostLocation {
+    line: u32,
+    column: u32,
 }
 
 #[derive(Deserialize)]
@@ -173,11 +187,31 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         extra_prefixes,
         &|id| known_rules.contains(id),
     );
+    let mut oxlint_locations = HashMap::new();
     let mut all = directives.problems.clone();
-    all.extend(file.messages);
+    for HostMessage {
+        message,
+        oxlint_location,
+    } in file.messages
+    {
+        if let Some(location) = oxlint_location {
+            oxlint_locations.insert(
+                (message.rule_id.clone(), message.line, message.column),
+                location,
+            );
+        }
+        all.push(message);
+    }
     all.sort_by_key(|message| (message.line, message.column));
     let messages: Vec<_> = directives
-        .apply_to(all, &file.skipped_rules, &index)
+        .apply_to_with_locations(all, &file.skipped_rules, &index, &|prefix, message| {
+            if prefix != "oxlint" || oxlint_locations.is_empty() {
+                return None;
+            }
+            oxlint_locations
+                .get(&(message.rule_id.clone(), message.line, message.column))
+                .map(|location| (location.line, location.column))
+        })
         .into_iter()
         .filter_map(|mut message| {
             if message.rule_id.is_none()

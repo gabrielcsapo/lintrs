@@ -67,7 +67,7 @@ pub struct Directive {
 pub struct Directives {
     parents: Vec<ParentDirective>,
     directives: Vec<Directive>,
-    extra_prefixes: usize,
+    extra_prefixes: Vec<String>,
     pub problems: Vec<LintMessage>,
 }
 
@@ -84,6 +84,8 @@ struct Expanded<'a> {
     rule_id: Option<&'a str>,
     directive: &'a Directive,
 }
+
+type ExtraLocation<'a> = dyn Fn(&str, &LintMessage) -> Option<(u32, u32)> + 'a;
 
 static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s-{2,}\s").unwrap());
 static LABEL: LazyLock<Regex> =
@@ -183,7 +185,7 @@ pub fn collect(
     let mut result = Directives {
         parents: Vec::new(),
         directives: Vec::new(),
-        extra_prefixes: extra_prefixes.len(),
+        extra_prefixes: extra_prefixes.to_vec(),
         problems: Vec::new(),
     };
     for comment in comments {
@@ -232,7 +234,16 @@ pub fn collect(
         } else {
             rule_ids.into_iter().map(Some).collect()
         };
-        for rule_id in targets {
+        for mut rule_id in targets {
+            if matches!(syntax, Syntax::Extra(position) if extra_prefixes[position] == "oxlint")
+                && let Some(id) = rule_id.as_deref().filter(|id| !is_known_rule(id))
+                && let Some(name) = id.strip_prefix("typescript/")
+            {
+                let canonical = format!("@typescript-eslint/{name}");
+                if is_known_rule(&canonical) {
+                    rule_id = Some(canonical);
+                }
+            }
             if let Some(id) = rule_id.as_deref().filter(|id| !is_known_rule(id)) {
                 if syntax == Syntax::Eslint {
                     result.problems.push(comment_problem(
@@ -389,6 +400,7 @@ impl Directives {
         rules_to_ignore: &HashSet<Option<&str>>,
         index: &LineIndex,
         syntax: Syntax,
+        extra_location: &ExtraLocation<'_>,
     ) -> Vec<LintMessage> {
         if directives.is_empty() {
             return Vec::new();
@@ -401,11 +413,14 @@ impl Directives {
             {
                 continue;
             }
+            let location = match syntax {
+                Syntax::Eslint => None,
+                Syntax::Extra(position) => extra_location(&self.extra_prefixes[position], problem),
+            }
+            .unwrap_or((problem.line, problem.column));
             let mut disabling: Vec<usize> = Vec::new();
             for (position, directive) in directives.iter().enumerate() {
-                if location_key(directive.line, directive.column)
-                    > location_key(problem.line, problem.column)
-                {
+                if location_key(directive.line, directive.column) > location {
                     break;
                 }
                 if directive.rule_id.is_none() || directive.rule_id == problem.rule_id.as_deref() {
@@ -515,13 +530,23 @@ impl Directives {
     /// validation; each prefix keeps its own block state.
     pub fn apply_to(
         &self,
-        mut problems: Vec<LintMessage>,
+        problems: Vec<LintMessage>,
         ignored_rule_ids: &HashSet<String>,
         index: &LineIndex,
     ) -> Vec<LintMessage> {
+        self.apply_to_with_locations(problems, ignored_rule_ids, index, &|_, _| None)
+    }
+
+    pub(crate) fn apply_to_with_locations(
+        &self,
+        mut problems: Vec<LintMessage>,
+        ignored_rule_ids: &HashSet<String>,
+        index: &LineIndex,
+        extra_location: &ExtraLocation<'_>,
+    ) -> Vec<LintMessage> {
         let mut unused = Vec::new();
-        let syntaxes =
-            std::iter::once(Syntax::Eslint).chain((0..self.extra_prefixes).map(Syntax::Extra));
+        let syntaxes = std::iter::once(Syntax::Eslint)
+            .chain((0..self.extra_prefixes.len()).map(Syntax::Extra));
         for syntax in syntaxes {
             let mut block: Vec<Expanded> = self
                 .directives
@@ -583,8 +608,22 @@ impl Directives {
                 rules_to_ignore.insert(None);
             }
 
-            unused.extend(self.apply(&mut problems, &block, &rules_to_ignore, index, syntax));
-            unused.extend(self.apply(&mut problems, &line, &rules_to_ignore, index, syntax));
+            unused.extend(self.apply(
+                &mut problems,
+                &block,
+                &rules_to_ignore,
+                index,
+                syntax,
+                extra_location,
+            ));
+            unused.extend(self.apply(
+                &mut problems,
+                &line,
+                &rules_to_ignore,
+                index,
+                syntax,
+                extra_location,
+            ));
         }
         problems.extend(unused);
         problems.sort_by_key(|p| location_key(p.line, p.column));

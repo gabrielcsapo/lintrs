@@ -2,9 +2,165 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { fixture, run } from "./test-support/fixture.mjs";
+import { comparable, fixture, oracle, run } from "./test-support/fixture.mjs";
 
 const optIn = `{ settings: { lintrs: { directivePrefixes: ["oxlint"] } } }`;
+
+for (const [extraConfig, expected] of [
+  [optIn, [3]],
+  ["", [2, 3]],
+  ['{ settings: { lintrs: { directivePrefixes: ["mylint"] } } }', [2, 3]],
+]) {
+  test(`TypeScript rule aliases require the configured Oxlint prefix: ${extraConfig}`, t => {
+    const f = fixture(t, {
+      rules: { "@typescript-eslint/no-explicit-any": "error" },
+      source:
+        "// oxlint-disable-next-line typescript/no-explicit-any\nlet suppressed: any;\nlet reported: any;\n",
+      extraConfig,
+    });
+    const actual = run(f);
+    assert.equal(actual.status, 1, actual.stderr);
+    const [result] = JSON.parse(actual.stdout);
+    assert.deepEqual(
+      result.messages.map(message => message.line),
+      expected,
+    );
+  });
+}
+
+test("Oxlint TypeScript aliases retain independent block boundaries", t => {
+  const f = fixture(t, {
+    rules: { "@typescript-eslint/no-explicit-any": "error" },
+    source: `/* oxlint-disable typescript/no-explicit-any */
+let first: any;
+/* eslint-disable @typescript-eslint/no-explicit-any */
+let second: any;
+/* oxlint-enable typescript/no-explicit-any */
+let third: any;
+/* eslint-enable @typescript-eslint/no-explicit-any */
+let fourth: any;
+`,
+    extraConfig: optIn,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const [result] = JSON.parse(actual.stdout);
+  assert.deepEqual(
+    result.messages.map(message => message.line),
+    [8],
+  );
+  assert.deepEqual(
+    result.suppressedMessages.map(message => message.line),
+    [2, 4, 6],
+  );
+});
+
+test("an exact registered TypeScript rule ID takes precedence over its alias", t => {
+  const f = fixture(t, {
+    rules: { "@typescript-eslint/no-explicit-any": "error" },
+    source:
+      "/* oxlint-disable typescript/no-explicit-any */\nlet value: any;\n",
+    extraConfig: `{ settings: { lintrs: { directivePrefixes: ["oxlint"] } },
+      plugins: { typescript: { rules: { "no-explicit-any": {
+        meta: { schema: [] }, create(context) { return { TSAnyKeyword(node) { context.report({node, message: "custom exact rule"}); } }; }
+      } } } }, rules: { "typescript/no-explicit-any": "error" } }`,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const [result] = JSON.parse(actual.stdout);
+  assert.deepEqual(
+    result.messages.map(message => message.ruleId),
+    ["@typescript-eslint/no-explicit-any"],
+  );
+  assert.deepEqual(
+    result.suppressedMessages.map(message => message.ruleId),
+    ["typescript/no-explicit-any"],
+  );
+});
+
+test("index-signature directives retain member anchors, source and UTF-16 fixes", async t => {
+  const source = `const emoji = "😀";
+export interface Suppressed {
+  // oxlint-disable-next-line typescript/consistent-indexed-object-style -- preserve schema interface
+  [name: string]: string;
+}
+
+export interface Reported {
+  [name: string]: string;
+}
+
+export interface WrongLine {
+  // oxlint-disable-next-line typescript/consistent-indexed-object-style
+
+  [name: string]: string;
+}
+
+export interface Unrelated {
+  // oxlint-disable-next-line typescript/consistent-indexed-object-style
+  value: string;
+}
+`;
+  const f = fixture(t, {
+    rules: { "@typescript-eslint/consistent-indexed-object-style": "error" },
+    source,
+    extraConfig: optIn,
+  });
+  const expected = await oracle(f);
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const [result] = JSON.parse(actual.stdout);
+  assert.equal(readFileSync(f.file, "utf8"), source);
+  assert.equal(result.source, source);
+  assert.deepEqual(
+    result.messages.map(message => message.line),
+    [7, 11],
+  );
+  assert.equal(result.suppressedMessages.length, 1);
+  const [{ suppressions, ...suppressed }] = result.suppressedMessages;
+  assert.deepEqual(suppressions, [
+    { kind: "directive", justification: "preserve schema interface" },
+  ]);
+  assert.deepEqual(
+    [suppressed, ...result.messages].map(comparable),
+    expected.messages.map(comparable),
+  );
+  assert.equal(
+    source.slice(...result.messages[0].fix.range),
+    "interface Reported {\n  [name: string]: string;\n}",
+  );
+});
+
+test("index-signature alternate anchors do not affect ESLint or other prefixes", t => {
+  const f = fixture(t, {
+    rules: { "@typescript-eslint/consistent-indexed-object-style": "error" },
+    source: `// eslint-disable-next-line @typescript-eslint/consistent-indexed-object-style
+interface EslintHeader {
+  [name: string]: string;
+}
+interface OtherMember {
+  // mylint-disable-next-line @typescript-eslint/consistent-indexed-object-style
+  [name: string]: string;
+}
+// oxlint-disable-next-line typescript/consistent-indexed-object-style
+interface OxlintHeader {
+  [name: string]: string;
+}
+`,
+    extraConfig:
+      '{ settings: { lintrs: { directivePrefixes: ["oxlint", "mylint"] } } }',
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const [result] = JSON.parse(actual.stdout);
+  assert.deepEqual(
+    result.messages.map(message => message.line),
+    [5, 10],
+  );
+  assert.deepEqual(
+    result.suppressedMessages.map(message => message.line),
+    [2],
+  );
+});
 
 function lint(t, source, extraConfig = optIn) {
   const f = fixture(t, {
