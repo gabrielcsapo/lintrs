@@ -136,7 +136,8 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         let value = comment.value.trim();
         if (is_global(comment) && (!file.handled_inline_globals || file.no_inline_config))
             || (comment.kind == CommentKind::Block && value.starts_with("exported "))
-            || (file.no_inline_config && value.starts_with("eslint-"))
+            || (file.no_inline_config
+                && (value.starts_with("eslint-") || !is_graphql && value.starts_with("oxlint-")))
         {
             bail!(
                 "unsupported inline configuration in {} at byte {}; unused-inline severity {}",
@@ -151,6 +152,7 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         .iter()
         .filter(|comment| {
             !(comment.value.trim().starts_with("eslint ")
+                || is_graphql && comment.value.trim().starts_with("oxlint-")
                 || file.handled_inline_globals && is_global(comment))
         })
         .cloned()

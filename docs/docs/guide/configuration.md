@@ -15,8 +15,8 @@ directory, or `-c <file>`. It reads the default export (or the export named by
 - inline `/* eslint rule: setting */` comments
 - inline `/* global name: readonly */` and `/* globals name: writable */`
   declarations, including `off` values and `--` justifications
-- `eslint-disable`, `eslint-disable-next-line`, `eslint-enable`, with `--`
-  justifications
+- `eslint-disable`, `eslint-disable-line`, `eslint-disable-next-line`,
+  `eslint-enable`, and their `oxlint-` counterparts, with `--` justifications
 
 Rules use the standard `create(context)` API. Typed rules get
 `@typescript-eslint`-compatible `parserServices`.
@@ -44,9 +44,24 @@ stay compact. Its fields and JSON representation remain available to rules;
 the original configuration objects are not mutated.
 
 Every enabled rule runs on every file it covers. lintrs never runs oxlint's
-built-in rules and ignores `oxlint-disable` comments.
+built-in rules. In JavaScript and TypeScript files, `oxlint-disable`,
+`oxlint-enable`, `oxlint-disable-line` and `oxlint-disable-next-line` suppress
+registered lintrs rule IDs, including native plugins. IDs use the same names as
+the flat config; Oxlint built-in aliases such as `typescript/no-explicit-any`
+are not translated. Unknown IDs are ignored without becoming disable-all
+comments. A directive without IDs applies to all lint rules.
+
+The two prefixes keep independent block state: an `oxlint-enable` closes an
+`oxlint-disable` range, and `eslint-enable` closes an `eslint-disable` range.
+Block toggles require block comments; line directives use physical line numbers.
+Oxlint comments do not produce unused-directive errors. ESLint comments retain
+their existing unknown-rule and unused-directive checks, even when both styles
+are present. Oxlint comments cannot suppress those validation errors. Source text
+and diagnostic/fix offsets remain unchanged.
+
 Rules inspecting disable directives receive ESLint's comment semantics over
-the Rust-parsed AST, including its restrictions on line comments.
+the Rust-parsed AST, including its restrictions on line comments; these APIs
+continue to expose only ESLint directives. GraphQL directive behavior is unchanged.
 
 When combining an ESLint quiet stage with another linter, the original stage
 may skip warning placeholders for rules enforced by the other linter. To keep
@@ -128,4 +143,5 @@ These fail with an error:
 - processors
 - inline `/* exported */` comments
 - inline global declarations with `linterOptions.noInlineConfig`
+- disable/enable directives with `linterOptions.noInlineConfig`
 - symlinked discovery paths

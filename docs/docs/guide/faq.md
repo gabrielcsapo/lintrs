@@ -23,7 +23,11 @@ See [Compared with](./introduction#compared-with).
 
 ## Are `oxlint-disable` comments honored?
 
-No. Only `eslint-disable*` and `eslint-enable`, as in ESLint.
+Yes, in JavaScript and TypeScript files, for registered lintrs rule IDs.
+Block, next-line and same-line forms work for JavaScript and native rules.
+Oxlint comments keep their own block state and do not participate in ESLint's
+unknown-rule or unused-directive reporting. Oxlint built-in rule aliases are
+not translated. See [Configuration](./configuration#supported).
 
 ## Can I mix JS and Rust rules?
 

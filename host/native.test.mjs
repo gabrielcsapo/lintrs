@@ -239,6 +239,51 @@ export default [{files:['**/*.ts'], plugins:{demo:nativePlugin({name:'demo',rule
   },
 );
 
+test(
+  "native rules honor Oxlint directives without changing source or UTF-16 fix offsets",
+  { skip: skipNative },
+  t => {
+    const source = `const emoji = "😀"; /* oxlint-disable demo/rename-value -- native exception */
+{ const oldName = 1; }
+/* oxlint-enable demo/rename-value */
+{ const oldName = 2; }
+// oxlint-disable-next-line demo/rename-value
+{ const oldName = 3; }
+{ const oldName = 4; } // oxlint-disable-line demo/rename-value
+const text = "/* oxlint-disable demo/rename-value */";
+{ const oldName = 5; }
+`;
+    const { dir, cache } = project(t, {
+      files: { "directives.ts": source },
+      config: ({ crateDir }) => `
+import {nativePlugin} from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
+export default [{files:['**/*.ts'],plugins:{demo:nativePlugin({name:'demo',rules:['rename-value'],crate:${JSON.stringify(crateDir)}})},languageOptions:{parserOptions:{projectService:true}},linterOptions:{reportUnusedDisableDirectives:'error'},rules:{'demo/rename-value':['error',{match:'oldName',replacement:'newName'}]}}];`,
+    });
+    const actual = run(dir, cache, [
+      "--require-native",
+      "-f",
+      "json",
+      "directives.ts",
+    ]);
+    assert.equal(actual.status, 1, actual.stderr);
+    const [result] = JSON.parse(actual.stdout);
+    assert.equal(result.source, source);
+    assert.equal(readFileSync(join(dir, "directives.ts"), "utf8"), source);
+    assert.deepEqual(
+      result.messages.map(message => message.line),
+      [4, 9],
+    );
+    assert.deepEqual(
+      result.suppressedMessages.map(message => message.line),
+      [2, 6, 7],
+    );
+    for (const message of [...result.messages, ...result.suppressedMessages]) {
+      assert.equal(source.slice(...message.fix.range), "oldName");
+      assert.equal(message.fix.text, "newName");
+    }
+  },
+);
+
 test("native rules", { skip: skipNative }, async t => {
   await t.test(
     "empty autofixes and suggestion replacements remain present",
