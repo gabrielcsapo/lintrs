@@ -1,6 +1,7 @@
 // lintrs benchmark: interleaved repeated runs per suite; wall time, peak RSS, parity vs ESLint.
 import { spawnSync, execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -15,6 +16,8 @@ const { values } = parseArgs({
     host: { type: "string", default: join(repo, "host") },
     native: { type: "string", default: join(repo, "target/lintrs-native") },
     binary: { type: "string", default: join(repo, "target/release/lintrs") },
+    // Run only these suites and merge them into the existing --out file.
+    suite: { type: "string", multiple: true },
   },
 });
 const native = resolve(values.native);
@@ -128,10 +131,10 @@ const suites = [
   },
 ];
 
-function once(s) {
+function once(s, cwd) {
   const pressureBefore = readCpuPressure();
   const r = spawnSync("/usr/bin/time", [...timerArgs(), s.command, ...s.args], {
-    cwd: target,
+    cwd,
     env: { ...baseEnv, ...s.env },
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,
@@ -178,19 +181,21 @@ const keyed = results => {
 };
 
 function runSuite(suite) {
+  const cwd = suite.cwd ?? target;
+  const suiteRuns = suite.runs ?? runs;
   const samples = Object.fromEntries(suite.scenarios.map(s => [s.id, []]));
   const outputs = {};
   for (const s of suite.scenarios) {
-    const w = once(s);
+    const w = once(s, cwd);
     outputs[s.id] = w.results;
     process.stderr.write(
       `${suite.id} warmup ${s.id} ${w.wallMs.toFixed(0)}ms\n`,
     );
   }
-  for (let round = 0; round < runs; round++)
+  for (let round = 0; round < suiteRuns; round++)
     for (let i = 0; i < suite.scenarios.length; i++) {
       const s = suite.scenarios[(i + round) % suite.scenarios.length];
-      const r = once(s);
+      const r = once(s, cwd);
       samples[s.id].push(r);
       process.stderr.write(
         `${suite.id} round ${round} ${s.id} ${r.wallMs.toFixed(0)}ms wall ${r.cpuMs.toFixed(0)}ms CPU ${r.peakRssMB.toFixed(0)}MB\n`,
@@ -230,6 +235,9 @@ function runSuite(suite) {
     title: suite.title,
     description: suite.description,
     config: suite.config,
+    target: suite.target?.() ?? dateFns(),
+    runs: suiteRuns,
+    ...(suite.versions === undefined ? {} : { versions: suite.versions() }),
     baseline: baseline.id,
     files: outputs[baseline.id].length,
     scenarios: suite.scenarios.map(s => ({
@@ -264,12 +272,92 @@ function runSuite(suite) {
   };
 }
 
+// n8n's server package with n8n's own config and ESLint, unchanged. Opt in
+// with --suite n8n-cli after `node bench/setup.mjs --n8n`.
+const n8nDir = join(bench, "n8n");
+const n8nCli = join(n8nDir, "packages/cli");
+// ESLint runs out of memory on this project at Node's default 4 GB heap;
+// both tools get the same larger limit.
+const largeHeap = { NODE_OPTIONS: "--max-old-space-size=16384" };
+suites.push({
+  id: "n8n-cli",
+  title: "n8n's server package: a large project's own ESLint config",
+  description:
+    "n8n's type-aware flat config, unchanged: typescript-eslint recommendedTypeChecked, import-x with its TypeScript resolver, unicorn, lodash and n8n's own rules, on packages/cli/src.",
+  config: "n8n packages/cli/eslint.config.mjs on src, projectService",
+  cwd: n8nCli,
+  runs: Number(process.env.RUNS_LARGE ?? 3),
+  large: true,
+  versions: () =>
+    Object.fromEntries(
+      ["eslint", "typescript-eslint", "eslint-plugin-import-x"].map(name => [
+        name,
+        JSON.parse(
+          readFileSync(
+            // From the package that loads them: bench/.work/node_modules
+            // links lintrs's own dependencies, which a walk up would find.
+            createRequire(
+              join(n8nDir, "packages/@n8n/eslint-config/package.json"),
+            ).resolve(`${name}/package.json`),
+            "utf8",
+          ),
+        ).version,
+      ]),
+    ),
+  target: () => ({
+    repo: "https://github.com/n8n-io/n8n",
+    ref: "n8n@3.4.1",
+    commit: git(n8nDir, "rev-parse", "HEAD"),
+  }),
+  scenarios: [
+    {
+      id: "eslint",
+      name: "ESLint",
+      description: "n8n's own eslint CLI, no cache, 16 GB heap limit",
+      command: join(n8nDir, "node_modules/.bin/eslint"),
+      args: ["-f", "json", "src"],
+      env: largeHeap,
+    },
+    {
+      id: "lintrs-in-process",
+      name: "lintrs (in-process)",
+      description:
+        "lintrs CLI with the in-process Node-API binding, 16 GB heap limit",
+      command: join(native, "bin/lintrs"),
+      args: ["-f", "json", "src"],
+      env: { ...inProcess(join(native, "lib/liblintrs.node")), ...largeHeap },
+    },
+  ],
+});
+// Without --suite, the date-fns suites; large suites need their own setup.
+const selected = suite =>
+  values.suite === undefined ? !suite.large : values.suite.includes(suite.id);
+for (const id of values.suite ?? [])
+  if (!suites.some(suite => suite.id === id))
+    throw new Error(`Unknown suite: ${id}`);
+if (suites.filter(selected).some(suite => suite.cwd && !existsSync(suite.cwd)))
+  throw new Error("Run `node bench/setup.mjs --n8n` first");
+// With --suite, keep the other suites already in --out.
+const merged = ran => {
+  if (values.suite === undefined || !existsSync(values.out)) return ran;
+  const previous = JSON.parse(readFileSync(values.out, "utf8")).suites;
+  return [
+    ...previous.map(old => ran.find(suite => suite.id === old.id) ?? old),
+    ...ran.filter(suite => !previous.some(old => old.id === suite.id)),
+  ];
+};
+
 const pkg = name =>
   JSON.parse(
     readFileSync(join(repo, "node_modules", name, "package.json"), "utf8"),
   ).version;
 const git = (dir, ...args) =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+const dateFns = () => ({
+  repo: "https://github.com/date-fns/date-fns",
+  ref: "v4.1.0",
+  commit: git(target, "rev-parse", "HEAD"),
+});
 const out = {
   generatedAt: new Date().toISOString(),
   machine: {
@@ -289,11 +377,7 @@ const out = {
     oxlint: pkg("oxlint"),
     tsrs: "c21a36ef",
   },
-  target: {
-    repo: "https://github.com/date-fns/date-fns",
-    ref: "v4.1.0",
-    commit: git(target, "rev-parse", "HEAD"),
-  },
+  target: dateFns(),
   method: {
     runs,
     warmups: 1,
@@ -304,7 +388,7 @@ const out = {
     cache:
       "ESLint --cache off; lintrs's Rust rule library prebuilt in its cache before timing",
   },
-  suites: suites.map(runSuite),
+  suites: merged(suites.filter(selected).map(runSuite)),
 };
 writeFileSync(values.out, JSON.stringify(out, null, 2) + "\n");
 for (const suite of out.suites)

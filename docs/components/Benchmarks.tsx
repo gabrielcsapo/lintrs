@@ -7,6 +7,7 @@ import {
   type Parity,
   type Scenario,
   type Suite,
+  type Target,
 } from "./benchData";
 import { useCrawl, Worm } from "./Worm";
 
@@ -181,11 +182,20 @@ function SuiteSection({ suite }: { suite: Suite }) {
       <h3>{suite.title}</h3>
       <p>{suite.description}</p>
       <ul className="lintrs-bench-meta rp-not-doc">
+        {suite.target && (
+          <li>
+            <a href={suite.target.repo}>
+              {suite.target.repo.replace(/^https:\/\/github\.com\//, "")}
+            </a>{" "}
+            {suite.target.ref}
+          </li>
+        )}
         <li>{suite.files.toLocaleString("en-US")} files</li>
         <li>
           <code>{suite.config}</code>
         </li>
         {baseline && <li>baseline: {baseline.name}</li>}
+        {suite.runs !== undefined && <li>{suite.runs} timed runs</li>}
       </ul>
       <div className="lintrs-bench-card">
         <p className="lintrs-bench-metric">
@@ -255,6 +265,14 @@ function SuiteSection({ suite }: { suite: Suite }) {
             </tbody>
           </table>
         </div>
+        {suite.versions && (
+          <p>
+            Project versions:{" "}
+            {Object.entries(suite.versions)
+              .map(([tool, version]) => `${tool} ${version}`)
+              .join(" · ")}
+          </p>
+        )}
       </details>
     </section>
   );
@@ -296,6 +314,15 @@ export function Benchmarks() {
   );
 }
 
+function uniqueTargets(data: BenchmarkResults): Target[] {
+  const targets = [data.target, ...data.suites.map(suite => suite.target)];
+  return targets.filter(
+    (target, index): target is Target =>
+      target !== undefined &&
+      targets.findIndex(other => other?.repo === target.repo) === index,
+  );
+}
+
 export function BenchmarkMethodology() {
   const data = useResults();
   if (data === null) return null;
@@ -308,12 +335,17 @@ export function BenchmarkMethodology() {
           {data.machine.cpu}, {data.machine.cores} cores,{" "}
           {data.machine.memoryGB} GB, {data.machine.os}
         </dd>
-        <dt>Target</dt>
+        <dt>Targets</dt>
         <dd>
-          <a href={data.target.repo}>
-            {data.target.repo.replace(/^https:\/\/github\.com\//, "")}
-          </a>{" "}
-          {data.target.ref} (<code>{data.target.commit.slice(0, 12)}</code>)
+          {uniqueTargets(data).map((target, index) => (
+            <span key={target.repo}>
+              {index > 0 && " · "}
+              <a href={target.repo}>
+                {target.repo.replace(/^https:\/\/github\.com\//, "")}
+              </a>{" "}
+              {target.ref} (<code>{target.commit.slice(0, 12)}</code>)
+            </span>
+          ))}
         </dd>
         <dt>Runs</dt>
         <dd>

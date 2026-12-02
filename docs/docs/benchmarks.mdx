@@ -1,11 +1,12 @@
 ---
-description: Measured wall time, peak memory and diagnostic parity for lintrs and ESLint on date-fns, including a custom typed rule written in JS and in Rust.
+description: Measured wall time, peak memory and diagnostic parity for lintrs and ESLint on date-fns and on n8n's server package, including a custom typed rule written in JS and in Rust.
 ---
 
 # Benchmarks
 
-Two suites on date-fns. Numbers come from `docs/bench/results.json`, produced
-by `npm run bench` (harness in `bench/`).
+Two suites on date-fns, and one on a large real-world project: n8n's server
+package, linted with n8n's own ESLint config. Numbers come from
+`docs/bench/results.json`, produced by `npm run bench` (harness in `bench/`).
 
 import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
 
@@ -30,9 +31,28 @@ import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
   inference (date-fns `ResultDate extends Date = DateType` infers a union),
   not a rule bug.
 
+- **A large project, n8n's server package**: with n8n's own config and its
+  4,551 files, lintrs takes about 40% less wall time and 60% less CPU than
+  ESLint and peaks lower in memory. Every ESLint finding is reported at the
+  same location by the same rule. 53 messages print a long type differently
+  (TypeScript's truncation, such as `{ ...; }` against `...`, or property
+  order), and lintrs reports 3 findings ESLint does not. n8n uses TypeScript
+  6, while lintrs's checker follows TypeScript 7. Most of lintrs's peak memory
+  here is `eslint-plugin-import-x`'s module cache: its import rules re-parse
+  every imported file and keep the result for the whole run.
+
 ## Methodology
 
 <BenchmarkMethodology />
+
+The n8n suite is opt-in, because it needs a 3.6 GB checkout and a build. Run
+`node bench/setup.mjs --n8n` once, then
+`node bench/run.mjs --suite n8n-cli`, which merges its results into the
+existing file. It installs n8n's dependencies with lifecycle scripts disabled
+and builds only the workspace packages `packages/cli` imports, so type-aware
+rules see the same declarations as in n8n's own CI. Both tools get a 16 GB
+heap limit: ESLint runs out of memory on this project at Node's default.
+`RUNS_LARGE` sets its run count (default 3).
 
 The harness runs on macOS (BSD `/usr/bin/time -l`) and Linux (GNU
 `/usr/bin/time`). Run `npm ci`, `cargo fetch --locked`, and

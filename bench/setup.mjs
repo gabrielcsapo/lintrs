@@ -1,4 +1,5 @@
-// Prepares bench/.work: a pinned date-fns checkout with the benchmark configs and rules.
+// Prepares bench/.work: a pinned date-fns checkout with the benchmark configs
+// and rules. With --n8n, also a pinned n8n checkout for the large suite.
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -54,3 +55,69 @@ writeFileSync(
   ),
 );
 process.stdout.write(`bench target ready: ${target}\n`);
+
+if (process.argv.includes("--n8n")) setupN8n();
+
+// n8n's server package with n8n's own ESLint config, unchanged: a large,
+// type-aware project. About 3.6 GB on disk and a few minutes the first time.
+function setupN8n() {
+  const dir = join(work, "n8n");
+  const ref = "n8n@3.4.1";
+  const n8nCommit = "12d447ac59a48eef56d7ad27249a862b4fb8db71";
+  const ready = join(dir, ".lintrs-bench-ready");
+  if (!existsSync(dir))
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "advice.detachedHead=false",
+        "clone",
+        "--quiet",
+        "--depth",
+        "1",
+        "--branch",
+        ref,
+        "https://github.com/n8n-io/n8n.git",
+        dir,
+      ],
+      { stdio: "inherit" },
+    );
+  const n8nHead = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  if (n8nHead !== n8nCommit)
+    throw new Error(`${dir} is at ${n8nHead}, expected ${n8nCommit}`);
+  if (!existsSync(ready)) {
+    const env = {
+      ...process.env,
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+      TURBO_TELEMETRY_DISABLED: "1",
+      DO_NOT_TRACK: "1",
+    };
+    const pnpm = (...args) =>
+      execFileSync("corepack", ["pnpm", ...args], {
+        cwd: dir,
+        env,
+        stdio: "inherit",
+      });
+    // Only what packages/cli needs. Lifecycle scripts stay off; the build
+    // produces the workspace packages' declarations that typed rules read.
+    pnpm(
+      "install",
+      "--frozen-lockfile",
+      "--ignore-scripts",
+      "--filter",
+      "n8n...",
+    );
+    pnpm(
+      "exec",
+      "turbo",
+      "run",
+      "build",
+      "--filter=n8n^...",
+      "--output-logs=errors-only",
+    );
+    writeFileSync(ready, `${n8nCommit}\n`);
+  }
+  process.stdout.write(`bench target ready: ${join(dir, "packages/cli")}\n`);
+}
