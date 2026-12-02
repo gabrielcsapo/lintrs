@@ -103,6 +103,10 @@ impl CheckerHost for SessionHost<'_> {
         self.session.lintrs_lazy_mapped_types()
     }
 
+    fn lintrs_compact_known_types(&self) -> bool {
+        self.session.lintrs_compact_known_types()
+    }
+
     fn snapshot(&self, handle: u64) -> CheckerResult<SnapshotScope> {
         let sd = self.session.snapshot_data(handle).map_err(from_api_error)?;
         let snapshot = Arc::clone(&sd.snapshot);
@@ -183,6 +187,7 @@ pub(crate) fn lintrs_typed_methods() -> Vec<&'static str> {
         .chain([
             "lintrsIsTypeAssignableToMany",
             "lintrsGetContextualTypes",
+            "lintrsGetTypeById",
             "lintrsGetSymbolFacts",
             "lintrsGetAliasedSymbolFacts",
             "lintrsRunNativeRules",
@@ -237,6 +242,20 @@ pub(crate) fn lintrs_handle_value(
             handlers_symbols::lintrs_get_aliased_symbol_facts(&host, &params)
         }
         .map_err(to_api_error);
+    }
+    if method == "lintrsGetTypeById" {
+        let Value::Object(fields) = params else {
+            return Err(ApiError::invalid_request("Type lookup params must be an object"));
+        };
+        if fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "snapshot" | "project" | "id"))
+        {
+            return Err(ApiError::invalid_request("Unknown type lookup field"));
+        }
+        let host = SessionHost { session };
+        let params = params::Params::new(params, method).map_err(to_api_error)?;
+        return handlers_types::lintrs_get_type_by_id(&host, &params).map_err(to_api_error);
     }
     if method == "lintrsGetContextualTypes" {
         let Value::Object(fields) = params else {

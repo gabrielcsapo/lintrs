@@ -145,9 +145,26 @@ impl<'h> Setup<'h> {
         t.map_or(Ok(0), |t| self.register_type(t))
     }
 
-    /// Go `snapshotData.newTypeResponse(projectID, t, checker)`.
+    /// Go `snapshotData.newTypeResponse(projectID, t, checker)`. lintrs: with compact known types on,
+    /// a type the client already received in full is answered as `{"id"}`.
     pub(crate) fn type_response(&mut self, t: P<Type>) -> CheckerResult<Value> {
-        let id = self.register_type(t)?;
+        let compact = self.sd.host.lintrs_compact_known_types();
+        let (id, full) = self.sd.scope.registry.register_type_for_response(&self.sd.project, self.checker_id, t, compact)?;
+        if !full {
+            let mut o = Obj::with_capacity(1);
+            o.num("id", id as f64);
+            return Ok(o.build());
+        }
+        self.type_response_fields(t, id)
+    }
+
+    /// lintrs: `type_response` without compaction, for `lintrsGetTypeById`.
+    pub(crate) fn full_type_response(&mut self, t: P<Type>) -> CheckerResult<Value> {
+        let (id, _) = self.sd.scope.registry.register_type_for_response(&self.sd.project, self.checker_id, t, false)?;
+        self.type_response_fields(t, id)
+    }
+
+    fn type_response_fields(&mut self, t: P<Type>, id: u32) -> CheckerResult<Value> {
         let mut o = type_response_base(t, id);
         // The port answers member queries on instantiated references through lazy member tables without
         // setting MembersResolved; report the flag where pinned Go's resolveStructuredTypeMembers would have

@@ -33,6 +33,16 @@ export class Client {
       process.env.LINTRS_SHARED_SESSION === undefined
         ? binding.createSession(resolve(options.cwd ?? process.cwd()))
         : binding.attachSession(process.env.LINTRS_SHARED_SESSION);
+    // Repeated types arrive as {id} only: this client's registry receives
+    // every type response, unless lazy objects build their own. Attached
+    // worker sessions have separate registries and keep full responses.
+    // LINTRS_COMPACT_TYPES=0 sends every type in full, for comparisons.
+    if (
+      process.env.LINTRS_SHARED_SESSION === undefined &&
+      process.env.LINTRS_LAZY_OBJECTS !== "1" &&
+      process.env.LINTRS_COMPACT_TYPES !== "0"
+    )
+      this.session.setCompactKnownTypes?.(true);
     this.nativeMethods =
       process.env.LINTRS_TYPED_NATIVE === "1"
         ? new Set(this.session.typedMethods())

@@ -687,6 +687,15 @@ pub(crate) fn lintrs_is_type_assignable_to_many(
     ))
 }
 
+/// lintrs: the full response for a type id, for a client that received only `{"id"}` (see
+/// `Session::set_lintrs_compact_known_types`) for a type it does not hold.
+pub(crate) fn lintrs_get_type_by_id(host: &dyn CheckerHost, p: &Params) -> CheckerResult<Value> {
+    let id = p.u32("id")?;
+    let mut s = setup(host, p)?;
+    let t = s.resolve_type(id)?;
+    s.full_type_response(t)
+}
+
 pub(crate) fn lintrs_get_contextual_types(
     host: &dyn CheckerHost,
     p: &Params,

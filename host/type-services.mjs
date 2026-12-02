@@ -25,6 +25,30 @@ function releaseSourceFile(api, snapshotId, projectId, path) {
   cache.snapshotProjectPaths?.get(snapshotId)?.get(projectId)?.delete(path);
 }
 
+// With compact known types (see in-process-client.mjs), a type this registry
+// already holds arrives as {id} only, and getOrCreateType returns the held
+// object. Should one arrive for a type the registry lacks, fetch it in full
+// instead of building an object without its fields.
+function fetchCompactTypes(api, snapshot, project) {
+  const registry = project.checker.objectRegistry;
+  const getOrCreateType = registry.getOrCreateType;
+  if (typeof getOrCreateType !== "function") return;
+  registry.getOrCreateType = function (data) {
+    if (
+      data !== null &&
+      typeof data === "object" &&
+      data.flags === undefined &&
+      this.getType(data.id) === undefined
+    )
+      data = api.client.apiRequest("lintrsGetTypeById", {
+        snapshot: snapshot.id,
+        project: project.id,
+        id: data.id,
+      });
+    return getOrCreateType.call(this, data);
+  };
+}
+
 export async function createTypeServices({ configs, files, root }) {
   const projects = new Map();
   const nativeProjects = new Map();
@@ -199,6 +223,7 @@ export async function createTypeServices({ configs, files, root }) {
         program === undefined ? undefined : snapshot.getProject(program.id);
       if (project === undefined)
         throw new Error(`tsrs did not open ${projectName(projectPath)}`);
+      fetchCompactTypes(api, snapshot, project);
       entry = {
         project,
         snapshot,
