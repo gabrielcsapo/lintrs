@@ -1,0 +1,346 @@
+{
+  "rounds": 7,
+  "warmups": 1000,
+  "samples": {
+    "before": [
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1494.719587,
+          "cpuMs": 1497.712,
+          "computeMs": 550.3970129999838,
+          "argumentsMs": 683.1484219999526,
+          "resultsMs": 206.71624599993356,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 906.6141980000002,
+          "cpuMs": 906.656,
+          "computeMs": 386.17344300063985,
+          "argumentsMs": 254.7360750004019,
+          "resultsMs": 228.52820300010026,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1492.642415,
+          "cpuMs": 1497.104,
+          "computeMs": 555.5236349999894,
+          "argumentsMs": 678.1970389999503,
+          "resultsMs": 205.59456699996028,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 921.6775190000003,
+          "cpuMs": 921.699,
+          "computeMs": 388.8988040006626,
+          "argumentsMs": 259.8188350004199,
+          "resultsMs": 232.41867000016268,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1507.866363,
+          "cpuMs": 1512.467,
+          "computeMs": 559.362265999981,
+          "argumentsMs": 684.0895559999416,
+          "resultsMs": 210.82715899994062,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 907.0411189999998,
+          "cpuMs": 907.079,
+          "computeMs": 384.97472300064885,
+          "argumentsMs": 253.90762900039374,
+          "resultsMs": 231.85596300011852,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1518.2930920000001,
+          "cpuMs": 1522.761,
+          "computeMs": 577.9031259999961,
+          "argumentsMs": 678.5303709999481,
+          "resultsMs": 207.28888499994008,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 917.6663369999999,
+          "cpuMs": 917.682,
+          "computeMs": 394.25235800059306,
+          "argumentsMs": 256.12745500040467,
+          "resultsMs": 230.71868800012064,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1505.7122559999998,
+          "cpuMs": 1510.15,
+          "computeMs": 556.2945459999917,
+          "argumentsMs": 686.8560529999512,
+          "resultsMs": 209.52204699995696,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 898.060093,
+          "cpuMs": 898.082,
+          "computeMs": 383.88453200060394,
+          "argumentsMs": 251.70203100036224,
+          "resultsMs": 227.1423740000974,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1498.504731,
+          "cpuMs": 1502.788,
+          "computeMs": 553.6030539999764,
+          "argumentsMs": 684.9678369999659,
+          "resultsMs": 207.78148499994046,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 918.8567140000002,
+          "cpuMs": 918.86,
+          "computeMs": 392.24251100054914,
+          "argumentsMs": 258.6179940004437,
+          "resultsMs": 232.1639130001411,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1496.7346690000002,
+          "cpuMs": 1501.166,
+          "computeMs": 554.1061429999885,
+          "argumentsMs": 680.9943799999388,
+          "resultsMs": 208.1281549999271,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 916.7641919999999,
+          "cpuMs": 916.786,
+          "computeMs": 388.0906900006429,
+          "argumentsMs": 259.86885100041513,
+          "resultsMs": 232.7045210001401,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ]
+    ],
+    "after": [
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1491.9354389999999,
+          "cpuMs": 1496.27,
+          "computeMs": 574.8061099999773,
+          "argumentsMs": 655.6662489999426,
+          "resultsMs": 210.41231099997796,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 916.5099329999998,
+          "cpuMs": 916.502,
+          "computeMs": 394.3388450006264,
+          "argumentsMs": 255.51110500040954,
+          "resultsMs": 230.21909300011353,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1486.202132,
+          "cpuMs": 1490.771,
+          "computeMs": 576.5283879999752,
+          "argumentsMs": 648.7398939999746,
+          "resultsMs": 209.0573909999132,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 916.4176280000001,
+          "cpuMs": 916.399,
+          "computeMs": 397.6921170006301,
+          "argumentsMs": 258.4951920004157,
+          "resultsMs": 224.75977200013742,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1468.899605,
+          "cpuMs": 1473.387,
+          "computeMs": 566.709356999991,
+          "argumentsMs": 643.0352559999748,
+          "resultsMs": 208.4816379999682,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 898.1795869999999,
+          "cpuMs": 898.222,
+          "computeMs": 391.1864650005982,
+          "argumentsMs": 249.07431700038228,
+          "resultsMs": 222.5765470001384,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1456.168968,
+          "cpuMs": 1460.172,
+          "computeMs": 559.3708699999772,
+          "argumentsMs": 636.8510319999585,
+          "resultsMs": 207.96146799991732,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 904.490922,
+          "cpuMs": 904.52,
+          "computeMs": 392.83554500059006,
+          "argumentsMs": 249.09926900040023,
+          "resultsMs": 226.39798500013225,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1476.7906890000002,
+          "cpuMs": 1481.18,
+          "computeMs": 573.5276949999951,
+          "argumentsMs": 643.7502699999745,
+          "resultsMs": 209.04934199995589,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 906.6952039999999,
+          "cpuMs": 906.702,
+          "computeMs": 394.68095100059315,
+          "argumentsMs": 248.18251800041196,
+          "resultsMs": 228.13439800012364,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1485.564199,
+          "cpuMs": 1489.891,
+          "computeMs": 569.0628599999652,
+          "argumentsMs": 653.8108849999351,
+          "resultsMs": 211.01678199995786,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 909.7213590000001,
+          "cpuMs": 909.641,
+          "computeMs": 394.37983200060387,
+          "argumentsMs": 250.49838900038105,
+          "resultsMs": 229.09347500005958,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ],
+      [
+        {
+          "method": "getTypeOfSymbolAtLocation",
+          "iterations": 128000,
+          "inputFields": 4,
+          "wallMs": 1473.342531,
+          "cpuMs": 1477.628,
+          "computeMs": 572.4125229999914,
+          "argumentsMs": 639.9007879999808,
+          "resultsMs": 209.32873099995857,
+          "digest": "7681ff74f36f42e4d02deae05e1c6a658ba2a41752c813e7200bb9656fb0c7d1"
+        },
+        {
+          "method": "getTypeAtLocations",
+          "iterations": 128000,
+          "inputFields": 3,
+          "wallMs": 914.9437630000002,
+          "cpuMs": 914.949,
+          "computeMs": 400.61057300060986,
+          "argumentsMs": 250.25918100039746,
+          "resultsMs": 228.11714900011128,
+          "digest": "1873ecbf1f341c943d5d5a1abda74de3d4b97219b1ab5cbf4db96c6f5616e2c1"
+        }
+      ]
+    ]
+  }
+}

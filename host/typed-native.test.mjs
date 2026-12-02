@@ -588,6 +588,49 @@ test(
 );
 
 test(
+  "typed object conversion preserves enumeration and rejects oversized objects before getters",
+  { skip: !enabled },
+  t => {
+    const { session, context } = fixture(t);
+    const expected = session.requestValue("getStringType", context);
+    const reads = [];
+    const input = {
+      ...context,
+      get first() {
+        reads.push("first");
+        delete input.later;
+        input.added = Symbol("not part of the enumerated keys");
+        return { nested: true };
+      },
+      get later() {
+        throw new Error("deleted field must not be read");
+      },
+      get last() {
+        reads.push("last");
+        return undefined;
+      },
+    };
+    assert.deepEqual(session.requestValue("getStringType", input), expected);
+    assert.deepEqual(reads, ["first", "last"]);
+
+    const oversized = Object.fromEntries(
+      Array.from({ length: 100_000 }, (_, index) => [String(index), undefined]),
+    );
+    Object.defineProperty(oversized, "0", {
+      get() {
+        throw new Error("oversized object getter must not be read");
+      },
+      enumerable: true,
+    });
+    assert.throws(
+      () => session.requestValue("getStringType", { ...context, oversized }),
+      /object exceeds its size limit/u,
+    );
+    assert.deepEqual(session.requestValue("getStringType", context), expected);
+  },
+);
+
+test(
   "typed conversion preserves short and long UTF-16 strings across buffer boundaries",
   { skip: !enabled },
   t => {
