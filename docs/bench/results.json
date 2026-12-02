@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-02T18:40:00.242Z",
+  "generatedAt": "2026-12-02T20:29:54.325Z",
   "machine": {
     "cpu": "Apple M4 Pro",
     "cores": 14,
@@ -8,7 +8,7 @@
   },
   "versions": {
     "node": "v24.22.3",
-    "lintrs": "ab2cd45+working-tree",
+    "lintrs": "a58a7de+working-tree",
     "eslint": "9.39.5",
     "typescript-eslint": "8.72.2",
     "typescript": "5.9.3",
@@ -49,44 +49,43 @@
           "description": "eslint CLI, no cache",
           "messages": 581,
           "wallMs": {
-            "median": 2970,
-            "min": 2870,
-            "max": 3070,
-            "samples": [2870, 2970, 2940, 2970, 2940, 3070, 2990]
+            "median": 3030,
+            "min": 3020,
+            "max": 3120,
+            "samples": [3120, 3020, 3020, 3040, 3050, 3030, 3020]
           },
           "userMs": {
-            "median": 5090,
-            "min": 5010,
+            "median": 5190,
+            "min": 5190,
             "max": 5300,
-            "samples": [5010, 5090, 5020, 5110, 5070, 5300, 5160]
+            "samples": [5300, 5190, 5190, 5230, 5190, 5210, 5190]
           },
           "systemMs": {
-            "median": 430,
-            "min": 420,
-            "max": 460,
-            "samples": [420, 460, 430, 450, 430, 460, 420]
+            "median": 450,
+            "min": 440,
+            "max": 480,
+            "samples": [480, 440, 450, 470, 460, 450, 450]
           },
           "cpuMs": {
-            "median": 5550,
-            "min": 5430,
-            "max": 5760,
-            "samples": [5430, 5550, 5450, 5560, 5500, 5760, 5580]
+            "median": 5650,
+            "min": 5630,
+            "max": 5780,
+            "samples": [5780, 5630, 5640, 5700, 5650, 5660, 5640]
           },
           "cpuPercent": {
-            "median": 187.0748299319728,
-            "min": 185.37414965986395,
-            "max": 189.198606271777,
+            "median": 186.75496688741723,
+            "min": 185.24590163934425,
+            "max": 187.5,
             "samples": [
-              189.198606271777, 186.86868686868686, 185.37414965986395,
-              187.20538720538718, 187.0748299319728, 187.62214983713355,
-              186.62207357859532
+              185.25641025641028, 186.42384105960267, 186.75496688741723, 187.5,
+              185.24590163934425, 186.7986798679868, 186.75496688741723
             ]
           },
           "involuntaryContextSwitches": {
-            "median": 19879,
-            "min": 19615,
-            "max": 21643,
-            "samples": [19893, 19879, 19615, 19818, 19809, 21643, 20246]
+            "median": 19380,
+            "min": 19153,
+            "max": 19734,
+            "samples": [19734, 19153, 19384, 19380, 19456, 19312, 19366]
           },
           "voluntaryContextSwitches": {
             "median": 0,
@@ -95,12 +94,12 @@
             "samples": [0, 0, 0, 0, 0, 0, 0]
           },
           "peakRssMB": {
-            "median": 989.96875,
-            "min": 968.0625,
-            "max": 1069.078125,
+            "median": 984.515625,
+            "min": 963.359375,
+            "max": 998.921875,
             "samples": [
-              968.0625, 1069.078125, 1068.640625, 989.921875, 984.65625,
-              992.71875, 989.96875
+              963.359375, 980.78125, 984.515625, 998.921875, 985.125, 987.96875,
+              983.9375
             ]
           }
         },
@@ -110,58 +109,58 @@
           "description": "lintrs CLI, default transport (tsrs session in a child process)",
           "messages": 581,
           "wallMs": {
-            "median": 4950,
-            "min": 4860,
-            "max": 5190,
-            "samples": [4920, 5190, 4980, 4950, 4860, 4950, 5010]
+            "median": 5020,
+            "min": 4970,
+            "max": 5680,
+            "samples": [5680, 5140, 4970, 4970, 5020, 4990, 5090]
           },
           "userMs": {
-            "median": 5210,
-            "min": 5110,
-            "max": 5440,
-            "samples": [5210, 5440, 5200, 5240, 5110, 5210, 5180]
+            "median": 5280,
+            "min": 5180,
+            "max": 5800,
+            "samples": [5800, 5390, 5220, 5180, 5280, 5250, 5340]
           },
           "systemMs": {
-            "median": 1240,
-            "min": 1130,
-            "max": 1760,
-            "samples": [1210, 1280, 1130, 1240, 1230, 1310, 1760]
+            "median": 1260,
+            "min": 1210,
+            "max": 1390,
+            "samples": [1390, 1300, 1250, 1210, 1250, 1280, 1260]
           },
           "cpuMs": {
-            "median": 6480,
-            "min": 6330,
-            "max": 6940,
-            "samples": [6420, 6720, 6330, 6480, 6340, 6520, 6940]
+            "median": 6530,
+            "min": 6390,
+            "max": 7190,
+            "samples": [7190, 6690, 6470, 6390, 6530, 6530, 6600]
           },
           "cpuPercent": {
-            "median": 130.4878048780488,
-            "min": 127.10843373493977,
-            "max": 138.52295409181636,
+            "median": 130.0796812749004,
+            "min": 126.58450704225352,
+            "max": 130.8617234468938,
             "samples": [
-              130.4878048780488, 129.47976878612718, 127.10843373493977,
-              130.9090909090909, 130.45267489711932, 131.7171717171717,
-              138.52295409181636
+              126.58450704225352, 130.1556420233463, 130.18108651911467,
+              128.57142857142858, 130.0796812749004, 130.8617234468938,
+              129.66601178781926
             ]
           },
           "involuntaryContextSwitches": {
-            "median": 13867,
-            "min": 12843,
-            "max": 15350,
-            "samples": [13867, 14216, 13632, 13059, 12843, 13989, 15350]
+            "median": 12749,
+            "min": 12513,
+            "max": 16945,
+            "samples": [16945, 12884, 12513, 12737, 12604, 13015, 12749]
           },
           "voluntaryContextSwitches": {
             "median": 192289,
-            "min": 192268,
-            "max": 192557,
-            "samples": [192279, 192290, 192289, 192288, 192295, 192268, 192557]
+            "min": 192276,
+            "max": 192300,
+            "samples": [192276, 192289, 192286, 192295, 192300, 192281, 192294]
           },
           "peakRssMB": {
-            "median": 514.75,
-            "min": 508.46875,
-            "max": 521.265625,
+            "median": 519.609375,
+            "min": 516.46875,
+            "max": 524.6875,
             "samples": [
-              515.921875, 514.046875, 521.265625, 519.078125, 514.75, 514.25,
-              508.46875
+              516.46875, 524.6875, 519.109375, 519.609375, 522.21875, 518.71875,
+              522.453125
             ]
           }
         },
@@ -171,58 +170,61 @@
           "description": "lintrs CLI with the in-process Node-API binding",
           "messages": 581,
           "wallMs": {
-            "median": 3260,
-            "min": 3210,
-            "max": 3440,
-            "samples": [3210, 3250, 3290, 3210, 3260, 3440, 3420]
+            "median": 3290,
+            "min": 3270,
+            "max": 3380,
+            "samples": [3380, 3290, 3270, 3310, 3310, 3290, 3280]
           },
           "userMs": {
-            "median": 3980,
-            "min": 3900,
-            "max": 4180,
-            "samples": [3900, 3980, 4019.9999999999995, 3950, 3970, 4180, 4160]
+            "median": 4010,
+            "min": 4000,
+            "max": 4050,
+            "samples": [
+              4019.9999999999995, 4050, 4000, 4010, 4000, 4030.0000000000005,
+              4000
+            ]
           },
           "systemMs": {
-            "median": 640,
-            "min": 580,
-            "max": 910,
-            "samples": [580, 780, 640, 590, 660, 910, 610]
+            "median": 650,
+            "min": 620,
+            "max": 660,
+            "samples": [650, 650, 620, 650, 650, 650, 660]
           },
           "cpuMs": {
             "median": 4660,
-            "min": 4480,
-            "max": 5090,
-            "samples": [4480, 4760, 4660, 4540, 4630, 5090, 4770]
+            "min": 4620,
+            "max": 4700,
+            "samples": [4670, 4700, 4620, 4660, 4650, 4680, 4660]
           },
           "cpuPercent": {
-            "median": 141.64133738601822,
-            "min": 139.4736842105263,
-            "max": 147.96511627906978,
+            "median": 141.28440366972478,
+            "min": 138.1656804733728,
+            "max": 142.85714285714286,
             "samples": [
-              139.5638629283489, 146.46153846153845, 141.64133738601822,
-              141.4330218068536, 142.0245398773006, 147.96511627906978,
-              139.4736842105263
+              138.1656804733728, 142.85714285714286, 141.28440366972478,
+              140.78549848942598, 140.4833836858006, 142.24924012158056,
+              142.0731707317073
             ]
           },
           "involuntaryContextSwitches": {
-            "median": 11525,
-            "min": 10805,
-            "max": 12259,
-            "samples": [11895, 10805, 11123, 11050, 11525, 12259, 11830]
+            "median": 10987,
+            "min": 10834,
+            "max": 11727,
+            "samples": [11344, 10987, 10963, 10834, 11727, 11355, 10911]
           },
           "voluntaryContextSwitches": {
-            "median": 16,
-            "min": 15,
-            "max": 34,
-            "samples": [16, 17, 16, 15, 16, 16, 34]
+            "median": 15,
+            "min": 14,
+            "max": 17,
+            "samples": [15, 15, 16, 16, 15, 14, 17]
           },
           "peakRssMB": {
-            "median": 639.34375,
-            "min": 632.4375,
-            "max": 643.28125,
+            "median": 637.3125,
+            "min": 633.46875,
+            "max": 642.984375,
             "samples": [
-              639.4375, 637.953125, 643.28125, 641.609375, 639.34375, 632.4375,
-              633.234375
+              633.46875, 637.25, 637.3125, 638.484375, 635.515625, 638.640625,
+              642.984375
             ]
           }
         }
@@ -260,44 +262,47 @@
           "description": "eslint CLI running the JS rule",
           "messages": 355,
           "wallMs": {
-            "median": 2100,
-            "min": 2060,
-            "max": 2110,
-            "samples": [2100, 2100, 2060, 2110, 2080, 2090, 2100]
+            "median": 2170,
+            "min": 2130,
+            "max": 2190,
+            "samples": [2150, 2180, 2190, 2170, 2150, 2130, 2190]
           },
           "userMs": {
-            "median": 3920,
-            "min": 3870,
-            "max": 3970,
-            "samples": [3970, 3960, 3870, 3910, 3870, 3920, 3970]
+            "median": 4030.0000000000005,
+            "min": 3980,
+            "max": 4059.9999999999995,
+            "samples": [
+              3980, 4040, 4050, 3980, 4030.0000000000005, 3990,
+              4059.9999999999995
+            ]
           },
           "systemMs": {
-            "median": 390,
-            "min": 370,
-            "max": 390,
-            "samples": [390, 390, 370, 380, 390, 380, 390]
+            "median": 410,
+            "min": 400,
+            "max": 420,
+            "samples": [410, 420, 410, 410, 400, 400, 420]
           },
           "cpuMs": {
-            "median": 4300,
-            "min": 4240,
-            "max": 4360,
-            "samples": [4360, 4350, 4240, 4290, 4260, 4300, 4360]
+            "median": 4430,
+            "min": 4390,
+            "max": 4480,
+            "samples": [4390, 4460, 4460, 4390, 4430, 4390, 4480]
           },
           "cpuPercent": {
-            "median": 205.8252427184466,
-            "min": 203.31753554502367,
-            "max": 207.61904761904765,
+            "median": 204.5662100456621,
+            "min": 202.30414746543778,
+            "max": 206.10328638497654,
             "samples": [
-              207.61904761904765, 207.14285714285717, 205.8252427184466,
-              203.31753554502367, 204.8076923076923, 205.74162679425837,
-              207.61904761904765
+              204.1860465116279, 204.58715596330273, 203.65296803652967,
+              202.30414746543778, 206.04651162790697, 206.10328638497654,
+              204.5662100456621
             ]
           },
           "involuntaryContextSwitches": {
-            "median": 16782,
-            "min": 16399,
-            "max": 17200,
-            "samples": [17200, 16782, 16399, 16880, 16612, 16863, 16679]
+            "median": 16594,
+            "min": 16365,
+            "max": 16806,
+            "samples": [16594, 16806, 16579, 16627, 16365, 16475, 16668]
           },
           "voluntaryContextSwitches": {
             "median": 0,
@@ -306,12 +311,12 @@
             "samples": [0, 0, 0, 0, 0, 0, 0]
           },
           "peakRssMB": {
-            "median": 928.9375,
-            "min": 905.625,
-            "max": 948.875,
+            "median": 934.59375,
+            "min": 918.171875,
+            "max": 941.5625,
             "samples": [
-              916.453125, 921.953125, 905.625, 943.109375, 948.875, 932.953125,
-              928.9375
+              929.734375, 938.484375, 934.59375, 935.34375, 918.171875,
+              924.203125, 941.5625
             ]
           }
         },
@@ -321,58 +326,57 @@
           "description": "lintrs in-process running the same JS rule",
           "messages": 362,
           "wallMs": {
-            "median": 940,
-            "min": 910,
-            "max": 960,
-            "samples": [920, 950, 940, 910, 960, 960, 930]
+            "median": 990,
+            "min": 960,
+            "max": 1050,
+            "samples": [990, 980, 1000, 970, 1000, 960, 1050]
           },
           "userMs": {
-            "median": 1050,
-            "min": 1040,
-            "max": 1080,
-            "samples": [1050, 1080, 1080, 1040, 1050, 1070, 1040]
+            "median": 1070,
+            "min": 1000,
+            "max": 1090,
+            "samples": [1070, 1000, 1080, 1070, 1070, 1050, 1090]
           },
           "systemMs": {
-            "median": 530,
-            "min": 510,
-            "max": 580,
-            "samples": [510, 580, 550, 530, 530, 510, 530]
+            "median": 560,
+            "min": 470,
+            "max": 780,
+            "samples": [530, 470, 600, 560, 590, 560, 780]
           },
           "cpuMs": {
-            "median": 1580,
-            "min": 1560,
-            "max": 1660,
-            "samples": [1560, 1660, 1630, 1570, 1580, 1580, 1570]
+            "median": 1630,
+            "min": 1470,
+            "max": 1870,
+            "samples": [1600, 1470, 1680, 1630, 1660, 1610, 1870]
           },
           "cpuPercent": {
-            "median": 169.56521739130434,
-            "min": 164.58333333333331,
-            "max": 174.73684210526318,
+            "median": 167.70833333333331,
+            "min": 150,
+            "max": 178.09523809523807,
             "samples": [
-              169.56521739130434, 174.73684210526318, 173.40425531914894,
-              172.52747252747253, 164.58333333333331, 164.58333333333331,
-              168.81720430107526
+              161.6161616161616, 150, 168, 168.04123711340208, 166,
+              167.70833333333331, 178.09523809523807
             ]
           },
           "involuntaryContextSwitches": {
-            "median": 8078,
-            "min": 7733,
-            "max": 8251,
-            "samples": [7733, 8142, 8078, 7918, 8251, 8118, 7890]
+            "median": 8168,
+            "min": 8004,
+            "max": 9562,
+            "samples": [8360, 8589, 8087, 8074, 8168, 8004, 9562]
           },
           "voluntaryContextSwitches": {
             "median": 15,
             "min": 14,
-            "max": 16,
-            "samples": [16, 15, 16, 14, 15, 15, 15]
+            "max": 18,
+            "samples": [15, 14, 15, 18, 15, 16, 15]
           },
           "peakRssMB": {
-            "median": 319.765625,
-            "min": 314.28125,
-            "max": 326.0625,
+            "median": 319.921875,
+            "min": 306.140625,
+            "max": 330.8125,
             "samples": [
-              326.0625, 319.765625, 314.28125, 319.390625, 315.4375, 325.296875,
-              320.828125
+              320.28125, 315.859375, 330.8125, 319.921875, 306.140625,
+              311.734375, 320.828125
             ]
           }
         },
@@ -382,57 +386,58 @@
           "description": "lintrs in-process running the rule written in Rust (library already built and cached)",
           "messages": 362,
           "wallMs": {
-            "median": 680,
-            "min": 670,
-            "max": 700,
-            "samples": [690, 670, 700, 690, 680, 680, 680]
+            "median": 710,
+            "min": 690,
+            "max": 720,
+            "samples": [710, 690, 720, 710, 710, 700, 710]
           },
           "userMs": {
-            "median": 610,
-            "min": 590,
-            "max": 620,
-            "samples": [610, 620, 610, 610, 620, 590, 620]
+            "median": 620,
+            "min": 610,
+            "max": 640,
+            "samples": [610, 620, 620, 620, 610, 640, 640]
           },
           "systemMs": {
-            "median": 470,
-            "min": 430,
-            "max": 680,
-            "samples": [460, 460, 680, 500, 470, 430, 490]
+            "median": 500,
+            "min": 440,
+            "max": 530,
+            "samples": [440, 520, 530, 450, 450, 500, 510]
           },
           "cpuMs": {
-            "median": 1090,
-            "min": 1020,
-            "max": 1290,
-            "samples": [1070, 1080, 1290, 1110, 1090, 1020, 1110]
+            "median": 1140,
+            "min": 1050,
+            "max": 1150,
+            "samples": [1050, 1140, 1150, 1070, 1060, 1140, 1150]
           },
           "cpuPercent": {
-            "median": 160.8695652173913,
-            "min": 150,
-            "max": 184.28571428571428,
+            "median": 159.72222222222223,
+            "min": 147.88732394366198,
+            "max": 165.2173913043478,
             "samples": [
-              155.07246376811594, 161.19402985074626, 184.28571428571428,
-              160.8695652173913, 160.29411764705884, 150, 163.23529411764704
+              147.88732394366198, 165.2173913043478, 159.72222222222223,
+              150.70422535211267, 149.29577464788733, 162.85714285714286,
+              161.9718309859155
             ]
           },
           "involuntaryContextSwitches": {
-            "median": 3271,
-            "min": 2805,
-            "max": 4178,
-            "samples": [3514, 3351, 4178, 3089, 3271, 2805, 3177]
+            "median": 3472,
+            "min": 3134,
+            "max": 3878,
+            "samples": [3878, 3472, 3290, 3134, 3847, 3540, 3435]
           },
           "voluntaryContextSwitches": {
             "median": 15,
-            "min": 15,
+            "min": 14,
             "max": 16,
-            "samples": [16, 15, 15, 16, 15, 15, 15]
+            "samples": [16, 14, 15, 14, 16, 14, 15]
           },
           "peakRssMB": {
-            "median": 309.859375,
-            "min": 308.125,
-            "max": 312.6875,
+            "median": 306.859375,
+            "min": 305.125,
+            "max": 311.96875,
             "samples": [
-              309.546875, 308.75, 309.859375, 312.6875, 311.0625, 308.125,
-              310.53125
+              305.171875, 310.234375, 311.609375, 306.859375, 305.125,
+              306.390625, 311.96875
             ]
           }
         }
@@ -475,54 +480,54 @@
           "description": "n8n's own eslint CLI, no cache, 16 GB heap limit",
           "messages": 3144,
           "wallMs": {
-            "median": 179010,
-            "min": 170160,
-            "max": 184930,
-            "samples": [170160, 179010, 184930]
+            "median": 170640,
+            "min": 167600,
+            "max": 191660,
+            "samples": [167600, 191660, 170640]
           },
           "userMs": {
-            "median": 196740,
-            "min": 186720,
-            "max": 211560,
-            "samples": [186720, 196740, 211560]
+            "median": 200920,
+            "min": 198730,
+            "max": 210290,
+            "samples": [198730, 210290, 200920]
           },
           "systemMs": {
-            "median": 165440,
-            "min": 141260,
-            "max": 181430,
-            "samples": [141260, 165440, 181430]
+            "median": 143640,
+            "min": 125510,
+            "max": 207070,
+            "samples": [125510, 207070, 143640]
           },
           "cpuMs": {
-            "median": 362180,
-            "min": 327980,
-            "max": 392990,
-            "samples": [327980, 362180, 392990]
+            "median": 344560,
+            "min": 324240,
+            "max": 417360,
+            "samples": [324240, 417360, 344560]
           },
           "cpuPercent": {
-            "median": 202.32389251997094,
-            "min": 192.748001880583,
-            "max": 212.50743524576868,
+            "median": 201.92217533989685,
+            "min": 193.46062052505965,
+            "max": 217.76061776061778,
             "samples": [
-              192.748001880583, 202.32389251997094, 212.50743524576868
+              193.46062052505965, 217.76061776061778, 201.92217533989685
             ]
           },
           "involuntaryContextSwitches": {
-            "median": 2293893,
-            "min": 2036578,
-            "max": 2545315,
-            "samples": [2036578, 2293893, 2545315]
+            "median": 1979395,
+            "min": 1806446,
+            "max": 2985754,
+            "samples": [1806446, 2985754, 1979395]
           },
           "voluntaryContextSwitches": {
-            "median": 40010,
-            "min": 38594,
-            "max": 44052,
-            "samples": [38594, 40010, 44052]
+            "median": 18066,
+            "min": 16495,
+            "max": 18543,
+            "samples": [18066, 18543, 16495]
           },
           "peakRssMB": {
-            "median": 8663.3125,
-            "min": 8549.046875,
-            "max": 9157.21875,
-            "samples": [8663.3125, 8549.046875, 9157.21875]
+            "median": 9368.796875,
+            "min": 9223.953125,
+            "max": 9906.921875,
+            "samples": [9906.921875, 9223.953125, 9368.796875]
           }
         },
         {
@@ -531,54 +536,110 @@
           "description": "lintrs CLI with the in-process Node-API binding, 16 GB heap limit",
           "messages": 3147,
           "wallMs": {
-            "median": 110840,
-            "min": 108730,
-            "max": 111970,
-            "samples": [110840, 111970, 108730]
+            "median": 105800,
+            "min": 104290,
+            "max": 106930,
+            "samples": [106930, 105800, 104290]
           },
           "userMs": {
-            "median": 129630,
-            "min": 126660,
-            "max": 132250,
-            "samples": [129630, 132250, 126660]
+            "median": 125000,
+            "min": 123330,
+            "max": 126590,
+            "samples": [125000, 126590, 123330]
           },
           "systemMs": {
-            "median": 11960,
-            "min": 11310,
-            "max": 12240,
-            "samples": [11960, 12240, 11310]
+            "median": 11450,
+            "min": 10870,
+            "max": 12730,
+            "samples": [11450, 12730, 10870]
           },
           "cpuMs": {
-            "median": 141590,
-            "min": 137970,
-            "max": 144490,
-            "samples": [141590, 144490, 137970]
+            "median": 136450,
+            "min": 134200,
+            "max": 139320,
+            "samples": [136450, 139320, 134200]
           },
           "cpuPercent": {
-            "median": 127.74269216889209,
-            "min": 126.89230203255771,
-            "max": 129.04349379298026,
+            "median": 128.67964330233005,
+            "min": 127.6068455999252,
+            "max": 131.68241965973536,
             "samples": [
-              127.74269216889209, 129.04349379298026, 126.89230203255771
+              127.6068455999252, 131.68241965973536, 128.67964330233005
             ]
           },
           "involuntaryContextSwitches": {
-            "median": 165611,
-            "min": 144174,
-            "max": 179149,
-            "samples": [165611, 179149, 144174]
+            "median": 124744,
+            "min": 113049,
+            "max": 149032,
+            "samples": [149032, 124744, 113049]
           },
           "voluntaryContextSwitches": {
-            "median": 35015,
-            "min": 30486,
-            "max": 35869,
-            "samples": [35015, 30486, 35869]
+            "median": 35138,
+            "min": 8145,
+            "max": 35478,
+            "samples": [35138, 8145, 35478]
           },
           "peakRssMB": {
-            "median": 7723.6875,
-            "min": 7710.203125,
-            "max": 8176.6875,
-            "samples": [7710.203125, 8176.6875, 7723.6875]
+            "median": 7797.765625,
+            "min": 7580.078125,
+            "max": 7872.9375,
+            "samples": [7872.9375, 7580.078125, 7797.765625]
+          }
+        },
+        {
+          "id": "lintrs-native-cycle",
+          "name": "lintrs + native no-cycle",
+          "description": "lintrs in-process with import-x/no-cycle swapped for a benchmark-only Rust port (bench/rules/import-cycle; not shipped, library built before timing), 16 GB heap limit",
+          "messages": 3147,
+          "wallMs": {
+            "median": 79530,
+            "min": 76250,
+            "max": 80260,
+            "samples": [76250, 79530, 80260]
+          },
+          "userMs": {
+            "median": 87940,
+            "min": 84760,
+            "max": 88980,
+            "samples": [84760, 87940, 88980]
+          },
+          "systemMs": {
+            "median": 5290,
+            "min": 5070,
+            "max": 5300,
+            "samples": [5070, 5300, 5290]
+          },
+          "cpuMs": {
+            "median": 93240,
+            "min": 89830,
+            "max": 94270,
+            "samples": [89830, 93240, 94270]
+          },
+          "cpuPercent": {
+            "median": 117.45576875155743,
+            "min": 117.23877781969068,
+            "max": 117.80983606557378,
+            "samples": [
+              117.80983606557378, 117.23877781969068, 117.45576875155743
+            ]
+          },
+          "involuntaryContextSwitches": {
+            "median": 76078,
+            "min": 66808,
+            "max": 79499,
+            "samples": [66808, 79499, 76078]
+          },
+          "voluntaryContextSwitches": {
+            "median": 26545,
+            "min": 25766,
+            "max": 31807,
+            "samples": [26545, 25766, 31807]
+          },
+          "peakRssMB": {
+            "median": 5153.984375,
+            "min": 4996.734375,
+            "max": 5838.3125,
+            "samples": [5153.984375, 4996.734375, 5838.3125]
           }
         }
       ],
@@ -612,6 +673,38 @@
               "location": "evaluation.ee/test-runner/__tests__/utils.ee.test.ts:44:24:@typescript-eslint/no-unsafe-argument",
               "baseline": "Unsafe argument of type `any` assigned to a parameter of type `{ [x: string]: ({ executionTime?: number | undefined; executionStatus?: \"error\" | \"waiting\" | \"new\" | \"canceled\" | \"crashed\" | \"running\" | \"success\" | \"unknown\" | undefined; data?: { ...; } | undefined; ... 10 more ...; hints?: ({ ...; } | undefined)[] | undefined; } | undefined)[] | undefined; } | undefined`.",
               "lintrs-in-process": "Unsafe argument of type `any` assigned to a parameter of type `{ [x: string]: ({ startTime?: number | undefined; executionIndex?: number | undefined; source?: ({ previousNode?: string | undefined; previousNodeOutput?: number | undefined; previousNodeRun?: number | undefined; } | null | undefined)[] | undefined; ... 10 more ...; usedCredentialIds?: ... | undefined; } | undefined...`."
+            }
+          ]
+        },
+        "lintrs-native-cycle": {
+          "onlyBaseline": 0,
+          "onlyThis": 3,
+          "messageTextDifferences": 53,
+          "examples": [
+            {
+              "location": "controllers/oauth/__tests__/oauth2-credential.controller.test.ts:628:57:@typescript-eslint/no-unsafe-argument",
+              "baseline": "Unsafe argument of type `[_MockProxy<CredentialsEntity> & CredentialsEntity, { csrfSecret: string; }, { clientId: string; clientSecret: string; authUrl: string; accessTokenUrl: string; scope: string; grantType: string; authentication: string; }, { ...; }, any]` assigned to a parameter of type `[CredentialsEntity, ICredentialDataDecryptedObject, unknown, CsrfStateRequired & CreateCsrfStateData, OauthFlowState]`.",
+              "lintrs-native-cycle": "Unsafe argument of type `[_MockProxy<CredentialsEntity> & CredentialsEntity, { csrfSecret: string; }, { clientId: string; clientSecret: string; authUrl: string; accessTokenUrl: string; scope: string; grantType: string; authentication: string; }, ..., any]` assigned to a parameter of type `[CredentialsEntity, ICredentialDataDecryptedObject, unknown, CsrfStateRequired & CreateCsrfStateData, OauthFlowState]`."
+            },
+            {
+              "location": "controllers/oauth/__tests__/oauth2-credential.controller.test.ts:907:57:@typescript-eslint/no-unsafe-argument",
+              "baseline": "Unsafe argument of type `[_MockProxy<CredentialsEntity> & CredentialsEntity, { csrfSecret: string; }, { clientId: string; clientSecret: string; authUrl: string; accessTokenUrl: string; scope: string; grantType: string; authentication: string; }, { ...; }, any]` assigned to a parameter of type `[CredentialsEntity, ICredentialDataDecryptedObject, unknown, CsrfStateRequired & CreateCsrfStateData, OauthFlowState]`.",
+              "lintrs-native-cycle": "Unsafe argument of type `[_MockProxy<CredentialsEntity> & CredentialsEntity, { csrfSecret: string; }, { clientId: string; clientSecret: string; authUrl: string; accessTokenUrl: string; scope: string; grantType: string; authentication: string; }, ..., any]` assigned to a parameter of type `[CredentialsEntity, ICredentialDataDecryptedObject, unknown, CsrfStateRequired & CreateCsrfStateData, OauthFlowState]`."
+            },
+            {
+              "location": "evaluation.ee/__tests__/test-runs.controller.ee.test.ts:122:52:@typescript-eslint/no-unsafe-argument",
+              "baseline": "Unsafe argument of type `any` assigned to a parameter of type `{ finalResult: TestRunFinalResult | null; testCaseCount: number; status: TestRunStatus; runAt: Date | null; completedAt: Date | null; ... 13 more ...; updatedAt: Date; }[]`.",
+              "lintrs-native-cycle": "Unsafe argument of type `any` assigned to a parameter of type `{ id: string; updatedAt: Date; createdAt: Date; status: TestRunStatus; runAt: Date | null; completedAt: Date | null; metrics: AggregatedTestRunMetrics; ... 11 more ...; testCaseCount: number; }[]`."
+            },
+            {
+              "location": "evaluation.ee/__tests__/test-runs.controller.ee.test.ts:164:52:@typescript-eslint/no-unsafe-argument",
+              "baseline": "Unsafe argument of type `any` assigned to a parameter of type `{ finalResult: TestRunFinalResult | null; testCaseCount: number; status: TestRunStatus; runAt: Date | null; completedAt: Date | null; ... 13 more ...; updatedAt: Date; }[]`.",
+              "lintrs-native-cycle": "Unsafe argument of type `any` assigned to a parameter of type `{ id: string; updatedAt: Date; createdAt: Date; status: TestRunStatus; runAt: Date | null; completedAt: Date | null; metrics: AggregatedTestRunMetrics; ... 11 more ...; testCaseCount: number; }[]`."
+            },
+            {
+              "location": "evaluation.ee/test-runner/__tests__/utils.ee.test.ts:44:24:@typescript-eslint/no-unsafe-argument",
+              "baseline": "Unsafe argument of type `any` assigned to a parameter of type `{ [x: string]: ({ executionTime?: number | undefined; executionStatus?: \"error\" | \"waiting\" | \"new\" | \"canceled\" | \"crashed\" | \"running\" | \"success\" | \"unknown\" | undefined; data?: { ...; } | undefined; ... 10 more ...; hints?: ({ ...; } | undefined)[] | undefined; } | undefined)[] | undefined; } | undefined`.",
+              "lintrs-native-cycle": "Unsafe argument of type `any` assigned to a parameter of type `{ [x: string]: ({ startTime?: number | undefined; executionIndex?: number | undefined; source?: ({ previousNode?: string | undefined; previousNodeOutput?: number | undefined; previousNodeRun?: number | undefined; } | null | undefined)[] | undefined; ... 10 more ...; usedCredentialIds?: ... | undefined; } | undefined...`."
             }
           ]
         }

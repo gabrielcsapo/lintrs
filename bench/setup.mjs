@@ -119,5 +119,20 @@ function setupN8n() {
     );
     writeFileSync(ready, `${n8nCommit}\n`);
   }
-  process.stdout.write(`bench target ready: ${join(dir, "packages/cli")}\n`);
+  // The benchmark-only native no-cycle scenario: its rule crate and config.
+  const cli = join(dir, "packages/cli");
+  cpSync(
+    join(import.meta.dirname, "rules/import-cycle"),
+    join(cli, ".lintrs-bench/import-cycle"),
+    { recursive: true },
+  );
+  for (const file of readdirSync(join(import.meta.dirname, "n8n")))
+    writeFileSync(
+      join(cli, file),
+      readFileSync(join(import.meta.dirname, "n8n", file), "utf8").replace(
+        "__LINTRS_NATIVE__",
+        pathToFileURL(join(repo, "host/native/index.mjs")).href,
+      ),
+    );
+  process.stdout.write(`bench target ready: ${cli}\n`);
 }
