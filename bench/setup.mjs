@@ -56,13 +56,13 @@ writeFileSync(
   ),
 );
 
-// oxlint, compared as another linter: pinned here (lintrs itself only vendors
-// oxlint's JS plugin runtime, vendor/oxlint-runtime). Typed rules need
-// oxlint-tsgolint; configs come from @oxlint/migrate.
+// oxlint, compared where it runs the same rule code as ESLint and lintrs:
+// pinned here (lintrs itself only vendors oxlint's JS plugin runtime,
+// vendor/oxlint-runtime). @oxlint/migrate converts n8n's config to find the
+// rules oxlint runs as JS plugins.
 const oxlintTools = join(work, "oxlint");
 const oxlintVersions = {
   oxlint: "1.96.0",
-  "oxlint-tsgolint": "7.0.2009",
   "@oxlint/migrate": "1.96.0",
 };
 mkdirSync(oxlintTools, { recursive: true });
@@ -84,14 +84,14 @@ if (
 }
 
 // Converts a project's ESLint config to .oxlintrc.bench.json with
-// @oxlint/migrate, including type-aware rules. oxlint loads JS plugins from
+// @oxlint/migrate. oxlint loads JS plugins from
 // the config's directory, so each one is pointed at the file the ESLint config
 // loads it from (`resolveFrom`), or at `shims[specifier]`.
 function migrate(cwd, { resolveFrom = cwd, shims = {} } = {}) {
   const out = join(cwd, ".oxlintrc.bench.json");
   execFileSync(
     join(oxlintTools, "node_modules/.bin/migrate"),
-    ["--type-aware", "--output-file", out, "eslint.config.mjs"],
+    ["--output-file", out, "eslint.config.mjs"],
     { cwd, stdio: ["ignore", "ignore", "inherit"] },
   );
   const config = JSON.parse(readFileSync(out, "utf8"));
@@ -103,7 +103,6 @@ function migrate(cwd, { resolveFrom = cwd, shims = {} } = {}) {
       );
   writeFileSync(out, `${JSON.stringify(config, null, 2)}\n`);
 }
-migrate(target);
 // The custom JS rule as an oxlint JS plugin, for the custom-rule suite.
 writeFileSync(
   join(target, ".oxlintrc.calls-js.json"),
@@ -217,5 +216,40 @@ function setupN8n() {
     resolveFrom: eslintConfig,
     shims: { "eslint-plugin-n8n-local-rules": localRules },
   });
+  // The suite all three tools can run: only the rules oxlint runs as JS
+  // plugins, applied to every non-test file. bench/n8n/eslint.js-plugins.mjs
+  // builds the same configuration for ESLint and lintrs from this file.
+  const migrated = JSON.parse(
+    readFileSync(join(cli, ".oxlintrc.bench.json"), "utf8"),
+  );
+  const pluginRules = {};
+  for (const section of [migrated, ...(migrated.overrides ?? [])])
+    for (const [id, setting] of Object.entries(section.rules ?? {}))
+      if (/^(?:lodash|n8n-local-rules|unused-imports|@stylistic)\//u.test(id))
+        pluginRules[id] = setting;
+  writeFileSync(
+    join(cli, ".oxlintrc.js-plugins.json"),
+    `${JSON.stringify(
+      {
+        jsPlugins: migrated.jsPlugins,
+        plugins: [],
+        categories: Object.fromEntries(
+          [
+            "correctness",
+            "suspicious",
+            "pedantic",
+            "style",
+            "restriction",
+            "perf",
+            "nursery",
+          ].map(category => [category, "off"]),
+        ),
+        ignorePatterns: ["**/*.test.ts", "**/__tests__/**", "test/**"],
+        rules: pluginRules,
+      },
+      null,
+      2,
+    )}\n`,
+  );
   process.stdout.write(`bench target ready: ${cli}\n`);
 }

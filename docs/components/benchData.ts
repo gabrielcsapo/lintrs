@@ -22,7 +22,7 @@ export interface Scenario {
   /** Peak JavaScript heap of the lint process's main thread. */
   peakHeapMB?: Distribution;
   /** [seconds, MB] of memory across every process the tool started, over the
-   * run with the median peak memory. */
+   * run with the median wall time. */
   memoryTimeline?: [number, number][];
 }
 
