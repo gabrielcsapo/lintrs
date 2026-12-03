@@ -35,8 +35,14 @@ struct Cli {
     /// Lint in parallel worker threads: a positive count, `auto`, or `off`.
     #[arg(long, value_name = "n|auto|off", default_value = "off", allow_hyphen_values = true, value_parser = parse_concurrency)]
     concurrency: Concurrency,
-    /// Files or directories to lint.
-    #[arg(default_value = ".")]
+    /// Print the configuration for the given file.
+    #[arg(long, value_name = "path")]
+    print_config: Option<PathBuf>,
+    /// Accepted for ESLint compatibility: lintrs never searches parent
+    /// directories for a configuration, so this changes nothing.
+    #[arg(long)]
+    no_config_lookup: bool,
+    /// Files or directories to lint. Default: `.`.
     paths: Vec<PathBuf>,
 }
 
@@ -83,9 +89,17 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         .config
         .clone()
         .unwrap_or_else(|| PathBuf::from("eslint.config.mjs"));
+    if let Some(file) = &cli.print_config {
+        return lintrs::host::print_config(&config_path, file);
+    }
+    let default_paths = [PathBuf::from(".")];
     lintrs::host::run(
         &config_path,
-        &cli.paths,
+        if cli.paths.is_empty() {
+            &default_paths
+        } else {
+            &cli.paths
+        },
         cli.quiet,
         cli.require_native,
         cli.files_report.as_deref(),
@@ -123,6 +137,11 @@ fn main() -> ExitCode {
         };
     }
     let cli = Cli::parse();
+    if cli.print_config.is_some() && !cli.paths.is_empty() {
+        // ESLint's wording and exit status (lib/cli.js), without lintrs's prefix.
+        eprintln!("The --print-config option must be used with exactly one file name.");
+        return ExitCode::from(2);
+    }
     match run(&cli) {
         Ok(false) => ExitCode::SUCCESS,
         Ok(true) => ExitCode::from(1),

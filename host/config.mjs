@@ -33,9 +33,14 @@ function compactProjects(config, projects) {
   };
 }
 
+/**
+ * `overrideConfig` entries follow the file's configs, as ESLint's
+ * `overrideConfig` option does.
+ */
 export async function loadConfig(
   path,
   exportName = process.env.LINTRS_CONFIG_EXPORT ?? "default",
+  { overrideConfig = [] } = {},
 ) {
   const entry = resolve(path);
   if (!/\.[cm]?js$/.test(entry)) {
@@ -50,11 +55,14 @@ export async function loadConfig(
   const imported = (await import(pathToFileURL(entry).href))[exportName];
   if (imported === undefined)
     throw new Error(`Configuration ${entry} has no export ${exportName}`);
+  const fileConfig = compactProjects(
+    typeof imported === "function" ? await imported() : imported,
+    new WeakMap(),
+  );
   const configs = new FlatConfigArray(
-    compactProjects(
-      typeof imported === "function" ? await imported() : imported,
-      new WeakMap(),
-    ),
+    overrideConfig.length === 0
+      ? fileConfig
+      : [...[fileConfig].flat(), ...overrideConfig],
     { basePath: dirname(entry) },
   );
   await configs.normalize();

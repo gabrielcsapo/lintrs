@@ -258,15 +258,8 @@ fn host_dir() -> anyhow::Result<PathBuf> {
     select_host_dir(&candidates)
 }
 
-pub fn run(
-    config: &Path,
-    paths: &[PathBuf],
-    quiet: bool,
-    require_native: bool,
-    files_report: Option<&Path>,
-    json: bool,
-    concurrency: &str,
-) -> anyhow::Result<bool> {
+/// The Node host started on `cli.mjs` with `config`; callers add the mode's arguments.
+fn host_command(config: &Path) -> anyhow::Result<Command> {
     let script = host_dir()?.join("cli.mjs");
     let mut command = Command::new("node");
     command
@@ -277,6 +270,34 @@ pub fn run(
         .arg(script)
         .arg("--config")
         .arg(config);
+    command.env("LINTRS_BINARY", std::env::current_exe()?);
+    Ok(command)
+}
+
+/// `--print-config`: ESLint's calculated config for `file`, as ESLint prints it.
+pub fn print_config(config: &Path, file: &Path) -> anyhow::Result<bool> {
+    let status = host_command(config)?
+        .arg("--print-config")
+        .arg(file)
+        .stdin(Stdio::null())
+        .status()
+        .context("starting JavaScript rule runtime")?;
+    match status.code() {
+        Some(0) => Ok(false),
+        _ => bail!("ESLint-compatible rule host failed: {status}"),
+    }
+}
+
+pub fn run(
+    config: &Path,
+    paths: &[PathBuf],
+    quiet: bool,
+    require_native: bool,
+    files_report: Option<&Path>,
+    json: bool,
+    concurrency: &str,
+) -> anyhow::Result<bool> {
+    let mut command = host_command(config)?;
     if quiet {
         command.arg("--quiet");
     }
@@ -291,7 +312,6 @@ pub fn run(
         command.args(["--format", "json"]);
     }
     command.arg("--").args(paths);
-    command.env("LINTRS_BINARY", std::env::current_exe()?);
     // The native layout ships lib/liblintrs.node next to bin/lintrs; point the
     // host at it so typed services and native rules work without env setup.
     if std::env::var_os("LINTRS_IN_PROCESS_BINDING").is_none()

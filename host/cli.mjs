@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { enableCompileCache } from "node:module";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   formatTiming,
   merge,
@@ -22,6 +22,7 @@ async function main() {
       "files-report": { type: "string" },
       format: { type: "string", default: "unix" },
       concurrency: { type: "string", default: "off" },
+      "print-config": { type: "string" },
     },
   });
   const concurrency = values.concurrency;
@@ -51,6 +52,24 @@ async function main() {
       process.env.NODE_COMPILE_CACHE === undefined
     )
       process.env.NODE_COMPILE_CACHE = cache.directory;
+  }
+  if (values["print-config"] !== undefined) {
+    // ESLint's --print-config: the file's calculated config, serialized by
+    // ESLint's own Config#toJSON; `undefined` for an ignored or unmatched file.
+    const { loadConfig } = await import("./config.mjs");
+    // ESLint's CLI always adds an override config with `rules: {}`
+    // (shared/translate-cli-options.js), so every printed config has `rules`.
+    const { configs } = await loadConfig(values.config, undefined, {
+      overrideConfig: [{ rules: {} }],
+    });
+    console.log(
+      JSON.stringify(
+        configs.getConfig(resolve(values["print-config"])),
+        null,
+        "  ",
+      ),
+    );
+    return;
   }
   const profile = profiler();
   const profiles = [];
