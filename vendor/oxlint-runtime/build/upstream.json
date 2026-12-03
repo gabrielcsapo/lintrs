@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/oxc-project/oxc",
+  "tag": "oxlint_v1.96.0",
+  "commit": "0601085d91bc88dc2427cac98de5947d074a9ca7",
+  "oxlint": "1.96.0",
+  "oxcCrates": "0.161.0"
+}

@@ -8,3 +8,10 @@ vendor/tsrs_api/LICENSE and at https://www.apache.org/licenses/LICENSE-2.0.
 
 lintrs has modified that copy; modified and added files carry a notice on
 their first line, and vendor/tsrs_api/README.md describes the changes.
+
+vendor/oxlint-runtime/runtime.js is oxlint's JS plugin runtime, built from
+the oxc project's sources (https://github.com/oxc-project/oxc), licensed under
+the MIT License and copyright VoidZero Inc. & contributors. The license is in
+vendor/oxlint-runtime/LICENSE. The file also bundles third-party packages,
+whose licenses are in vendor/oxlint-runtime/THIRD-PARTY-LICENSES.md.
+vendor/oxlint-runtime/README.md describes how it is built.
