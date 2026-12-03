@@ -14,10 +14,8 @@ import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
 
 ## Reading the results
 
-- **Stock typed rules**: with the in-process binding, which the npm package
-  uses, lintrs takes less wall time, CPU and memory than ESLint and reports the
-  same diagnostics. Without the binding, the child-process transport is slower;
-  see [Limitations](/guide/limitations#typed-rules-without-the-in-process-binding).
+- **Stock typed rules**: lintrs takes less wall time, CPU and memory than
+  ESLint and reports the same diagnostics.
   [Where typed-rule time goes](#where-typed-rule-time-goes) explains the
   remaining costs.
 - **Message text** in the stock suite matched ESLint's exactly in this run.
@@ -170,10 +168,8 @@ The harness runs on macOS (BSD `/usr/bin/time -l`) and Linux (GNU
 `npm run build:native` first; Linux also
 needs `patchelf`. `RUNS=7 npm run bench -- --out /tmp/results.json` keeps a
 measurement outside the published results. Use `--host <directory>` and
-`--native <layout-directory>` to compare saved host or native-layout revisions,
-and `--binary <executable>` for a saved standalone child-process executable.
-Keep that executable outside a native layout so it cannot discover an adjacent
-in-process binding.
+`--native <layout-directory>` to compare saved host or native-layout
+revisions.
 
 Each timed sample records wall time, user and system CPU time, their sum
 (`cpuMs`), average CPU utilization (`cpuPercent = 100 × cpuMs / wallMs`),
@@ -182,14 +178,8 @@ exceed 100% (one fully occupied logical CPU); zero-duration timer samples
 record null utilization and are excluded from its summary. CPU time includes waited-for child processes
 and can exceed wall time when threads run in parallel. Peak RSS is the
 largest process high-water mark reported by the OS, not simultaneous memory
-summed across the process tree; the child-process transport can therefore
-understate total memory compared with the in-process binding. Compare the
-same transport, machine and dependency versions before and after a change.
-
-The child-process scenario uses `target/release/lintrs`; the native layout
-automatically discovers its adjacent binding. Older harness versions ran
-that native layout for both scenarios and mislabeled the default one as
-child-process. Those historical labels do not establish a transport comparison.
+summed across the process tree. Compare the same machine and dependency
+versions before and after a change.
 
 Involuntary switches record preemptions, a contention signal, not time spent
 waiting for a CPU. Voluntary switches include blocking for I/O and locks.
