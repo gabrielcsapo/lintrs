@@ -2,19 +2,19 @@ import { useState, type MouseEvent } from "react";
 import { useResults } from "./Benchmarks";
 import type { Scenario, Suite } from "./benchData";
 
-// The lint process's JavaScript heap over one run of each scenario in a
-// suite. The heap is V8's own count, so it stays exact on a machine under
-// memory pressure, where resident memory leaves out compressed pages. Colors
-// follow the scenario's position in the suite.
+// Memory over one run of each scenario in a suite, summed across every
+// process the tool started (oxlint runs its typed rules in a second process).
+// On macOS it is the physical footprint, which counts pages the system has
+// compressed or swapped out. Colors follow the scenario's position in the
+// suite.
 
-type Measure = { key: 1 | 2; title: string; caption: string };
+type Measure = { key: 1; title: string; caption: string };
 
 const measures: Measure[] = [
   {
-    key: 2,
-    title: "JavaScript heap over the run",
-    caption:
-      "Live and not-yet-collected JavaScript objects on the lint process's main thread.",
+    key: 1,
+    title: "Memory over the run",
+    caption: "Every process the tool starts, summed.",
   },
 ];
 
@@ -42,7 +42,7 @@ function ticks(max: number, target: number) {
 }
 
 /** The sample at or before `seconds`, or undefined after the run ended. */
-function at(timeline: [number, number, number][], seconds: number) {
+function at(timeline: [number, number][], seconds: number) {
   if (seconds > timeline.at(-1)![0]) return undefined;
   let found = timeline[0];
   for (const point of timeline) {
@@ -270,7 +270,7 @@ export function MemoryTimeline({ suite: id }: { suite: string }) {
     ...scenarios.map(scenario => scenario.memoryTimeline!.at(-1)![0]),
   );
   const maxMB = Math.max(
-    ...scenarios.flatMap(scenario => scenario.memoryTimeline!.map(p => p[2])),
+    ...scenarios.flatMap(scenario => scenario.memoryTimeline!.map(p => p[1])),
   );
   return (
     <div className="lintrs-memory rp-not-doc">

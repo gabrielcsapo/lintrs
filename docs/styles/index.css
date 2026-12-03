@@ -1229,6 +1229,7 @@ html.rp-dark .lintrs-bench-row--baseline .lintrs-bench-bar {
   --lintrs-series-1: #257de0;
   --lintrs-series-2: #f47230;
   --lintrs-series-3: #00b894;
+  --lintrs-series-4: #f2a600;
   --lintrs-memory-grid: rgba(37, 36, 38, 0.1);
   margin: 16px 0 24px;
 }
@@ -1237,6 +1238,7 @@ html.rp-dark .lintrs-memory {
   --lintrs-series-1: #338ced;
   --lintrs-series-2: #e76624;
   --lintrs-series-3: #00a888;
+  --lintrs-series-4: #d28e05;
   --lintrs-memory-grid: rgba(243, 233, 223, 0.12);
 }
 
@@ -1274,6 +1276,9 @@ html.rp-dark .lintrs-memory {
 }
 .lintrs-memory-key.lintrs-memory-series-3 {
   color: var(--lintrs-series-3);
+}
+.lintrs-memory-key.lintrs-memory-series-4 {
+  color: var(--lintrs-series-4);
 }
 
 .lintrs-memory-chart {
@@ -1334,6 +1339,10 @@ html.rp-dark .lintrs-memory {
 .lintrs-memory-end.lintrs-memory-series-3 {
   stroke: var(--lintrs-series-3);
 }
+.lintrs-memory-line.lintrs-memory-series-4,
+.lintrs-memory-end.lintrs-memory-series-4 {
+  stroke: var(--lintrs-series-4);
+}
 
 .lintrs-memory-end {
   fill: var(--rp-c-bg);
@@ -1386,4 +1395,12 @@ html.rp-dark .lintrs-memory {
   margin-left: auto;
   padding-left: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+/* A scenario the tool cannot run: no bar, the reason instead. */
+.lintrs-bench-unsupported {
+  grid-column: 2 / -1;
+  font-size: 0.85rem;
+  color: var(--rp-c-text-2);
+  font-style: italic;
 }

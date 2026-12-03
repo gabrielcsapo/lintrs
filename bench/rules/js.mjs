@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 const ts = createRequire(import.meta.url)("typescript");
 
 export default {
+  // oxlint takes a JS plugin's name from its metadata.
+  meta: { name: "bench" },
   rules: {
     "call-returns-union": {
       meta: { type: "problem", schema: [] },
