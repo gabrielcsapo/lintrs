@@ -1,6 +1,12 @@
 // lintrs benchmark: interleaved repeated runs per suite; wall time, peak RSS, parity vs ESLint.
 import { spawnSync, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -121,11 +127,27 @@ const suites = [
   },
 ];
 
-function once(s, cwd) {
+// Every scenario samples its memory over the run (bench/memory-sampler.cjs).
+const sampler = join(import.meta.dirname, "memory-sampler.cjs");
+const memoryDir = mkdtempSync(join(os.tmpdir(), "lintrs-bench-memory-"));
+process.on("exit", () => rmSync(memoryDir, { recursive: true, force: true }));
+let memoryRuns = 0;
+const MB = 1024 * 1024;
+
+function once(s, cwd, large = false) {
   const pressureBefore = readCpuPressure();
+  const memoryFile = join(memoryDir, `${memoryRuns++}.json`);
+  const env = { ...baseEnv, ...s.env };
   const r = spawnSync("/usr/bin/time", [...timerArgs(), s.command, ...s.args], {
     cwd,
-    env: { ...baseEnv, ...s.env },
+    env: {
+      ...env,
+      NODE_OPTIONS: [env.NODE_OPTIONS, `--require ${sampler}`]
+        .filter(Boolean)
+        .join(" "),
+      LINTRS_BENCH_MEMORY: memoryFile,
+      ...(large ? { LINTRS_BENCH_FOOTPRINT: "1" } : {}),
+    },
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,
   });
@@ -134,8 +156,18 @@ function once(s, cwd) {
     throw new Error(`${s.id} exited ${r.status}\n${r.stderr.slice(-2000)}`);
   const pressureAfter = readCpuPressure();
   const results = JSON.parse(r.stdout);
+  // [ms, rss bytes, heap used bytes] rows, and on large suites on macOS the
+  // lint process's own peak footprint (bench/memory-sampler.cjs).
+  const { samples: memory, footprint } = JSON.parse(
+    readFileSync(memoryFile, "utf8"),
+  );
+  const time = parseTime(r.stderr);
   return {
-    ...parseTime(r.stderr),
+    ...time,
+    // Peak memory: the footprint where recorded, else resident memory.
+    peakMemoryMB: footprint === undefined ? time.peakRssMB : footprint / MB,
+    peakHeapMB: Math.max(...memory.map(row => row[2])) / MB,
+    memory,
     ...(pressureBefore === undefined || pressureAfter === undefined
       ? {}
       : {
@@ -148,6 +180,30 @@ function once(s, cwd) {
     results,
   };
 }
+// Memory over the run whose peak memory is the median: at most 120 points of
+// [seconds, rss MB, JavaScript heap MB], each the largest in its time slice so
+// peaks survive.
+const timeline = runs => {
+  const byPeak = [...runs].sort((a, b) => a.peakMemoryMB - b.peakMemoryMB);
+  const { memory } = byPeak[Math.floor(byPeak.length / 2)];
+  const end = memory.at(-1)[0];
+  const slices = Math.min(120, memory.length);
+  const points = [];
+  for (let slice = 0; slice < slices; slice++) {
+    const from = (slice * end) / slices;
+    const to = ((slice + 1) * end) / slices;
+    const rows = memory.filter(
+      row => row[0] >= from && (row[0] < to || slice === slices - 1),
+    );
+    if (rows.length === 0) continue;
+    points.push([
+      +(rows.at(-1)[0] / 1000).toFixed(2),
+      Math.round(Math.max(...rows.map(row => row[1])) / MB),
+      Math.round(Math.max(...rows.map(row => row[2])) / MB),
+    ]);
+  }
+  return points;
+};
 const stats = xs => {
   const s = [...xs].sort((a, b) => a - b);
   return {
@@ -176,7 +232,7 @@ function runSuite(suite) {
   const samples = Object.fromEntries(suite.scenarios.map(s => [s.id, []]));
   const outputs = {};
   for (const s of suite.scenarios) {
-    const w = once(s, cwd);
+    const w = once(s, cwd, suite.large);
     outputs[s.id] = w.results;
     process.stderr.write(
       `${suite.id} warmup ${s.id} ${w.wallMs.toFixed(0)}ms\n`,
@@ -185,10 +241,10 @@ function runSuite(suite) {
   for (let round = 0; round < suiteRuns; round++)
     for (let i = 0; i < suite.scenarios.length; i++) {
       const s = suite.scenarios[(i + round) % suite.scenarios.length];
-      const r = once(s, cwd);
+      const r = once(s, cwd, suite.large);
       samples[s.id].push(r);
       process.stderr.write(
-        `${suite.id} round ${round} ${s.id} ${r.wallMs.toFixed(0)}ms wall ${r.cpuMs.toFixed(0)}ms CPU ${r.peakRssMB.toFixed(0)}MB\n`,
+        `${suite.id} round ${round} ${s.id} ${r.wallMs.toFixed(0)}ms wall ${r.cpuMs.toFixed(0)}ms CPU ${r.peakMemoryMB.toFixed(0)}MB\n`,
       );
     }
   const [baseline, ...others] = suite.scenarios;
@@ -249,6 +305,9 @@ function runSuite(suite) {
         samples[s.id].map(r => r.voluntaryContextSwitches),
       ),
       peakRssMB: stats(samples[s.id].map(r => r.peakRssMB)),
+      peakMemoryMB: stats(samples[s.id].map(r => r.peakMemoryMB)),
+      peakHeapMB: stats(samples[s.id].map(r => r.peakHeapMB)),
+      memoryTimeline: timeline(samples[s.id]),
       ...(samples[s.id].every(r => r.cpuPressure !== undefined)
         ? {
             cpuPressure: {

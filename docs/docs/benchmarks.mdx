@@ -9,6 +9,7 @@ package, linted with n8n's own ESLint config. Numbers come from
 `docs/bench/results.json`, produced by `npm run bench` (harness in `bench/`).
 
 import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
+import MemoryTimeline from "../components/MemoryTimeline";
 
 <Benchmarks />
 
@@ -47,6 +48,34 @@ import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
   ESLint's like the other scenarios. Its findings are identical to lintrs's
   with the JavaScript rule, and it cuts lintrs's time on this suite by about a
   quarter and its peak memory by over 40%.
+
+## Native rules and memory
+
+A rule written in Rust keeps its working state in Rust, next to the type
+checker, instead of in the JavaScript heap, and it can reuse what the checker
+has already built. n8n's server package shows the difference with one rule.
+To find import cycles, `import-x/no-cycle` parses every module a file imports,
+with its own parser, and keeps each result for the rest of the run. Its Rust
+port (`bench/rules/import-cycle`, benchmark-only) walks the import graph
+lintrs's checker resolved while building the program, so it has nothing to
+parse and almost nothing to keep.
+
+On that suite, swapping that one rule cuts lintrs's peak memory by 46%, from
+9.1 GB to 4.9 GB, and its peak JavaScript heap by 61%, from 5.9 GB to 2.3 GB.
+ESLint, running the same configuration, peaks at 14.9 GB, 13.3 GB of it
+JavaScript heap. Both lintrs runs report identical findings, including every
+ESLint finding (see the suite notes above). The chart shows each
+tool's JavaScript heap over one run. ESLint's climbs past 12 GB and lintrs's
+past 4 GB as the import rules re-parse more of the project; with the native
+rule it grows too, but stays around 2 GB or less.
+
+The chart plots the JavaScript heap rather than total memory because the heap
+is V8's own count and stays exact on a busy machine, while resident memory
+leaves out pages macOS has compressed or swapped out (see
+[Methodology](#methodology)). Peak memory in the table is each process's
+footprint, which counts them.
+
+<MemoryTimeline suite="n8n-cli" />
 
 ## Where typed-rule time goes
 
@@ -173,12 +202,20 @@ revisions.
 
 Each timed sample records wall time, user and system CPU time, their sum
 (`cpuMs`), average CPU utilization (`cpuPercent = 100 × cpuMs / wallMs`),
-voluntary/involuntary context switches, and peak RSS in MiB. Utilization can
+voluntary/involuntary context switches, peak RSS and peak memory in MiB,
+and the peak JavaScript heap. Utilization can
 exceed 100% (one fully occupied logical CPU); zero-duration timer samples
 record null utilization and are excluded from its summary. CPU time includes waited-for child processes
 and can exceed wall time when threads run in parallel. Peak RSS is the
 largest process high-water mark reported by the OS, not simultaneous memory
-summed across the process tree. Compare the same machine and dependency
+summed across the process tree. Peak memory, which the charts show, is peak
+RSS, except on large suites run on macOS, where it is the lint process's own
+peak memory footprint. Resident memory leaves out pages macOS has compressed
+or swapped out, so a process of several gigabytes on a busy machine reports
+less RSS than it uses; the footprint counts them, as Activity Monitor does.
+Every scenario also loads `bench/memory-sampler.cjs`, which samples the main
+thread's JavaScript heap every 100 ms: its peak, and over the run with the
+median peak memory, a timeline. Compare the same machine and dependency
 versions before and after a change.
 
 Involuntary switches record preemptions, a contention signal, not time spent
@@ -196,6 +233,6 @@ report unavailable counters explicitly rather than treating zero as no waiting.
 
 Console rows contain scenario ID, median/min/max wall milliseconds, median
 CPU milliseconds, median CPU percent, median involuntary and voluntary
-switch counts, median peak RSS MiB, and message count. JSON retains every
+switch counts, median peak memory MiB, and message count. JSON retains every
 sample. Keep profiling off during these measurements, and check diagnostic
 parity separately from speed.

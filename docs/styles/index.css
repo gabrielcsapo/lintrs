@@ -1222,3 +1222,168 @@ html.rp-dark .lintrs-bench-row--baseline .lintrs-bench-bar {
     margin-bottom: 10px;
   }
 }
+
+/* Memory over time (MemoryTimeline.tsx). Series colors are the validated
+   categorical slots 1-3, stepped separately for the dark surface. */
+.lintrs-memory {
+  --lintrs-series-1: #257de0;
+  --lintrs-series-2: #f47230;
+  --lintrs-series-3: #00b894;
+  --lintrs-memory-grid: rgba(37, 36, 38, 0.1);
+  margin: 16px 0 24px;
+}
+
+html.rp-dark .lintrs-memory {
+  --lintrs-series-1: #338ced;
+  --lintrs-series-2: #e76624;
+  --lintrs-series-3: #00a888;
+  --lintrs-memory-grid: rgba(243, 233, 223, 0.12);
+}
+
+.lintrs-memory-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+  color: var(--rp-c-text-1);
+}
+
+.lintrs-memory-legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.lintrs-memory-key {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.lintrs-memory-key.lintrs-memory-series-1 {
+  color: var(--lintrs-series-1);
+}
+.lintrs-memory-key.lintrs-memory-series-2 {
+  color: var(--lintrs-series-2);
+}
+.lintrs-memory-key.lintrs-memory-series-3 {
+  color: var(--lintrs-series-3);
+}
+
+.lintrs-memory-chart {
+  margin: 12px 0 0;
+}
+
+.lintrs-memory-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  font-size: 0.9rem;
+  color: var(--rp-c-text-1);
+}
+
+.lintrs-memory-chart figcaption span {
+  font-size: 0.8rem;
+  color: var(--rp-c-text-2);
+}
+
+.lintrs-memory-plot {
+  position: relative;
+}
+
+.lintrs-memory-plot svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.lintrs-memory-grid {
+  stroke: var(--lintrs-memory-grid);
+  stroke-width: 1;
+}
+
+.lintrs-memory-tick {
+  font-size: 11px;
+  fill: var(--rp-c-text-2);
+}
+
+.lintrs-memory-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.lintrs-memory-line.lintrs-memory-series-1,
+.lintrs-memory-end.lintrs-memory-series-1 {
+  stroke: var(--lintrs-series-1);
+}
+.lintrs-memory-line.lintrs-memory-series-2,
+.lintrs-memory-end.lintrs-memory-series-2 {
+  stroke: var(--lintrs-series-2);
+}
+.lintrs-memory-line.lintrs-memory-series-3,
+.lintrs-memory-end.lintrs-memory-series-3 {
+  stroke: var(--lintrs-series-3);
+}
+
+.lintrs-memory-end {
+  fill: var(--rp-c-bg);
+  stroke-width: 2;
+}
+
+.lintrs-memory-label {
+  font-size: 12px;
+  fill: var(--rp-c-text-1);
+}
+
+.lintrs-memory-leader {
+  stroke: var(--rp-c-text-2);
+  stroke-width: 1;
+}
+
+.lintrs-memory-crosshair {
+  stroke: var(--rp-c-text-2);
+  stroke-width: 1;
+}
+
+.lintrs-memory-hit {
+  fill: transparent;
+  cursor: crosshair;
+}
+
+.lintrs-memory-tooltip {
+  position: absolute;
+  top: 8px;
+  display: grid;
+  gap: 4px;
+  min-width: 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--lintrs-memory-grid);
+  border-radius: 8px;
+  background: var(--rp-c-bg);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  font-size: 0.8rem;
+  color: var(--rp-c-text-1);
+  pointer-events: none;
+}
+
+.lintrs-memory-tooltip span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lintrs-memory-tooltip b {
+  margin-left: auto;
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}

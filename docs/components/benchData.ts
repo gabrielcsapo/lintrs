@@ -12,6 +12,14 @@ export interface Scenario {
   messages: number;
   wallMs: Distribution;
   peakRssMB: Distribution;
+  /** Peak memory: the footprint on macOS (counting compressed and swapped
+   * pages), resident memory on Linux. Older results have only peakRssMB;
+   * `normalize` fills this in from it. */
+  peakMemoryMB: Distribution;
+  /** Peak JavaScript heap of the lint process's main thread. */
+  peakHeapMB?: Distribution;
+  /** [seconds, rss MB, JavaScript heap MB] over the run with the median peak memory. */
+  memoryTimeline?: [number, number, number][];
 }
 
 export interface Parity {
@@ -82,7 +90,17 @@ function load(): BenchmarkResults | null {
   }
 }
 
-export const bundledResults = load();
+/** Results recorded before peak memory footprints: their peak memory is
+ * resident memory. */
+export function normalize(data: BenchmarkResults): BenchmarkResults {
+  for (const suite of data.suites)
+    for (const scenario of suite.scenarios)
+      scenario.peakMemoryMB ??= scenario.peakRssMB;
+  return data;
+}
+
+const loaded = load();
+export const bundledResults = loaded === null ? null : normalize(loaded);
 
 export function baselineOf(suite: Suite) {
   return suite.scenarios.find(scenario => scenario.id === suite.baseline);

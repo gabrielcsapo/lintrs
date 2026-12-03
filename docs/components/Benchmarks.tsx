@@ -3,6 +3,7 @@ import { withBase } from "@rspress/core/runtime";
 import {
   baselineOf,
   bundledResults,
+  normalize,
   type BenchmarkResults,
   type Parity,
   type Scenario,
@@ -11,7 +12,7 @@ import {
 } from "./benchData";
 import { useCrawl, Worm } from "./Worm";
 
-type Metric = "wallMs" | "peakRssMB";
+type Metric = "wallMs" | "peakMemoryMB";
 type Tone = "better" | "worse" | "neutral";
 
 function seconds(ms: number) {
@@ -36,7 +37,7 @@ function relativeMemory(
 ): [string, Tone] {
   if (scenario.id === baseline.id) return ["baseline", "neutral"];
   const change =
-    (scenario.peakRssMB.median / baseline.peakRssMB.median - 1) * 100;
+    (scenario.peakMemoryMB.median / baseline.peakMemoryMB.median - 1) * 100;
   return [
     `${change > 0 ? "+" : "−"}${Math.abs(change).toFixed(0)}%`,
     change > 0 ? "worse" : "better",
@@ -219,9 +220,9 @@ function SuiteSection({ suite }: { suite: Suite }) {
         <Chart suite={suite} baseline={baseline} metric="wallMs" />
         <p className="lintrs-bench-metric">
           Peak memory
-          <span>median RSS; shorter is better</span>
+          <span>median peak memory; shorter is better</span>
         </p>
-        <Chart suite={suite} baseline={baseline} metric="peakRssMB" />
+        <Chart suite={suite} baseline={baseline} metric="peakMemoryMB" />
         {baseline !== undefined && compared.length > 0 && (
           <ul className="lintrs-bench-parity rp-not-doc">
             {compared.map(scenario => {
@@ -256,7 +257,7 @@ function SuiteSection({ suite }: { suite: Suite }) {
                 <th>Description</th>
                 <th>Wall median</th>
                 <th>Wall min–max</th>
-                <th>Peak RSS median</th>
+                <th>Peak memory median</th>
                 <th>Messages</th>
               </tr>
             </thead>
@@ -270,7 +271,7 @@ function SuiteSection({ suite }: { suite: Suite }) {
                     {seconds(scenario.wallMs.min)} –{" "}
                     {seconds(scenario.wallMs.max)}
                   </td>
-                  <td>{megabytes(scenario.peakRssMB.median)}</td>
+                  <td>{megabytes(scenario.peakMemoryMB.median)}</td>
                   <td>{scenario.messages}</td>
                 </tr>
               ))}
@@ -290,7 +291,7 @@ function SuiteSection({ suite }: { suite: Suite }) {
   );
 }
 
-function useResults() {
+export function useResults() {
   const [data, setData] = useState<BenchmarkResults | null>(bundledResults);
   const [missing, setMissing] = useState(false);
 
@@ -300,7 +301,7 @@ function useResults() {
       .then(response => (response.ok ? response.json() : null))
       .then(json => {
         if (json === null) setMissing(true);
-        else setData(json as BenchmarkResults);
+        else setData(normalize(json as BenchmarkResults));
       })
       .catch(() => setMissing(true));
   }, []);
