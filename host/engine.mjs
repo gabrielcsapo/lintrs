@@ -95,6 +95,9 @@ function registrationFor(rules) {
   );
 }
 
+// Where a rule's adapted context keeps its file's and its own values.
+const contextState = Symbol("lintrs context state");
+
 function dispatcherFor(name, meta) {
   return {
     meta,
@@ -164,6 +167,26 @@ function positions(text) {
   };
 }
 
+// A position lookup for `text`, built on first use: most files report
+// nothing and never need one.
+function lazyPositions(text) {
+  let lookup;
+  return offset => (lookup ??= positions(text))(offset);
+}
+
+// Finalizing a file (src/host.rs) reads its comments only for directives,
+// inline configuration and `exported`, which all contain one of these words or
+// a configured directive prefix, and uses its text as `source` only when it
+// has problems. A file with neither is sent without its text.
+const directiveWords = /eslint|global|exported/u;
+function finalizeText(text, messages, prefixes) {
+  return messages.length > 0 ||
+    directiveWords.test(text) ||
+    prefixes.some(prefix => text.includes(prefix))
+    ? text
+    : "";
+}
+
 function deprecatedRules(config, rules) {
   return Object.entries(config.rules ?? {}).flatMap(([ruleId, setting]) => {
     const meta = rules.get(ruleId)?.meta;
@@ -187,23 +210,35 @@ function deprecatedRules(config, rules) {
   });
 }
 
-function normalizeVisitorFields(sourceCode) {
+// Where oxlint's AST differs from what ESLint's rules and code-path analysis
+// expect. Only two places, both checked against oxlint's deserializer
+// (dist/lint.js), so most files need no walk, which would also make oxlint
+// deserialize every node:
+// - `declare module "x";` has no `body` key; the code-path traverser needs
+//   absent children to be null. TypeScript only allows these at the top level.
+// - typescript-eslint's rules read an enum's `members`, an alias of
+//   `body.members` that oxlint does not set. Enums can appear wherever a
+//   statement can, so a file that mentions `enum` is walked in full.
+function normalizeVisitorFields(sourceCode, text) {
+  for (const statement of sourceCode.ast.body)
+    if (
+      statement.type === "TSModuleDeclaration" &&
+      statement.body === undefined
+    )
+      Object.defineProperty(statement, "body", { value: null });
+  if (!/\benum\b/u.test(text)) return;
   const visit = node => {
     if (node.type === "TSEnumDeclaration" && node.members === undefined)
       Object.defineProperty(node, "members", { value: node.body.members });
-    // Indexed loops: this visits every node of every file, and iterators
-    // allocated hundreds of megabytes on a large project.
+    // Indexed loops: iterators allocated hundreds of megabytes on a large
+    // project.
     const keys = sourceCode.visitorKeys[node.type] ?? [];
     for (let k = 0; k < keys.length; k++) {
-      const key = keys[k];
-      const child = node[key];
-      // Oxlint's code-path traverser requires absent children to be null.
-      if (child === undefined)
-        Object.defineProperty(node, key, { value: null });
-      else if (Array.isArray(child)) {
+      const child = node[keys[k]];
+      if (Array.isArray(child)) {
         for (let i = 0; i < child.length; i++)
           if (child[i] != null) visit(child[i]);
-      } else if (child !== null) visit(child);
+      } else if (child != null) visit(child);
     }
   };
   visit(sourceCode.ast);
@@ -266,9 +301,9 @@ async function lint(
   },
 ) {
   const version = require("oxlint/package.json").version;
-  if (version !== "1.83.0") {
+  if (version !== "1.96.0") {
     throw new Error(
-      `The compatibility adapter supports Oxlint 1.83.0; found ${version}`,
+      `The compatibility adapter supports Oxlint 1.96.0; found ${version}`,
     );
   }
   const profile = profiler();
@@ -321,6 +356,8 @@ async function lint(
   const output = [];
   const failures = [];
   let current;
+  // The last linted file's length, for LINTRS_TRACE.
+  let lastFileBytes = 0;
   const ruleNames = new Map();
   const registeredIds = new Map();
   const wrappedRules = {};
@@ -332,6 +369,13 @@ async function lint(
     }
     const name = `r${index}`;
     ruleNames.set(name, id);
+    // ESLint gives each rule a new context for every file. Its constant part
+    // lives on a prototype built once per oxlint context (oxlint keeps one per
+    // rule for the run); each file's context is a bare object over it, with
+    // the file's and the rule's values in one slot the getters read, so a
+    // context kept past its file still answers for that file.
+    let prototype;
+    let prototypeContext;
     wrappedRules[name] = {
       meta: rule.meta,
       create(context) {
@@ -339,7 +383,10 @@ async function lint(
         const severity = setting?.[0] ?? 0;
         if (severity === 0 || (quiet && severity === 1)) return {};
         if (!current.normalized) {
-          normalizeVisitorFields(context.sourceCode);
+          // oxlint releases the file's buffer once its rules ran; keep the
+          // text it decodes from it rather than reading the file again.
+          current.text = context.sourceCode.text;
+          normalizeVisitorFields(context.sourceCode, current.text);
           applyInlineGlobals(context.sourceCode, current.config);
           current.normalized = true;
         }
@@ -370,35 +417,75 @@ async function lint(
                 }),
           },
         ));
-        const adapted = Object.create(context, {
-          id: { value: id },
-          options: { value: setting.slice(1) },
-          settings: { value: current.config.settings ?? {} },
-          languageOptions: { value: current.config.languageOptions },
-          parserOptions: {
-            value: current.config.languageOptions.parserOptions ?? {},
-          },
-          sourceCode: { value: sourceCode },
-          getSourceCode: { value: () => sourceCode },
-          cwd: { value: root },
-          getCwd: { value: () => root },
-          report: {
-            value: (descriptor, ...args) => {
-              const suggestionData = [];
-              context.report(
-                collectSuggestionData(descriptor, suggestionData),
-                ...args,
-              );
-              current.reports.push({
-                id,
-                severity,
-                nodeType: descriptor.node?.type ?? descriptor.type ?? null,
-                loc: descriptor.loc,
-                suggestionData,
-              });
+        if (prototypeContext !== context) {
+          prototypeContext = context;
+          prototype = Object.create(context, {
+            id: { value: id },
+            options: {
+              get() {
+                return this[contextState].options;
+              },
             },
-          },
+            report: {
+              get() {
+                return this[contextState].report;
+              },
+            },
+            settings: {
+              get() {
+                return this[contextState].file.settings;
+              },
+            },
+            languageOptions: {
+              get() {
+                return this[contextState].file.languageOptions;
+              },
+            },
+            parserOptions: {
+              get() {
+                return this[contextState].file.parserOptions;
+              },
+            },
+            sourceCode: {
+              get() {
+                return this[contextState].file.sourceCode;
+              },
+            },
+            getSourceCode: {
+              get() {
+                return this[contextState].file.getSourceCode;
+              },
+            },
+            cwd: { value: root },
+            getCwd: { value: () => root },
+          });
+        }
+        const file = (current.contextFile ??= {
+          settings: current.config.settings ?? {},
+          languageOptions: current.config.languageOptions,
+          parserOptions: current.config.languageOptions.parserOptions ?? {},
+          sourceCode,
+          getSourceCode: () => sourceCode,
         });
+        const adapted = Object.create(prototype);
+        adapted[contextState] = {
+          file,
+          options: setting.slice(1),
+          report: (descriptor, ...args) => {
+            const suggestionData = [];
+            context.report(
+              collectSuggestionData(descriptor, suggestionData),
+              ...args,
+            );
+            current.reports.push({
+              id,
+              severity,
+              nodeType: descriptor.node?.type ?? descriptor.type ?? null,
+              loc: descriptor.loc,
+              suggestionData,
+            });
+          },
+        };
         // Listeners run inside the access-plan scope (adaptive facts) and/or
         // a profiler rule frame (TIMING); without either, they run as is.
         const withRule = services?.withRule;
@@ -609,16 +696,20 @@ async function lint(
     options,
     settings,
     _globals,
+    // lintrs times rules itself (TIMING); oxlint's own timings stay off.
+    _collectTimings,
     workspace,
   ) => {
     if (failures.length > 0)
-      return JSON.stringify({ Failure: "Compatibility host already failed" });
+      return JSON.stringify({
+        Failure: { message: "Compatibility host already failed" },
+      });
     const config = configs.getConfig(filePath);
     if (config === undefined) return null;
     if (config.processor !== undefined) {
       const message = `Processors are not implemented by the compatibility host: ${filePath}`;
       failures.push(new Error(message));
-      return JSON.stringify({ Failure: message });
+      return JSON.stringify({ Failure: { message } });
     }
     current = { config, filePath, reports: [] };
     const order = new Map(
@@ -643,22 +734,28 @@ async function lint(
       ordered.map(rule => rule.options),
       JSON.stringify(config.settings ?? {}),
       globalsForConfig(config),
+      false,
       workspace,
     );
     if (result !== null) {
       const response = JSON.parse(result);
       if (response.Failure !== undefined)
-        failures.push(new Error(`${filePath}: ${response.Failure}`));
+        failures.push(new Error(`${filePath}: ${response.Failure.message}`));
       else {
-        const diagnostics = response.Success;
+        const { diagnostics } = response.Success;
         if (diagnostics.length !== current.reports.length) {
           throw new Error(`Diagnostic count mismatch for ${filePath}`);
         }
         current.diagnostics = diagnostics;
       }
     }
-    const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
-    const position = positions(text);
+    // The text oxlint decoded for the file's rules, if any ran.
+    const text = (current.text ?? readFileSync(filePath, "utf8")).replace(
+      /^\uFEFF/u,
+      "",
+    );
+    lastFileBytes = text.length;
+    const position = lazyPositions(text);
     const nativeMessages = nativeMessagesFor(filePath, config, position, false);
     const messages = (current.diagnostics ?? []).map((diagnostic, index) => {
       const report = current.reports[index];
@@ -709,9 +806,10 @@ async function lint(
     });
     messages.push(...nativeMessages);
     messages.sort((a, b) => a.line - b.line || a.column - b.column);
+    const prefixes = directivePrefixes(config);
     output.push({
       filePath,
-      text,
+      text: finalizeText(text, messages, prefixes),
       messages,
       usedDeprecatedRules: deprecatedRules(config, rules),
       noInlineConfig: config.linterOptions?.noInlineConfig === true,
@@ -721,7 +819,7 @@ async function lint(
       reportUnusedInlineConfigs:
         config.linterOptions?.reportUnusedInlineConfigs ?? 0,
       skippedRules: skippedRulesFor(config),
-      directivePrefixes: directivePrefixes(config),
+      directivePrefixes: prefixes,
     });
     services?.finish?.(filePath);
     current = undefined;
@@ -750,7 +848,7 @@ async function lint(
             };
             const last = output.at(-1);
             if (last?.filePath === filePath) {
-              attributes["file.bytes"] = last.text.length;
+              attributes["file.bytes"] = lastFileBytes;
               attributes["file.messages"] = last.messages.length;
             }
             if (before !== undefined) {
@@ -804,7 +902,7 @@ async function lint(
           } catch (error) {
             const message = `${args[0]}: ${String(error)}`;
             failures.push(new Error(message, { cause: error }));
-            return JSON.stringify({ Failure: message });
+            return JSON.stringify({ Failure: { message } });
           }
         },
         async workspace => workspaces.createWorkspace(workspace),
@@ -821,11 +919,17 @@ async function lint(
   for (const filePath of nativeOnlyFiles) {
     const config = configs.getConfig(filePath);
     const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
-    const messages = nativeMessagesFor(filePath, config, positions(text), true);
+    const messages = nativeMessagesFor(
+      filePath,
+      config,
+      lazyPositions(text),
+      true,
+    );
     messages.sort((a, b) => a.line - b.line || a.column - b.column);
+    const prefixes = directivePrefixes(config);
     output.push({
       filePath,
-      text,
+      text: finalizeText(text, messages, prefixes),
       messages,
       usedDeprecatedRules: deprecatedRules(config, rules),
       noInlineConfig: config.linterOptions?.noInlineConfig === true,
@@ -835,7 +939,7 @@ async function lint(
       reportUnusedInlineConfigs:
         config.linterOptions?.reportUnusedInlineConfigs ?? 0,
       skippedRules: skippedRulesFor(config),
-      directivePrefixes: directivePrefixes(config),
+      directivePrefixes: prefixes,
     });
     services?.finish?.(filePath);
   }

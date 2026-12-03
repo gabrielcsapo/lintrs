@@ -24,6 +24,6 @@ Parity with ESLint is incomplete. See [Limitations](./limitations).
 
 - **ESLint**: same config, rules and semantics. Any behavior difference is a
   parity gap.
-- **oxlint's JS plugins**: oxlint `1.83.0` gives JS-plugin rules an **empty
+- **oxlint's JS plugins**: oxlint `1.96.0` gives JS-plugin rules an **empty
   `parserServices`**. lintrs gives them typed, `@typescript-eslint`-compatible
   `parserServices`, so rules like `no-floating-promises` work.

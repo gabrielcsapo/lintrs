@@ -685,7 +685,7 @@ unsafe extern "C" fn timing(env: Env, info: CallbackInfo) -> Value {
 }
 
 /// `hostCommand(mode, input)`: the binary's helper modes (`--finalize-host`,
-/// `--host-comments`, `--parse-graphql`) in process, same input and output.
+/// `--inline-comments`, `--parse-graphql`) in process, same input and output.
 /// The host otherwise spawns the binary for them, and on Linux that fork can
 /// fail with ENOMEM once oxlint has allocated its multi-GiB raw-transfer
 /// buffers: the default heuristic overcommit refuses to duplicate a writable
@@ -697,7 +697,7 @@ unsafe extern "C" fn host_command(env: Env, info: CallbackInfo) -> Value {
         let input = string(env, input)?;
         let output = match mode.as_str() {
             "finalize-host" => crate::host::finalize_json(&input),
-            "host-comments" => crate::host::parse_comments_json(&input),
+            "inline-comments" => crate::host::inline_comments_json(&input),
             "parse-graphql" => crate::languages::graphql::bridge::parse_json(&input),
             _ => return Err(format!("Unknown host command: {mode}")),
         }

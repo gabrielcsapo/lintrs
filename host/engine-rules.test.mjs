@@ -471,3 +471,49 @@ test("a run leaves nothing in the temporary directory, whether it succeeds or fa
   assert.equal(failed.status, 2, failed.stderr);
   assert.deepEqual(readdirSync(temporary), []);
 });
+
+test("each file gets a new rule context that keeps answering for its own file", async t => {
+  // A context kept past its file still reports that file's options and id,
+  // and report works when destructured, as in ESLint. (Its sourceCode is
+  // oxlint's, which always describes the file being linted, so a context
+  // kept past its file does not keep its file's source.)
+  const f = fixture(t, {
+    rules: {},
+    source: "const first = 1;\n",
+    extraConfig: `{
+      plugins: { probe: { rules: { check: { meta: { schema: [{ type: 'string' }] }, create(context) {
+        const seen = (globalThis.__probeContexts ??= []);
+        seen.push(context);
+        const { report } = context;
+        return { Program(node) {
+          const previous = seen.at(-2);
+          report({ node, message: JSON.stringify({
+            files: seen.length,
+            sameAsPrevious: previous === context,
+            previousOptions: previous?.options,
+            id: context.id,
+            text: context.getSourceCode().text,
+          }) });
+        } };
+      } } } } },
+      rules: { 'probe/check': ['warn', 'first'] },
+    }, { files: ['second.ts'], rules: { 'probe/check': ['warn', 'second'] } }`,
+  });
+  const second = join(f.dir, "second.ts");
+  writeFileSync(second, "const second = 2;\n");
+  const { ESLint } = await import("eslint");
+  const eslint = new ESLint({ cwd: f.dir, overrideConfigFile: f.config });
+  const expected = (await eslint.lintFiles([f.file, second])).map(result =>
+    result.messages.map(message => message.message),
+  );
+  delete globalThis.__probeContexts;
+  const actual = run(f, [second]);
+  assert.equal(actual.status, 0, actual.stderr);
+  const results = JSON.parse(actual.stdout).sort((a, b) =>
+    a.filePath.localeCompare(b.filePath),
+  );
+  assert.deepEqual(
+    results.map(result => result.messages.map(message => message.message)),
+    expected,
+  );
+});

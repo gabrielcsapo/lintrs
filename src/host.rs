@@ -42,12 +42,36 @@ pub struct HostOutput {
     known_rules: HashSet<String>,
 }
 
+/// Finalizes every file on all cores; files are independent, and results keep
+/// the input order.
 pub fn finalize(output: HostOutput) -> anyhow::Result<Vec<LintResult>> {
-    output
-        .files
-        .into_iter()
-        .map(|file| finalize_file(file, &output.known_rules))
-        .collect()
+    let HostOutput { files, known_rules } = output;
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let chunk = files.len().div_ceil(threads).max(1);
+    let mut chunks = Vec::new();
+    let mut files = files.into_iter().peekable();
+    while files.peek().is_some() {
+        chunks.push(files.by_ref().take(chunk).collect::<Vec<_>>());
+    }
+    let known_rules = &known_rules;
+    let results = std::thread::scope(|scope| {
+        let workers: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .into_iter()
+                        .map(|file| finalize_file(file, known_rules))
+                        .collect::<anyhow::Result<Vec<_>>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("finalize worker panicked"))
+            .collect::<anyhow::Result<Vec<_>>>()
+    })?;
+    Ok(results.concat())
 }
 
 fn source_comments(file_path: &Path, text: &str) -> anyhow::Result<Vec<Comment>> {
@@ -90,41 +114,83 @@ fn source_comments(file_path: &Path, text: &str) -> anyhow::Result<Vec<Comment>>
     }
 }
 
-/// `--host-comments`: sources on stdin, their comments on stdout.
-pub fn parse_comments() -> anyhow::Result<()> {
+/// A file's comments as ESLint `Comment` objects.
+fn comments_json(file_path: &Path, text: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+    let index = LineIndex::with_js_line_terminators(text, true);
+    Ok(source_comments(file_path, text)?.into_iter().map(|comment| {
+        let start = index.position(comment.start);
+        let end = index.position(comment.end);
+        serde_json::json!({
+            "type": if comment.kind == CommentKind::Block { "Block" } else { "Line" },
+            "value": comment.value,
+            "range": [index.utf16_offset(comment.start), index.utf16_offset(comment.end)],
+            "loc": { "start": { "line": start.line, "column": start.column }, "end": { "line": end.line, "column": end.column } },
+        })
+    }).collect())
+}
+
+/// `--inline-comments`: file paths on stdin; for each file whose text has an
+/// inline configuration comment (`/* eslint ... */`, `/* global ... */`, `#`
+/// in GraphQL), its path and comments, in input order. The files are read
+/// and checked on all cores, so the host never reads every file just to look
+/// for one.
+pub fn inline_comments() -> anyhow::Result<()> {
     let input = std::io::read_to_string(std::io::stdin().lock())?;
-    print!("{}", parse_comments_json(&input)?);
+    print!("{}", inline_comments_json(&input)?);
     Ok(())
 }
 
-/// The `--host-comments` transform as a function, for the in-process binding.
-pub fn parse_comments_json(input: &str) -> anyhow::Result<String> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Source {
-        file_path: PathBuf,
-        text: String,
-    }
-    let sources: Vec<Source> = serde_json::from_str(input)?;
-    let comments = sources.into_iter().map(|source| {
-        let index = LineIndex::with_js_line_terminators(&source.text, true);
-        source_comments(&source.file_path, &source.text).map(|comments| comments.into_iter().map(|comment| {
-            let start = index.position(comment.start);
-            let end = index.position(comment.end);
-            serde_json::json!({
-                "type": if comment.kind == CommentKind::Block { "Block" } else { "Line" },
-                "value": comment.value,
-                "range": [index.utf16_offset(comment.start), index.utf16_offset(comment.end)],
-                "loc": { "start": { "line": start.line, "column": start.column }, "end": { "line": end.line, "column": end.column } },
+/// The `--inline-comments` transform as a function, for the in-process binding.
+pub fn inline_comments_json(input: &str) -> anyhow::Result<String> {
+    let paths: Vec<PathBuf> = serde_json::from_str(input)?;
+    let pattern = regex::Regex::new(r"(?:/\*|#)\s*(?:eslint|globals?)\s")?;
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let chunk = paths.len().div_ceil(threads).max(1);
+    let found = std::thread::scope(|scope| {
+        let workers: Vec<_> = paths
+            .chunks(chunk)
+            .map(|paths| {
+                let pattern = &pattern;
+                scope.spawn(move || {
+                    let mut found = Vec::new();
+                    for path in paths {
+                        let text = std::fs::read_to_string(path)
+                            .with_context(|| format!("reading {}", path.display()))?;
+                        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                        if pattern.is_match(text) {
+                            found.push(serde_json::json!({
+                                "filePath": path,
+                                "comments": comments_json(path, text)?,
+                            }));
+                        }
+                    }
+                    anyhow::Ok(found)
+                })
             })
-        }).collect::<Vec<_>>())
-    }).collect::<anyhow::Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&comments)?)
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("inline comment reader panicked"))
+            .collect::<anyhow::Result<Vec<_>>>()
+    })?;
+    Ok(serde_json::to_string(&found.concat())?)
 }
 
 /// The `--finalize-host` transform as a function, for the in-process binding.
 pub fn finalize_json(input: &str) -> anyhow::Result<String> {
     crate::output::json(&finalize(serde_json::from_str(input)?)?)
+}
+
+/// Whether a comment in `text` could matter here: directives, inline
+/// configuration and `exported` comments all contain one of these words or a
+/// configured directive prefix. Most files have none and need no parse.
+fn may_have_directives(text: &str, extra_prefixes: &[String]) -> bool {
+    ["eslint", "global", "exported"]
+        .iter()
+        .any(|word| text.contains(word))
+        || extra_prefixes
+            .iter()
+            .any(|prefix| text.contains(prefix.as_str()))
 }
 
 fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Result<LintResult> {
@@ -142,11 +208,15 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         .file_path
         .extension()
         .is_some_and(|extension| extension == "graphql");
-    let comments = source_comments(&file.file_path, &file.text)?;
     let extra_prefixes: &[String] = if is_graphql {
         &[]
     } else {
         &file.directive_prefixes
+    };
+    let comments = if may_have_directives(&file.text, extra_prefixes) {
+        source_comments(&file.file_path, &file.text)?
+    } else {
+        Vec::new()
     };
     let is_global = |comment: &Comment| {
         comment.kind == CommentKind::Block

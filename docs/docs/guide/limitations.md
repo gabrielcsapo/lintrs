@@ -12,7 +12,7 @@ lintrs is experimental. It never falls back to ESLint: a failed run exits `2`.
 - **One project**: no multiple explicit TypeScript projects. Prebuild
   project-reference declarations; freshness isn't checked.
 - **Unsupported config**: see [Configuration](./configuration#not-supported).
-- **oxlint 1.83.0 exactly**: lintrs imports its unstable internals
+- **oxlint 1.96.0 exactly**: lintrs imports its unstable internals
   (`dist/lint.js`, `dist/bindings.js`, `dist/workspace.js`).
 - **Parser threads**: parallel parser isolation needs Linux x64 glibc.
 
