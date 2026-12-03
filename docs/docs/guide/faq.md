@@ -12,13 +12,13 @@ Yes, with gaps. See [Limitations](./limitations).
 
 ## Are typed rules faster than in ESLint?
 
-Yes, with the in-process binding, which the npm package uses: lintrs takes
-less wall time, CPU and memory than ESLint on every
-[benchmark](/benchmarks) suite, with the same diagnostics. Each type answer
+Yes: installed through npm or a release archive, lintrs takes less wall time,
+CPU and memory than ESLint on every [benchmark](/benchmarks) suite, with the
+same diagnostics. Each type answer
 still crosses from the Rust checker into the objects typescript-eslint rules
 expect; see [Where typed-rule time goes](/benchmarks#where-typed-rule-time-goes).
-Without the binding, typed rules are slower; see
-[Limitations](./limitations#typed-rules-without-the-in-process-binding).
+A `lintrs` executable without its bundled native library is slower; see
+[Limitations](./limitations#typed-rules-need-the-bundled-native-library).
 
 ## How does it differ from oxlint's JS plugins?
 

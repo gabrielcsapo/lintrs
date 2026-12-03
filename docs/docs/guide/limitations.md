@@ -1,5 +1,5 @@
 ---
-description: "What lintrs does not support yet: TypeScript 7 semantics, single-project limits, pinned oxlint internals, native-rule requirements, and typed rules without the in-process binding."
+description: "What lintrs does not support yet: TypeScript 7 semantics, single-project limits, pinned oxlint internals, native-rule requirements, and the native library typed rules need."
 ---
 
 # Limitations
@@ -22,16 +22,13 @@ lintrs is experimental. It never falls back to ESLint: a failed run exits `2`.
   for each file. The pipe transport can't host them.
 - Locked to the exact lintrs and `rustc` ([Version lock](./packaging#version-lock)).
 
-## Typed rules without the in-process binding
+## Typed rules need the bundled native library
 
-lintrs answers type questions from a Rust checker. The npm package and the
-release archives load it into the same process as the rules (the in-process
-binding), and with it typed JavaScript rules run faster than under ESLint on
-every [benchmark](/benchmarks) suite.
+Install lintrs through npm or a release archive. Both include
+`lib/liblintrs.node`, which lets lintrs answer type questions inside the same
+process as the rules; that is the setup the [benchmarks](/benchmarks) measure.
 
-A bare `lintrs` executable with no binding next to it, such as one built with
-`cargo build`, runs the checker in a separate process instead, and every type
-answer travels between the two. That transport is slower than ESLint for typed
-rules: about 4.1 s against 2.6 s on date-fns with `recommendedTypeChecked`.
-Use the npm package or a release archive, or keep `lib/liblintrs.node` next to
-the executable.
+A `lintrs` executable without that file next to it, such as one built with
+`cargo build`, still works, but it asks a separate process for every type.
+Typed rules then run slower than under ESLint: about 4.1 s against 2.6 s on
+date-fns with `recommendedTypeChecked`.

@@ -105,70 +105,9 @@
           }
         },
         {
-          "id": "lintrs",
-          "name": "lintrs (child process)",
-          "description": "lintrs executable without its in-process binding: the tsrs session runs in a child process",
-          "messages": 581,
-          "wallMs": {
-            "median": 4100,
-            "min": 4080,
-            "max": 4210,
-            "samples": [4210, 4120, 4110, 4090, 4080, 4100, 4090]
-          },
-          "userMs": {
-            "median": 4550,
-            "min": 4510,
-            "max": 4630,
-            "samples": [4630, 4550, 4550, 4550, 4510, 4550, 4530]
-          },
-          "systemMs": {
-            "median": 1120,
-            "min": 1080,
-            "max": 1140,
-            "samples": [1140, 1130, 1120, 1080, 1130, 1120, 1120]
-          },
-          "cpuMs": {
-            "median": 5670,
-            "min": 5630,
-            "max": 5770,
-            "samples": [5770, 5680, 5670, 5630, 5640, 5670, 5650]
-          },
-          "cpuPercent": {
-            "median": 137.95620437956205,
-            "min": 137.05463182897861,
-            "max": 138.29268292682926,
-            "samples": [
-              137.05463182897861, 137.8640776699029, 137.95620437956205,
-              137.65281173594133, 138.23529411764704, 138.29268292682926,
-              138.14180929095355
-            ]
-          },
-          "involuntaryContextSwitches": {
-            "median": 10377,
-            "min": 9978,
-            "max": 10511,
-            "samples": [10377, 10485, 10511, 9978, 10488, 10338, 10329]
-          },
-          "voluntaryContextSwitches": {
-            "median": 192269,
-            "min": 192266,
-            "max": 192283,
-            "samples": [192272, 192283, 192280, 192269, 192268, 192266, 192267]
-          },
-          "peakRssMB": {
-            "median": 519.765625,
-            "min": 514.171875,
-            "max": 521.78125,
-            "samples": [
-              521.78125, 517.40625, 519.765625, 514.171875, 514.734375, 521.125,
-              520.8125
-            ]
-          }
-        },
-        {
           "id": "lintrs-in-process",
-          "name": "lintrs (in-process)",
-          "description": "lintrs CLI with the in-process Node-API binding, as the npm package runs it",
+          "name": "lintrs",
+          "description": "lintrs CLI, as the npm package runs it",
           "messages": 581,
           "wallMs": {
             "median": 2440,
@@ -228,11 +167,6 @@
         }
       ],
       "parity": {
-        "lintrs": {
-          "onlyBaseline": 0,
-          "onlyThis": 0,
-          "messageTextDifferences": 0
-        },
         "lintrs-in-process": {
           "onlyBaseline": 0,
           "onlyThis": 0,
@@ -527,8 +461,8 @@
         },
         {
           "id": "lintrs-in-process",
-          "name": "lintrs (in-process)",
-          "description": "lintrs CLI with the in-process Node-API binding, 16 GB heap limit",
+          "name": "lintrs",
+          "description": "lintrs CLI, as the npm package runs it, 16 GB heap limit",
           "messages": 3147,
           "wallMs": {
             "median": 89110,

@@ -15,7 +15,6 @@ const { values } = parseArgs({
     out: { type: "string", default: join(repo, "docs/bench/results.json") },
     host: { type: "string", default: join(repo, "host") },
     native: { type: "string", default: join(repo, "target/lintrs-native") },
-    binary: { type: "string", default: join(repo, "target/release/lintrs") },
     // Run only these suites and merge them into the existing --out file.
     suite: { type: "string", multiple: true },
   },
@@ -76,19 +75,9 @@ const suites = [
         env: {},
       },
       {
-        id: "lintrs",
-        name: "lintrs (child process)",
-        description:
-          "lintrs executable without its in-process binding: the tsrs session runs in a child process",
-        command: resolve(values.binary),
-        args: lintrsArgs("eslint.config.mjs"),
-        env: {},
-      },
-      {
         id: "lintrs-in-process",
-        name: "lintrs (in-process)",
-        description:
-          "lintrs CLI with the in-process Node-API binding, as the npm package runs it",
+        name: "lintrs",
+        description: "lintrs CLI, as the npm package runs it",
         command: join(native, "bin/lintrs"),
         args: lintrsArgs("eslint.config.mjs"),
         env: inProcess(join(native, "lib/liblintrs.node")),
@@ -321,9 +310,8 @@ suites.push({
     },
     {
       id: "lintrs-in-process",
-      name: "lintrs (in-process)",
-      description:
-        "lintrs CLI with the in-process Node-API binding, 16 GB heap limit",
+      name: "lintrs",
+      description: "lintrs CLI, as the npm package runs it, 16 GB heap limit",
       command: join(native, "bin/lintrs"),
       args: ["-f", "json", "src"],
       env: { ...inProcess(join(native, "lib/liblintrs.node")), ...largeHeap },
