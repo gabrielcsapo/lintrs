@@ -868,7 +868,7 @@ export async function runHost({
   let parser;
   try {
     if (jsFiles.length > 0) {
-      // Parsing starts at once, on background threads, in this order; each
+      // Parsing starts at once, on a background thread, in this order; each
       // file's buffer is reused once the next one is taken.
       parser = binding.rawParse(
         JSON.stringify(jsFiles),

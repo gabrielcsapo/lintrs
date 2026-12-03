@@ -35,9 +35,8 @@ lintrs --quiet --files-report linted.json src  # coverage list, independent of t
 lintrs --print-config src/index.ts             # the rules and options that apply to one file
 ```
 
-Each JavaScript worker runs its rules on one thread while up to four
-background threads parse the files it lints next, keeping at most six parsed
-files in memory.
+Each JavaScript worker runs its rules on one thread while a background
+thread parses the next file.
 
 Workers share the TypeScript program, but each type-checks with its own
 checker, so typed rules run in parallel. Each checker resolves the types its

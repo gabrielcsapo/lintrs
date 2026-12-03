@@ -17,7 +17,7 @@ in `THIRD-PARTY-LICENSES.md`.
 
 ## Why it is vendored
 
-lintrs's Rust parses each file with oxc on background threads, straight into
+lintrs's Rust parses each file with oxc on a background thread, straight into
 memory this runtime reads (`src/raw_transfer.rs`), and `host/engine.mjs`
 calls the runtime directly, one file at a time. Before, lintrs drove the
 `oxlint` npm package's private internals: its Rust lint loop (`bindings.r`),

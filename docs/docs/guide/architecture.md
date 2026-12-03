@@ -30,7 +30,7 @@ flowchart TB
   finalize["Rust finalize<br/><small>eslint-disable · unused directives<br/>--quiet · unix / json output</small>"]:::rust
 ```
 
-- **Parsing.** oxc parses each file once, on background threads, straight
+- **Parsing.** oxc parses each file once, on a background thread, straight
   into memory that oxlint's JS plugin runtime (`vendor/oxlint-runtime`)
   reads as an ESTree AST, lazily. Rules run unchanged, with fixes,
   suggestions, selectors, scopes and code paths. A file that does not parse

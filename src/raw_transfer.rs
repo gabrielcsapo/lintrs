@@ -1,6 +1,6 @@
 //! lintrs's parse driver for oxlint's JS plugin runtime (vendor/oxlint-runtime).
 //!
-//! A [`Driver`] parses files with oxc on background threads, in order, into
+//! A [`Driver`] parses files with oxc on a background thread, in order, into
 //! fixed-size allocators whose memory JS reads as raw-transfer buffers (the
 //! Node-API side is `in_process/raw_parse.rs`). The runtime deserializes the
 //! AST from that memory lazily, as under oxlint's own lint loop; each buffer
@@ -56,11 +56,14 @@ const HAS_BOM_FLAG_POS: usize = ACTIVE_SIZE + 14;
 
 const BOM: &str = "\u{feff}";
 
-/// Parser threads per run: parsing stays ahead of the one JS thread that
-/// lints, which is the bottleneck. More buffers than threads let finished
-/// files wait while JS lints an earlier one.
-const MAX_THREADS: usize = 4;
-const SPARE_BUFFERS: usize = 2;
+/// Parser threads per run, and buffers beyond one per thread. One thread
+/// parsing the next file while JS lints the current one keeps ahead of the
+/// JS thread, which is the bottleneck. More buffers cost more than they
+/// save: each is a 2 GiB external `ArrayBuffer` to V8, which collects
+/// garbage harder as they add up. On n8n's typed config, 4 threads and 6
+/// buffers took 3.6 s more CPU than oxlint's loop, while 1 and 2 matched it.
+const MAX_THREADS: usize = 1;
+const SPARE_BUFFERS: usize = 1;
 
 /// The layout this build writes, under the names of the runtime's constants
 /// (src-js/generated/constants.ts and plugins/tokens.ts). The host compares
