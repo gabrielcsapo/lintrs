@@ -95,6 +95,9 @@ function registrationFor(rules) {
   );
 }
 
+// Where a rule's adapted context keeps its file's and its own values.
+const contextState = Symbol("lintrs context state");
+
 function dispatcherFor(name, meta) {
   return {
     meta,
@@ -366,6 +369,13 @@ async function lint(
     }
     const name = `r${index}`;
     ruleNames.set(name, id);
+    // ESLint gives each rule a new context for every file. Its constant part
+    // lives on a prototype built once per oxlint context (oxlint keeps one per
+    // rule for the run); each file's context is a bare object over it, with
+    // the file's and the rule's values in one slot the getters read, so a
+    // context kept past its file still answers for that file.
+    let prototype;
+    let prototypeContext;
     wrappedRules[name] = {
       meta: rule.meta,
       create(context) {
@@ -407,35 +417,75 @@ async function lint(
                 }),
           },
         ));
-        const adapted = Object.create(context, {
-          id: { value: id },
-          options: { value: setting.slice(1) },
-          settings: { value: current.config.settings ?? {} },
-          languageOptions: { value: current.config.languageOptions },
-          parserOptions: {
-            value: current.config.languageOptions.parserOptions ?? {},
-          },
-          sourceCode: { value: sourceCode },
-          getSourceCode: { value: () => sourceCode },
-          cwd: { value: root },
-          getCwd: { value: () => root },
-          report: {
-            value: (descriptor, ...args) => {
-              const suggestionData = [];
-              context.report(
-                collectSuggestionData(descriptor, suggestionData),
-                ...args,
-              );
-              current.reports.push({
-                id,
-                severity,
-                nodeType: descriptor.node?.type ?? descriptor.type ?? null,
-                loc: descriptor.loc,
-                suggestionData,
-              });
+        if (prototypeContext !== context) {
+          prototypeContext = context;
+          prototype = Object.create(context, {
+            id: { value: id },
+            options: {
+              get() {
+                return this[contextState].options;
+              },
             },
-          },
+            report: {
+              get() {
+                return this[contextState].report;
+              },
+            },
+            settings: {
+              get() {
+                return this[contextState].file.settings;
+              },
+            },
+            languageOptions: {
+              get() {
+                return this[contextState].file.languageOptions;
+              },
+            },
+            parserOptions: {
+              get() {
+                return this[contextState].file.parserOptions;
+              },
+            },
+            sourceCode: {
+              get() {
+                return this[contextState].file.sourceCode;
+              },
+            },
+            getSourceCode: {
+              get() {
+                return this[contextState].file.getSourceCode;
+              },
+            },
+            cwd: { value: root },
+            getCwd: { value: () => root },
+          });
+        }
+        const file = (current.contextFile ??= {
+          settings: current.config.settings ?? {},
+          languageOptions: current.config.languageOptions,
+          parserOptions: current.config.languageOptions.parserOptions ?? {},
+          sourceCode,
+          getSourceCode: () => sourceCode,
         });
+        const adapted = Object.create(prototype);
+        adapted[contextState] = {
+          file,
+          options: setting.slice(1),
+          report: (descriptor, ...args) => {
+            const suggestionData = [];
+            context.report(
+              collectSuggestionData(descriptor, suggestionData),
+              ...args,
+            );
+            current.reports.push({
+              id,
+              severity,
+              nodeType: descriptor.node?.type ?? descriptor.type ?? null,
+              loc: descriptor.loc,
+              suggestionData,
+            });
+          },
+        };
         // Listeners run inside the access-plan scope (adaptive facts) and/or
         // a profiler rule frame (TIMING); without either, they run as is.
         const withRule = services?.withRule;
