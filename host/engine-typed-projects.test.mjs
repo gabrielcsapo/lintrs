@@ -451,3 +451,31 @@ test("files outside the project service get ESLint's per-file parsing error", as
     /was not found by the project service/u,
   );
 });
+
+test("LINTRS_TRACE writes an OTLP trace with phase and file spans", async t => {
+  const f = fixture(t, {
+    typed: true,
+    rules: { "@typescript-eslint/no-unsafe-unary-minus": "error" },
+    source: "export const value = 1; -value;\n",
+  });
+  const trace = join(f.dir, "trace.json");
+  const actual = run(f, [], { LINTRS_TRACE: trace });
+  assert.equal(actual.status, 0, actual.stderr);
+  const spans = JSON.parse(readFileSync(trace, "utf8")).resourceSpans[0]
+    .scopeSpans[0].spans;
+  const names = new Set(spans.map(span => span.name));
+  assert.ok(names.has("lintrs.run"), [...names].join(", "));
+  assert.ok(names.has("Configuration load"), [...names].join(", "));
+  const file = spans.find(span => span.name === "lintrs.file");
+  assert.ok(file, [...names].join(", "));
+  const attributes = Object.fromEntries(
+    file.attributes.map(({ key, value }) => [key, value]),
+  );
+  assert.match(attributes["file.path"].stringValue, /sample\.ts$/u);
+  assert.ok(Number(attributes["memory.rss"].intValue) > 0);
+  assert.ok(
+    "@typescript-eslint/no-unsafe-unary-minus" in
+      JSON.parse(attributes["lintrs.rule_ms"].stringValue),
+  );
+  assert.deepEqual(JSON.parse(actual.stdout)[0], await oracle(f));
+});

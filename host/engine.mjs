@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
@@ -27,6 +27,7 @@ import {
   inlineGlobalsForConfig,
 } from "./inline-config.mjs";
 import { profiler } from "./profile.mjs";
+import { tracer } from "./trace.mjs";
 import { createTypeServices } from "./type-services.mjs";
 
 const require = createRequire(import.meta.url);
@@ -600,7 +601,7 @@ async function lint(
       return JSON.stringify({ Failure: String(error) });
     }
   };
-  const lintFile = (
+  const lintFileBody = (
     filePath,
     bufferId,
     buffer,
@@ -728,6 +729,41 @@ async function lint(
       ? result
       : null;
   };
+  // LINTRS_TRACE: one span per file, with each rule's time on it and the
+  // process's memory once the file finished.
+  const trace = tracer();
+  const lintFile =
+    trace === undefined
+      ? lintFileBody
+      : (filePath, ...rest) => {
+          const span = trace.start("lintrs.file", {
+            "file.path": relative(process.cwd(), filePath),
+          });
+          const before = profile?.ruleTotals();
+          try {
+            return lintFileBody(filePath, ...rest);
+          } finally {
+            const memory = process.memoryUsage();
+            const attributes = {
+              "memory.rss": memory.rss,
+              "memory.heap_used": memory.heapUsed,
+            };
+            const last = output.at(-1);
+            if (last?.filePath === filePath) {
+              attributes["file.bytes"] = last.text.length;
+              attributes["file.messages"] = last.messages.length;
+            }
+            if (before !== undefined) {
+              const rules = {};
+              for (const [id, ms] of profile.ruleTotals()) {
+                const delta = ms - (before.get(id) ?? 0);
+                if (delta >= 0.05) rules[id] = Math.round(delta * 100) / 100;
+              }
+              attributes["lintrs.rule_ms"] = rules;
+            }
+            trace.end(span, attributes);
+          }
+        };
   const parserThreads = process.env.LINTRS_OXLINT_THREADS ?? "1";
   if (!Number.isSafeInteger(Number(parserThreads)) || Number(parserThreads) < 1)
     throw new Error("LINTRS_OXLINT_THREADS must be a positive integer");
