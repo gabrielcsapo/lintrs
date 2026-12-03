@@ -93,7 +93,8 @@ impl<'h> SnapshotCtx<'h> {
 pub(crate) struct Setup<'h> {
     pub(crate) checker: CheckerHandle,
     // Dropped after `checker`: the gate is released only once the checker slot is free again.
-    _lease: super::lease::ApiCheckerLease,
+    // lintrs: none on a checker lane other than 0, whose checker is the lane's own (lane.rs).
+    _lease: Option<super::lease::ApiCheckerLease>,
     pub(crate) checker_id: u32,
     pub(crate) program: &'static Program,
     pub(crate) sd: SnapshotCtx<'h>,
@@ -106,13 +107,19 @@ impl<'h> Setup<'h> {
     pub(crate) fn new(host: &'h dyn CheckerHost, snapshot: u64, project: &str) -> CheckerResult<Setup<'h>> {
         let sd = SnapshotCtx::new(host, snapshot, project)?;
         let program = sd.program()?;
-        let lease = if super::lease::reuse_enabled() {
-            sd.scope.registry.acquire_checker_gate(program)?
+        let lane = super::lane::current();
+        let (lease, checker) = if lane != 0 {
+            let checker = sd.scope.registry.lane_checker(program, lane, || host.lintrs_retain_snapshot(&sd.scope.snapshot))?;
+            (None, checker.acquire())
         } else {
-            super::lease::acquire(program)?
+            let lease = if super::lease::reuse_enabled() {
+                sd.scope.registry.acquire_checker_gate(program)?
+            } else {
+                super::lease::acquire(program)?
+            };
+            let ctx = with_checker_lifetime(&host.context(), CheckerLifetime::API);
+            (Some(lease), program.get_type_checker(&ctx))
         };
-        let ctx = with_checker_lifetime(&host.context(), CheckerLifetime::API);
-        let checker = program.get_type_checker(&ctx);
         let checker_id = checker.id;
         Ok(Setup { checker, _lease: lease, checker_id, program, sd })
     }

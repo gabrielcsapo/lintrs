@@ -40,7 +40,10 @@ struct RegistryState {
     checker_gates: FxHashMap<usize, std::sync::Arc<super::lease::ApiCheckerGatePin>>,
     // Go `symbolCanonicalProjects`: first writer wins.
     symbol_projects: FxHashMap<u64, String>,
-    projects: FxHashMap<String, ProjectRegistry>,
+    /// lintrs: per checker lane (`lane.rs`), then per project. Lane 0 is the persistent API checker's.
+    projects: FxHashMap<u32, FxHashMap<String, ProjectRegistry>>,
+    /// lintrs: each lane's own checker, per program address (`lane.rs`).
+    lanes: FxHashMap<(usize, u32), std::sync::Arc<super::lane::LaneChecker>>,
     // Snapshots derived during a request (auto-import preparation) whose symbols were handed out;
     // dereferenced on release so those pointers stay valid exactly as long as the registry.
     retained: Vec<std::sync::Arc<tsrs_project::Snapshot>>,
@@ -66,13 +69,41 @@ impl CheckerRegistry {
         st.compact_declaration_positions = FxHashMap::default();
         st.symbol_projects = FxHashMap::default();
         st.projects = FxHashMap::default();
+        let lanes = std::mem::take(&mut st.lanes);
         let checker_gates = std::mem::take(&mut st.checker_gates);
         let retained = std::mem::take(&mut st.retained);
         drop(st);
+        // Lane checkers go first, while the retained snapshots keep their programs alive; their regions
+        // last, once nothing that may point into them is left (see lane.rs).
+        let regions: Vec<_> = lanes.values().filter_map(|lane| lane.dispose()).collect();
+        drop(lanes);
         drop(checker_gates);
         for snapshot in retained {
             snapshot.deref();
         }
+        drop(regions);
+    }
+
+    /// lintrs: the current lane's checker for `program`, created on the lane's first request. `retain`
+    /// takes a reference to the snapshot the checker is created for, which keeps the program alive until
+    /// the registry is released.
+    pub(crate) fn lane_checker(
+        &self,
+        program: &'static tsrs_compiler::Program,
+        lane: u32,
+        retain: impl FnOnce() -> CheckerResult<std::sync::Arc<tsrs_project::Snapshot>>,
+    ) -> CheckerResult<std::sync::Arc<super::lane::LaneChecker>> {
+        let key = (std::ptr::from_ref(program) as usize, lane);
+        let mut st = self.lock();
+        Self::check_live(&st)?;
+        if let Some(checker) = st.lanes.get(&key) {
+            return Ok(std::sync::Arc::clone(checker));
+        }
+        let snapshot = retain()?;
+        st.retained.push(snapshot);
+        let checker = std::sync::Arc::new(super::lane::LaneChecker::new(program));
+        st.lanes.insert(key, std::sync::Arc::clone(&checker));
+        Ok(checker)
     }
 
     /// Takes over one reference of `snapshot` until `release` (see `retained`).
@@ -131,8 +162,13 @@ impl CheckerRegistry {
         st.symbols.get(&id).copied().ok_or_else(|| CheckerError::client(format!("symbol handle {id} not found in snapshot registry")))
     }
 
+    /// lintrs: the project's registry on the current lane.
+    fn project<'a>(st: &'a RegistryState, project: &str) -> Option<&'a ProjectRegistry> {
+        st.projects.get(&super::lane::current())?.get(project)
+    }
+
     fn project_for_checker<'a>(st: &'a mut RegistryState, project: &str, checker_id: u32) -> &'a mut ProjectRegistry {
-        let reg = st.projects.entry(project.to_string()).or_default();
+        let reg = st.projects.entry(super::lane::current()).or_default().entry(project.to_string()).or_default();
         if reg.checker_id != checker_id {
             // The project's API checker changed: handles from the previous checker are stale.
             *reg = ProjectRegistry { checker_id, ..Default::default() };
@@ -190,7 +226,7 @@ impl CheckerRegistry {
         }
         let st = self.lock();
         Self::check_live(&st)?;
-        let Some(reg) = st.projects.get(project) else {
+        let Some(reg) = Self::project(&st, project) else {
             return Err(CheckerError::client(format!("type handle {id} not found (no registry for project {project})")));
         };
         if checker_id.is_some_and(|c| c != reg.checker_id) {
@@ -225,7 +261,7 @@ impl CheckerRegistry {
         }
         let st = self.lock();
         Self::check_live(&st)?;
-        let Some(reg) = st.projects.get(project) else {
+        let Some(reg) = Self::project(&st, project) else {
             return Err(CheckerError::client(format!("signature handle {id} not found (no registry for project {project})")));
         };
         if checker_id.is_some_and(|c| c != reg.checker_id) {
@@ -236,7 +272,7 @@ impl CheckerRegistry {
 
     /// Checker that produced the project's registered types/signatures (0 if none yet).
     pub fn project_checker_id(&self, project: &str) -> u32 {
-        self.lock().projects.get(project).map_or(0, |r| r.checker_id)
+        Self::project(&self.lock(), project).map_or(0, |r| r.checker_id)
     }
 }
 

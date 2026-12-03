@@ -14,6 +14,7 @@ mod handlers_symbols;
 mod handlers_types;
 pub mod host;
 mod json;
+pub mod lane;
 mod lease;
 mod params;
 pub mod registry;
@@ -113,6 +114,11 @@ impl CheckerHost for SessionHost<'_> {
         let registry = Arc::clone(&sd.checker_state.registry);
         // The scope pins `SnapshotData` (and with it the project snapshot) until the request ends.
         Ok(SnapshotScope { handle, snapshot, registry, release: Some(Box::new(move || drop(sd))) })
+    }
+
+    fn lintrs_retain_snapshot(&self, snapshot: &Arc<Snapshot>) -> CheckerResult<Arc<Snapshot>> {
+        self.session.snapshot_host.retain_snapshot(snapshot);
+        Ok(Arc::clone(snapshot))
     }
 
     fn acquire_cached_source_file(&self, descriptor: &Value) -> CheckerResult<CachedFileScope> {

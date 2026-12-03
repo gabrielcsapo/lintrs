@@ -345,7 +345,7 @@ fn with_session(
     state
         .arguments_ms
         .set(state.arguments_ms.get() + (start - entered).as_secs_f64() * 1000.0);
-    let response = action(&session);
+    let response = tsrs_api::with_lintrs_checker_lane(state.lane, || action(&session));
     let encoding = Instant::now();
     let elapsed = (encoding - start).as_secs_f64() * 1000.0;
     state.requests.set(state.requests.get() + 1);

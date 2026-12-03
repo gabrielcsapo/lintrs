@@ -26,7 +26,8 @@ inherits from its workspace, spelled out) and this README, `LICENSE` and
 `rustfmt.toml`. Every later change is lintrs'. Files lintrs modified or added
 start with a `// Modified by lintrs` or `// Added by lintrs` line.
 
-Two behaviors differ from pinned Go on purpose, behind session switches.
+Three behaviors differ from pinned Go on purpose: two behind session switches,
+one per thread.
 
 `Session::set_lintrs_compact_known_types(true)` answers a type the client
 already received in full as `{"id"}` only. The pinned SDK's `getOrCreateType`
@@ -43,6 +44,15 @@ resolved `MappedType` fields. Resolving them early changes later checker
 answers, so typed ESLint rules would disagree with TypeScript. Without the
 switch, responses and accessors resolve the components as Go does, which
 upstream's tests check.
+
+Checker lanes (`checker/lane.rs`) give concurrent clients of one snapshot an
+API checker each. Upstream has one persistent API checker per program, so
+lintrs' `--concurrency` workers, which share one snapshot, took turns on it.
+A request runs on the lane its thread set with `with_lintrs_checker_lane`.
+Lane 0, the default, is upstream's persistent checker. Any other lane uses a
+checker the snapshot registry creates for it, like the pool creates its
+persistent checker, with type and signature registries of its own. Only
+lintrs' attached in-process sessions use lanes other than 0.
 
 To see lintrs' changes against upstream:
 

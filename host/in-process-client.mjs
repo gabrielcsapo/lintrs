@@ -34,11 +34,14 @@ export class Client {
         ? binding.createSession(resolve(options.cwd ?? process.cwd()))
         : binding.attachSession(process.env.LINTRS_SHARED_SESSION);
     // Repeated types arrive as {id} only: this client's registry receives
-    // every type response, unless lazy objects build their own. Attached
-    // worker sessions have separate registries and keep full responses.
+    // every type response, unless lazy objects build their own. An attached
+    // worker session qualifies on a checker lane of its own, whose Rust
+    // registry records only what this client was sent; without lanes
+    // (LINTRS_CHECKER_LANES=0) it keeps full responses.
     // LINTRS_COMPACT_TYPES=0 sends every type in full, for comparisons.
     if (
-      process.env.LINTRS_SHARED_SESSION === undefined &&
+      (process.env.LINTRS_SHARED_SESSION === undefined ||
+        process.env.LINTRS_CHECKER_LANES !== "0") &&
       process.env.LINTRS_LAZY_OBJECTS !== "1" &&
       process.env.LINTRS_COMPACT_TYPES !== "0"
     )

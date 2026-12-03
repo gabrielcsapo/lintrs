@@ -144,4 +144,10 @@ pub trait CheckerHost {
     /// Go `snapshotHost.CloneSnapshotWithAutoImports(ctx, base, file.ToURI(cwd), nil)`. The returned
     /// snapshot carries one reference owned by the caller (Go `defer preparedSnapshot.Deref()`).
     fn clone_snapshot_with_auto_imports(&self, base: &Snapshot, file_name: &str) -> CheckerResult<Arc<Snapshot>>;
+
+    /// lintrs: takes one more reference to `snapshot`, for the caller to release with `Snapshot::deref`
+    /// (checker lanes keep their program alive this way; see lane.rs).
+    fn lintrs_retain_snapshot(&self, _snapshot: &Arc<Snapshot>) -> CheckerResult<Arc<Snapshot>> {
+        Err(CheckerError::unsupported("checker lanes need a snapshot host"))
+    }
 }

@@ -117,11 +117,18 @@ struct SharedSession {
     session: Arc<Session>,
     open: AtomicBool,
     snapshots: Mutex<HashMap<String, String>>,
+    /// The next attached session's checker lane (see `NativeSession::lane`).
+    next_lane: std::sync::atomic::AtomicU32,
 }
 
 struct NativeSession {
     shared: Arc<SharedSession>,
     attached: bool,
+    /// Checker lane of this session's requests (vendor/tsrs_api checker/lane.rs). The owner uses lane 0,
+    /// the program's persistent API checker; each attached session gets a lane, and with it a checker,
+    /// of its own, so worker threads check concurrently instead of taking turns on one checker.
+    /// `LINTRS_CHECKER_LANES=0` puts attached sessions on lane 0 too.
+    lane: u32,
     session: RefCell<Option<Arc<Session>>>,
     requests: Cell<u64>,
     processing_ms: Cell<f64>,
@@ -417,16 +424,23 @@ unsafe extern "C" fn create_session(env: Env, info: CallbackInfo) -> Value {
             session: Arc::clone(&session),
             open: AtomicBool::new(true),
             snapshots: Mutex::new(HashMap::new()),
+            next_lane: std::sync::atomic::AtomicU32::new(1),
         });
         wrap_session(env, shared, false)
     })
 }
 
 fn wrap_session(env: Env, shared: Arc<SharedSession>, attached: bool) -> Result<Value, String> {
+    let lane = if attached && checker_lanes() {
+        shared.next_lane.fetch_add(1, Ordering::Relaxed)
+    } else {
+        0
+    };
     let state = Box::new(NativeSession {
         session: RefCell::new(Some(Arc::clone(&shared.session))),
         shared,
         attached,
+        lane,
         requests: Cell::new(0),
         processing_ms: Cell::new(0.0),
         arguments_ms: Cell::new(0.0),
@@ -474,9 +488,14 @@ fn wrap_session(env: Env, shared: Arc<SharedSession>, attached: bool) -> Result<
     Ok(object)
 }
 
+fn checker_lanes() -> bool {
+    std::env::var_os("LINTRS_CHECKER_LANES").is_none_or(|value| value != "0")
+}
+
 /// Answers types this client already received in full as `{"id"}` only; see
-/// `Session::set_lintrs_compact_known_types`. Only an owning session's client
-/// may turn it on: attached workers keep their own registries.
+/// `Session::set_lintrs_compact_known_types`. A client may turn it on only if
+/// the registry that records what was sent is its own: an owning session's, or
+/// an attached session's on a lane of its own.
 unsafe extern "C" fn set_compact_known_types(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
         let ([value], this) = arguments(env, info)?;
@@ -486,8 +505,10 @@ unsafe extern "C" fn set_compact_known_types(env: Env, info: CallbackInfo) -> Va
         let mut compact = false;
         // SAFETY: Node writes the boolean to a live output slot.
         checked(unsafe { napi_get_value_bool(env, value, &mut compact) })?;
-        if compact && state.attached {
-            return Err("Attached sessions cannot compact known types".to_owned());
+        if compact && state.attached && state.lane == 0 {
+            return Err(
+                "Attached sessions without a checker lane cannot compact known types".to_owned(),
+            );
         }
         if let Some(session) = state.session.borrow().as_ref() {
             session.set_lintrs_compact_known_types(compact);
@@ -599,7 +620,9 @@ unsafe extern "C" fn request(env: Env, info: CallbackInfo) -> Value {
             .clone()
             .ok_or("The in-process session is closed")?;
         let start = Instant::now();
-        let response = shared_request(state, &session, &method, &params);
+        let response = tsrs_api::with_lintrs_checker_lane(state.lane, || {
+            shared_request(state, &session, &method, &params)
+        });
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         state.requests.set(state.requests.get() + 1);
         state.processing_ms.set(state.processing_ms.get() + elapsed);
@@ -647,6 +670,7 @@ unsafe extern "C" fn timing(env: Env, info: CallbackInfo) -> Value {
                 "snapshotCount": state.shared.snapshots.lock().map_err(|_| "Shared snapshot registry poisoned")?.len(),
                 "ownerOpen": state.shared.open.load(Ordering::Acquire),
             },
+            "checkerLane": state.lane,
             "enabled": true,
             "totals": {
                 "requestCount": state.requests.get(),

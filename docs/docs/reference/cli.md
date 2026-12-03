@@ -12,7 +12,7 @@ lintrs [--config <file>] [--format unix|json] [--quiet] [--require-native]
 | `--quiet`                      | Run only error-level rules; report only errors.                                                                                                         |
 | `--require-native`             | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage). |
 | `--files-report <file>`        | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                   |
-| `--concurrency <n\|auto\|off>` | Lint in parallel worker threads that share one type-checker session. `auto` uses ESLint's heuristic. Default: `off`.                                    |
+| `--concurrency <n\|auto\|off>` | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. `auto` uses ESLint's heuristic. Default: `off`. |
 | `--version`                    | Print the version.                                                                                                                                      |
 | `paths...`                     | Files or directories. Default: `.`.                                                                                                                     |
 
@@ -36,6 +36,14 @@ Each JavaScript worker uses one parser thread by default.
 can help parser-heavy workloads, but add CPU and buffer costs while rules
 execute serially in a worker. Compare wall time, CPU time, peak RSS and
 contention together; see [Benchmarks](/benchmarks).
+
+Workers share the TypeScript program, but each type-checks with its own
+checker, so typed rules run in parallel. Each checker resolves the types its
+worker asks for, so memory grows with the worker count. JavaScript plugins
+keep their own state in every worker: a rule that builds a whole-project
+index, such as `import-x/no-cycle`'s module graph, builds it once per worker,
+which can cost more CPU than the workers save. Compare `--concurrency off`
+against a few worker counts on your project before choosing one.
 
 ## Profiling
 
