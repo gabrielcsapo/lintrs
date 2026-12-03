@@ -522,3 +522,48 @@ export type Plain = import("./sample").Value;
     (await oracle(f)).messages.map(comparable),
   );
 });
+
+test("compact known types keep typed rule results identical", async t => {
+  // Many answers repeat a few types (string, number, Promise<number>, the
+  // Box interface), so most type responses after the first are compact.
+  const f = fixture(t, {
+    typed: true,
+    rules: {
+      "@typescript-eslint/no-unsafe-assignment": "error",
+      "@typescript-eslint/no-unsafe-argument": "error",
+      "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/restrict-plus-operands": "error",
+      "@typescript-eslint/no-base-to-string": "error",
+      "@typescript-eslint/no-unnecessary-type-assertion": "error",
+    },
+    source: `interface Box { value: number; label: string }
+declare const anything: any;
+declare function take(box: Box, count: number): Promise<number>;
+const boxes: Box[] = [{ value: 1, label: "a" }, { value: 2, label: "b" }];
+export async function run(): Promise<number> {
+  let total = 0;
+  for (const box of boxes) {
+    const value = box.value as number;
+    const label: string = box.label + value;
+    const copy: Box = anything;
+    total += await take(copy, value) + label.length;
+    take(box, total);
+    if (take(box, total)) total++;
+    String({});
+  }
+  return total;
+}
+`,
+  });
+  const expected = (await oracle(f)).messages.map(comparable);
+  assert.ok(expected.length > 0, "the fixture should report");
+  for (const compact of ["1", "0"]) {
+    const actual = run(f, [], { LINTRS_COMPACT_TYPES: compact });
+    assert.equal(actual.status, 1, actual.stderr);
+    assert.deepEqual(
+      JSON.parse(actual.stdout)[0].messages.map(comparable),
+      expected,
+      `LINTRS_COMPACT_TYPES=${compact}`,
+    );
+  }
+});

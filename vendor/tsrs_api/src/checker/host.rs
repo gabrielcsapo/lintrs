@@ -114,6 +114,11 @@ pub trait CheckerHost {
         false
     }
 
+    /// lintrs: see `Session::set_lintrs_compact_known_types`. Hosts without it keep Go behavior.
+    fn lintrs_compact_known_types(&self) -> bool {
+        false
+    }
+
     /// Go `getSnapshotData`: an unknown or released handle is a client error.
     fn snapshot(&self, handle: u64) -> CheckerResult<SnapshotScope>;
 

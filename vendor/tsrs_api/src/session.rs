@@ -106,6 +106,8 @@ pub struct Session {
     binary_responses: bool,
     /// lintrs: see `set_lintrs_lazy_mapped_types`.
     lintrs_lazy_mapped_types: AtomicBool,
+    /// lintrs: see `set_lintrs_compact_known_types`.
+    lintrs_compact_known_types: AtomicBool,
     /// Registered snapshots with their API reference count (Go `snapshotData.refCount`).
     snapshots: RwLock<FxHashMap<SnapshotID, (Arc<SnapshotData>, usize)>>,
     conn: Mutex<Option<Arc<dyn ClientConn>>>,
@@ -159,6 +161,7 @@ impl Session {
             parse_config_host,
             binary_responses: options.binary_responses,
             lintrs_lazy_mapped_types: AtomicBool::new(false),
+            lintrs_compact_known_types: AtomicBool::new(false),
             snapshots: RwLock::new(FxHashMap::default()),
             conn: Mutex::new(None),
             closed: Mutex::new(false),
@@ -223,6 +226,18 @@ impl Session {
 
     pub fn lintrs_lazy_mapped_types(&self) -> bool {
         self.lintrs_lazy_mapped_types.load(Ordering::Relaxed)
+    }
+
+    /// lintrs: answer a type the client already received in full as `{"id"}` only. The pinned SDK's
+    /// `getOrCreateType` reads nothing but the id of a type it already holds, so the rest of a repeated
+    /// response was built, encoded and discarded. Only for a client whose registry receives every type
+    /// response (one client per session, eager objects). Off by default.
+    pub fn set_lintrs_compact_known_types(&self, compact: bool) {
+        self.lintrs_compact_known_types.store(compact, Ordering::Relaxed);
+    }
+
+    pub fn lintrs_compact_known_types(&self) -> bool {
+        self.lintrs_compact_known_types.load(Ordering::Relaxed)
     }
 
     pub fn current_directory(&self) -> &str {

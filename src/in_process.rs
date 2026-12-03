@@ -32,6 +32,7 @@ const SESSION_TAG: TypeTag = TypeTag {
 
 // These declarations use the stable Node-API v8 C ABI; no generated headers or npm package is needed.
 unsafe extern "C" {
+    fn napi_get_value_bool(env: Env, value: Value, result: *mut bool) -> i32;
     fn napi_get_cb_info(
         env: Env,
         info: CallbackInfo,
@@ -440,6 +441,12 @@ fn wrap_session(env: Env, shared: Arc<SharedSession>, attached: bool) -> Result<
     method(env, object, c"timing", timing)?;
     method(env, object, c"resetTiming", reset_timing)?;
     method(env, object, c"share", share)?;
+    method(
+        env,
+        object,
+        c"setCompactKnownTypes",
+        set_compact_known_types,
+    )?;
     method(env, object, c"profileClock", profile_clock)?;
     #[cfg(feature = "typed-native")]
     method(env, object, c"nativeRuleTiming", native_rule_timing)?;
@@ -465,6 +472,28 @@ fn wrap_session(env: Env, shared: Arc<SharedSession>, attached: bool) -> Result<
         checked(status)?;
     }
     Ok(object)
+}
+
+/// Answers types this client already received in full as `{"id"}` only; see
+/// `Session::set_lintrs_compact_known_types`. Only an owning session's client
+/// may turn it on: attached workers keep their own registries.
+unsafe extern "C" fn set_compact_known_types(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([value], this) = arguments(env, info)?;
+        let pointer = session_pointer(env, this)?;
+        // SAFETY: Node roots the validated receiver throughout this callback.
+        let state = unsafe { &*pointer };
+        let mut compact = false;
+        // SAFETY: Node writes the boolean to a live output slot.
+        checked(unsafe { napi_get_value_bool(env, value, &mut compact) })?;
+        if compact && state.attached {
+            return Err("Attached sessions cannot compact known types".to_owned());
+        }
+        if let Some(session) = state.session.borrow().as_ref() {
+            session.set_lintrs_compact_known_types(compact);
+        }
+        undefined(env)
+    })
 }
 
 unsafe extern "C" fn share(env: Env, info: CallbackInfo) -> Value {

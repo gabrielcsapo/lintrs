@@ -26,7 +26,16 @@ inherits from its workspace, spelled out) and this README, `LICENSE` and
 `rustfmt.toml`. Every later change is lintrs'. Files lintrs modified or added
 start with a `// Modified by lintrs` or `// Added by lintrs` line.
 
-One behavior differs from pinned Go on purpose, behind a session switch:
+Two behaviors differ from pinned Go on purpose, behind session switches.
+
+`Session::set_lintrs_compact_known_types(true)` answers a type the client
+already received in full as `{"id"}` only. The pinned SDK's `getOrCreateType`
+reads nothing but the id of a type it already holds, so on typed lint runs
+most of every type response (85% on date-fns) was built, encoded and thrown
+away. lintrs turns it on only for an in-process client whose registry receives
+every type response; `lintrsGetTypeById` returns a full type for a client that
+somehow lacks one.
+
 `Session::set_lintrs_lazy_mapped_types(true)`, which lintrs's sessions set,
 keeps a mapped type's components (type parameter, constraint, name and
 template types) as the checker last cached them, like TypeScript's lazily

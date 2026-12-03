@@ -14,7 +14,7 @@
 
 use std::sync::Mutex;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::Symbol;
 use tsrs_checker::{Signature, Type};
 use tsrs_core::P;
@@ -25,6 +25,8 @@ use super::host::{CheckerError, CheckerResult};
 struct ProjectRegistry {
     checker_id: u32,
     types: FxHashMap<u32, P<Type>>,
+    /// lintrs: type ids already sent to the client in full (see `register_type_for_response`).
+    sent_types: FxHashSet<u32>,
     signatures: FxHashMap<u64, P<Signature>>,
     native_rules: std::sync::Arc<crate::native_rules::NativeRuleState>,
 }
@@ -158,6 +160,24 @@ impl CheckerRegistry {
             }
         }
         Ok(id)
+    }
+
+    /// `register_type`, also recording that the type is being sent to the client. With `compact`,
+    /// returns false when the client already received it in full: answer with its id only.
+    pub fn register_type_for_response(&self, project: &str, checker_id: u32, t: P<Type>, compact: bool) -> CheckerResult<(u32, bool)> {
+        assert!(!project.is_empty(), "registerType: empty project ID");
+        let id = t.id().0;
+        let mut st = self.lock();
+        Self::check_live(&st)?;
+        let reg = Self::project_for_checker(&mut st, project, checker_id);
+        match reg.types.get(&id) {
+            Some(existing) => assert!(*existing == t, "duplicate type"),
+            None => {
+                reg.types.insert(id, t);
+            }
+        }
+        let full = reg.sent_types.insert(id) || !compact;
+        Ok((id, full))
     }
 
     /// Go `resolveTypeHandle`. With `checker_id = Some(id)` the handle must come from that checker.
