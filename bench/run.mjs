@@ -1,5 +1,5 @@
-// lintrs benchmark: interleaved repeated runs per suite; wall time, peak RSS, parity vs ESLint.
-import { spawnSync, execFileSync } from "node:child_process";
+// lintrs benchmark: interleaved repeated runs per suite; wall time, CPU, memory and parity vs ESLint, for lintrs and for oxlint.
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -54,6 +54,30 @@ const nativeEnv = {
   RUSTUP_TOOLCHAIN: toolchain,
 };
 const eslint = join(repo, "node_modules/.bin/eslint");
+// oxlint, compared as another linter: a pinned toolchain bench/setup.mjs
+// installs, running each suite's config as @oxlint/migrate converted it.
+// Typed rules run in oxlint-tsgolint, a separate process.
+const oxlintDir = join(bench, "oxlint/node_modules");
+const oxlint = join(oxlintDir, ".bin/oxlint");
+const oxlintEnv = { OXLINT_TSGOLINT_PATH: join(oxlintDir, ".bin/tsgolint") };
+const oxlintScenario = tsconfig => ({
+  id: "oxlint",
+  name: "oxlint",
+  description:
+    "oxlint --type-aware with the config @oxlint/migrate converted: oxlint's own implementations of the rules it supports, typed rules in oxlint-tsgolint, other plugins as JS plugins",
+  command: oxlint,
+  args: [
+    "--tsconfig",
+    tsconfig,
+    "-c",
+    ".oxlintrc.bench.json",
+    "-f",
+    "json",
+    "src",
+  ],
+  env: oxlintEnv,
+  output: "oxlint",
+});
 const eslintArgs = config => [
   "--no-config-lookup",
   "-c",
@@ -88,6 +112,7 @@ const suites = [
         args: lintrsArgs("eslint.config.mjs"),
         env: inProcess(join(native, "lib/liblintrs.node")),
       },
+      oxlintScenario("tsconfig.bench.json"),
     ],
   },
   {
@@ -123,51 +148,104 @@ const suites = [
         args: lintrsArgs("eslint.calls-native.mjs"),
         env: nativeEnv,
       },
+      {
+        id: "oxlint-js",
+        name: "oxlint (JS rule)",
+        description: "oxlint running the JS rule as a JS plugin",
+        command: oxlint,
+        args: ["-c", ".oxlintrc.calls-js.json", "-f", "json", "src"],
+        env: oxlintEnv,
+        output: "oxlint",
+        unsupported: {
+          pattern: /Error running JS plugin[\s\S]*getTypeChecker/u,
+          reason:
+            "oxlint gives JS plugins no type information (parserServices is an empty object), so the rule cannot reach a type checker.",
+        },
+      },
     ],
   },
 ];
 
-// Every scenario samples its memory over the run (bench/memory-sampler.cjs).
-const sampler = join(import.meta.dirname, "memory-sampler.cjs");
+// Memory: bench/tree-memory.py samples every process a scenario starts (all
+// of them summed: oxlint runs its typed rules in a separate process), and
+// bench/memory-sampler.cjs records the JavaScript heap of a Node tool's main
+// thread.
+const treeSampler = join(import.meta.dirname, "tree-memory.py");
+const heapSampler = join(import.meta.dirname, "memory-sampler.cjs");
 const memoryDir = mkdtempSync(join(os.tmpdir(), "lintrs-bench-memory-"));
 process.on("exit", () => rmSync(memoryDir, { recursive: true, force: true }));
 let memoryRuns = 0;
 const MB = 1024 * 1024;
+const pause = ms =>
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-function once(s, cwd, large = false) {
+// oxlint's own JSON report as ESLint results, for message counts and parity.
+const oxlintResults = (report, cwd) => {
+  const files = new Map();
+  for (const d of report.diagnostics) {
+    const span = d.labels?.[0]?.span;
+    const filePath = resolve(cwd, d.filename);
+    if (!files.has(filePath)) files.set(filePath, []);
+    files.get(filePath).push({
+      ruleId: d.code ?? null,
+      message: d.message,
+      line: span?.line,
+      column: span?.column,
+    });
+  }
+  return [...files].map(([filePath, messages]) => ({ filePath, messages }));
+};
+
+function once(s, cwd) {
   const pressureBefore = readCpuPressure();
-  const memoryFile = join(memoryDir, `${memoryRuns++}.json`);
+  const run = memoryRuns++;
+  const treeFile = join(memoryDir, `${run}.tree.json`);
+  const heapFile = join(memoryDir, `${run}.heap.json`);
+  const tree = spawn(
+    "python3",
+    [treeSampler, String(process.pid), "0.1", treeFile],
+    { stdio: "ignore" },
+  );
   const env = { ...baseEnv, ...s.env };
   const r = spawnSync("/usr/bin/time", [...timerArgs(), s.command, ...s.args], {
     cwd,
     env: {
       ...env,
-      NODE_OPTIONS: [env.NODE_OPTIONS, `--require ${sampler}`]
+      NODE_OPTIONS: [env.NODE_OPTIONS, `--require ${heapSampler}`]
         .filter(Boolean)
         .join(" "),
-      LINTRS_BENCH_MEMORY: memoryFile,
-      ...(large ? { LINTRS_BENCH_FOOTPRINT: "1" } : {}),
+      LINTRS_BENCH_HEAP: heapFile,
     },
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,
   });
+  tree.kill("SIGTERM");
+  for (let waited = 0; !existsSync(treeFile); waited += 20) {
+    if (waited > 10_000) throw new Error("bench/tree-memory.py did not finish");
+    pause(20);
+  }
   if (r.error !== undefined) throw r.error;
+  if (s.unsupported !== undefined) return { output: r.stdout + r.stderr };
   if (r.status !== 1)
     throw new Error(`${s.id} exited ${r.status}\n${r.stderr.slice(-2000)}`);
   const pressureAfter = readCpuPressure();
-  const results = JSON.parse(r.stdout);
-  // [ms, rss bytes, heap used bytes] rows, and on large suites on macOS the
-  // lint process's own peak footprint (bench/memory-sampler.cjs).
-  const { samples: memory, footprint } = JSON.parse(
-    readFileSync(memoryFile, "utf8"),
-  );
+  const report = JSON.parse(r.stdout);
+  const results = s.output === "oxlint" ? oxlintResults(report, cwd) : report;
   const time = parseTime(r.stderr);
+  const memory = JSON.parse(readFileSync(treeFile, "utf8"));
+  // oxlint's main thread only hands work to native code: its heap says
+  // nothing about the run.
+  const heap =
+    s.output !== "oxlint" && existsSync(heapFile)
+      ? JSON.parse(readFileSync(heapFile, "utf8")).peak
+      : undefined;
   return {
     ...time,
-    // Peak memory: the footprint where recorded, else resident memory.
-    peakMemoryMB: footprint === undefined ? time.peakRssMB : footprint / MB,
-    peakHeapMB: Math.max(...memory.map(row => row[2])) / MB,
-    memory,
+    // The sampled total, or the largest single process when the run was too
+    // short for the sampler to catch its peak.
+    peakMemoryMB: Math.max(memory.peak / MB, time.peakRssMB),
+    ...(heap === undefined ? {} : { peakHeapMB: heap / MB }),
+    memory: memory.samples,
     ...(pressureBefore === undefined || pressureAfter === undefined
       ? {}
       : {
@@ -180,12 +258,13 @@ function once(s, cwd, large = false) {
     results,
   };
 }
-// Memory over the run whose peak memory is the median: at most 120 points of
-// [seconds, rss MB, JavaScript heap MB], each the largest in its time slice so
-// peaks survive.
+// Total memory over the run whose peak memory is the median: at most 120
+// points of [seconds, MB], each the largest in its time slice so peaks
+// survive.
 const timeline = runs => {
   const byPeak = [...runs].sort((a, b) => a.peakMemoryMB - b.peakMemoryMB);
   const { memory } = byPeak[Math.floor(byPeak.length / 2)];
+  if (memory.length === 0) return [];
   const end = memory.at(-1)[0];
   const slices = Math.min(120, memory.length);
   const points = [];
@@ -199,7 +278,6 @@ const timeline = runs => {
     points.push([
       +(rows.at(-1)[0] / 1000).toFixed(2),
       Math.round(Math.max(...rows.map(row => row[1])) / MB),
-      Math.round(Math.max(...rows.map(row => row[2])) / MB),
     ]);
   }
   return points;
@@ -213,13 +291,19 @@ const stats = xs => {
     samples: xs,
   };
 };
+// A rule's name without its plugin, so oxlint's "typescript(no-explicit-any)"
+// and ESLint's "@typescript-eslint/no-explicit-any" compare as one rule.
+const ruleName = id =>
+  id === null || id === undefined
+    ? "(no rule)"
+    : id.replace(/^.*\//u, "").replace(/^[^(]*\((.*)\)$/u, "$1");
 // file:line:column:rule -> that rule's messages there, sorted, so several
 // messages at one position compare as a set instead of the last one winning.
-const keyed = results => {
+const keyed = (results, rule = id => id) => {
   const map = new Map();
   for (const f of results)
     for (const m of f.messages) {
-      const key = `${f.filePath.replace(/.*\/src\//u, "")}:${m.line}:${m.column}:${m.ruleId}`;
+      const key = `${f.filePath.replace(/.*\/src\//u, "")}:${m.line}:${m.column}:${rule(m.ruleId)}`;
       map.set(key, [...(map.get(key) ?? []), m.message]);
     }
   for (const [key, messages] of map) map.set(key, messages.sort().join("\n"));
@@ -229,37 +313,65 @@ const keyed = results => {
 function runSuite(suite) {
   const cwd = suite.cwd ?? target;
   const suiteRuns = suite.runs ?? runs;
-  const samples = Object.fromEntries(suite.scenarios.map(s => [s.id, []]));
+  // A scenario the tool cannot run is checked once, for the expected
+  // failure, and listed with its reason instead of measurements.
+  for (const s of suite.scenarios.filter(s => s.unsupported !== undefined)) {
+    const { output } = once(s, cwd);
+    if (!s.unsupported.pattern.test(output))
+      throw new Error(
+        `${s.id} no longer fails as expected; measure it like the other scenarios\n${output.slice(-2000)}`,
+      );
+    process.stderr.write(`${suite.id} ${s.id} unsupported, as expected\n`);
+  }
+  const measured = suite.scenarios.filter(s => s.unsupported === undefined);
+  const samples = Object.fromEntries(measured.map(s => [s.id, []]));
   const outputs = {};
-  for (const s of suite.scenarios) {
-    const w = once(s, cwd, suite.large);
+  for (const s of measured) {
+    const w = once(s, cwd);
     outputs[s.id] = w.results;
     process.stderr.write(
       `${suite.id} warmup ${s.id} ${w.wallMs.toFixed(0)}ms\n`,
     );
   }
   for (let round = 0; round < suiteRuns; round++)
-    for (let i = 0; i < suite.scenarios.length; i++) {
-      const s = suite.scenarios[(i + round) % suite.scenarios.length];
-      const r = once(s, cwd, suite.large);
+    for (let i = 0; i < measured.length; i++) {
+      const s = measured[(i + round) % measured.length];
+      const r = once(s, cwd);
       samples[s.id].push(r);
       process.stderr.write(
         `${suite.id} round ${round} ${s.id} ${r.wallMs.toFixed(0)}ms wall ${r.cpuMs.toFixed(0)}ms CPU ${r.peakMemoryMB.toFixed(0)}MB\n`,
       );
     }
-  const [baseline, ...others] = suite.scenarios;
-  const ref = keyed(outputs[baseline.id]);
+  const [baseline, ...others] = measured;
   const parity = Object.fromEntries(
     others.map(s => {
-      const other = keyed(outputs[s.id]);
+      // Another linter names rules its own way: compare rule names.
+      const rule = s.output === "oxlint" ? ruleName : undefined;
+      const ref = keyed(outputs[baseline.id], rule);
+      const other = keyed(outputs[s.id], rule);
       const differing = [...ref.keys()].filter(
         k => other.has(k) && other.get(k) !== ref.get(k),
       );
+      const onlyRef = [...ref.keys()].filter(k => !other.has(k));
+      const onlyOther = [...other.keys()].filter(k => !ref.has(k));
+      // The same rule in the same file, reported at another position, is
+      // the same finding located differently, not one missed and one extra.
+      const fileRule = key => key.replace(/:\d+:\d+:/u, ":");
+      const unmatched = new Map();
+      for (const key of onlyOther)
+        unmatched.set(fileRule(key), (unmatched.get(fileRule(key)) ?? 0) + 1);
+      let moved = 0;
+      for (const key of onlyRef)
+        if (unmatched.get(fileRule(key)) > 0) {
+          unmatched.set(fileRule(key), unmatched.get(fileRule(key)) - 1);
+          moved++;
+        }
       return [
         s.id,
         {
-          onlyBaseline: [...ref.keys()].filter(k => !other.has(k)).length,
-          onlyThis: [...other.keys()].filter(k => !ref.has(k)).length,
+          onlyBaseline: onlyRef.length - moved,
+          onlyThis: onlyOther.length - moved,
+          atDifferentPosition: moved,
           messageTextDifferences: differing.length,
           // Up to five differing messages, so a difference can be diagnosed
           // from results.json (only present when there are any).
@@ -286,38 +398,51 @@ function runSuite(suite) {
     ...(suite.versions === undefined ? {} : { versions: suite.versions() }),
     baseline: baseline.id,
     files: outputs[baseline.id].length,
-    scenarios: suite.scenarios.map(s => ({
-      id: s.id,
-      name: s.name,
-      description: s.description,
-      messages: samples[s.id][0].messages,
-      wallMs: stats(samples[s.id].map(r => r.wallMs)),
-      userMs: stats(samples[s.id].map(r => r.userMs)),
-      systemMs: stats(samples[s.id].map(r => r.systemMs)),
-      cpuMs: stats(samples[s.id].map(r => r.cpuMs)),
-      cpuPercent: stats(
-        samples[s.id].map(r => r.cpuPercent).filter(value => value !== null),
-      ),
-      involuntaryContextSwitches: stats(
-        samples[s.id].map(r => r.involuntaryContextSwitches),
-      ),
-      voluntaryContextSwitches: stats(
-        samples[s.id].map(r => r.voluntaryContextSwitches),
-      ),
-      peakRssMB: stats(samples[s.id].map(r => r.peakRssMB)),
-      peakMemoryMB: stats(samples[s.id].map(r => r.peakMemoryMB)),
-      peakHeapMB: stats(samples[s.id].map(r => r.peakHeapMB)),
-      memoryTimeline: timeline(samples[s.id]),
-      ...(samples[s.id].every(r => r.cpuPressure !== undefined)
+    scenarios: suite.scenarios.map(s =>
+      s.unsupported !== undefined
         ? {
-            cpuPressure: {
-              someMs: stats(samples[s.id].map(r => r.cpuPressure.someMs)),
-              fullMs: stats(samples[s.id].map(r => r.cpuPressure.fullMs)),
-            },
+            id: s.id,
+            name: s.name,
+            description: s.description,
+            unsupported: s.unsupported.reason,
           }
-        : {}),
-    })),
+        : measuredScenario(s, samples[s.id]),
+    ),
     parity,
+  };
+}
+
+function measuredScenario(s, runs) {
+  return {
+    id: s.id,
+    name: s.name,
+    description: s.description,
+    messages: runs[0].messages,
+    wallMs: stats(runs.map(r => r.wallMs)),
+    userMs: stats(runs.map(r => r.userMs)),
+    systemMs: stats(runs.map(r => r.systemMs)),
+    cpuMs: stats(runs.map(r => r.cpuMs)),
+    cpuPercent: stats(
+      runs.map(r => r.cpuPercent).filter(value => value !== null),
+    ),
+    involuntaryContextSwitches: stats(
+      runs.map(r => r.involuntaryContextSwitches),
+    ),
+    voluntaryContextSwitches: stats(runs.map(r => r.voluntaryContextSwitches)),
+    peakRssMB: stats(runs.map(r => r.peakRssMB)),
+    peakMemoryMB: stats(runs.map(r => r.peakMemoryMB)),
+    ...(runs.every(r => r.peakHeapMB !== undefined)
+      ? { peakHeapMB: stats(runs.map(r => r.peakHeapMB)) }
+      : {}),
+    memoryTimeline: timeline(runs),
+    ...(runs.every(r => r.cpuPressure !== undefined)
+      ? {
+          cpuPressure: {
+            someMs: stats(runs.map(r => r.cpuPressure.someMs)),
+            fullMs: stats(runs.map(r => r.cpuPressure.fullMs)),
+          },
+        }
+      : {}),
   };
 }
 
@@ -384,6 +509,7 @@ suites.push({
       args: ["-c", "eslint.lintrs-native-cycle.mjs", "-f", "json", "src"],
       env: { ...nativeEnv, ...largeHeap },
     },
+    oxlintScenario("tsconfig.json"),
   ],
 });
 // Without --suite, the date-fns suites; large suites need their own setup.
@@ -394,6 +520,7 @@ for (const id of values.suite ?? [])
     throw new Error(`Unknown suite: ${id}`);
 if (suites.filter(selected).some(suite => suite.cwd && !existsSync(suite.cwd)))
   throw new Error("Run `node bench/setup.mjs --n8n` first");
+if (!existsSync(oxlint)) throw new Error("Run `node bench/setup.mjs` first");
 // With --suite, keep the other suites already in --out.
 const merged = ran => {
   if (values.suite === undefined || !existsSync(values.out)) return ran;
@@ -433,6 +560,14 @@ const out = {
     typescript: pkg("typescript"),
     oxlint: pkg("oxlint"),
     tsrs: "c21a36ef",
+    // The oxlint compared against, separate from the one lintrs runs on.
+    ...Object.fromEntries(
+      ["oxlint", "oxlint-tsgolint", "@oxlint/migrate"].map(name => [
+        `${name} (compared)`,
+        JSON.parse(readFileSync(join(oxlintDir, name, "package.json"), "utf8"))
+          .version,
+      ]),
+    ),
   },
   target: dateFns(),
   method: {
@@ -452,18 +587,22 @@ for (const suite of out.suites)
   console.log(
     suite.id,
     JSON.stringify(
-      suite.scenarios.map(s => [
-        s.id,
-        s.wallMs.median,
-        s.wallMs.min,
-        s.wallMs.max,
-        s.cpuMs.median,
-        s.cpuPercent.median,
-        s.involuntaryContextSwitches.median,
-        s.voluntaryContextSwitches.median,
-        Math.round(s.peakRssMB.median),
-        s.messages,
-      ]),
+      suite.scenarios.map(s =>
+        s.unsupported !== undefined
+          ? [s.id, "unsupported"]
+          : [
+              s.id,
+              s.wallMs.median,
+              s.wallMs.min,
+              s.wallMs.max,
+              s.cpuMs.median,
+              s.cpuPercent.median,
+              s.involuntaryContextSwitches.median,
+              s.voluntaryContextSwitches.median,
+              Math.round(s.peakMemoryMB.median),
+              s.messages,
+            ],
+      ),
     ),
     JSON.stringify(suite.parity),
   );

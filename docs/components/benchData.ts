@@ -9,6 +9,9 @@ export interface Scenario {
   id: string;
   name: string;
   description?: string;
+  /** Why the tool cannot run this scenario; such a scenario has no
+   * measurements, only its id, name, description and this reason. */
+  unsupported?: string;
   messages: number;
   wallMs: Distribution;
   peakRssMB: Distribution;
@@ -18,13 +21,16 @@ export interface Scenario {
   peakMemoryMB: Distribution;
   /** Peak JavaScript heap of the lint process's main thread. */
   peakHeapMB?: Distribution;
-  /** [seconds, rss MB, JavaScript heap MB] over the run with the median peak memory. */
-  memoryTimeline?: [number, number, number][];
+  /** [seconds, MB] of memory across every process the tool started, over the
+   * run with the median peak memory. */
+  memoryTimeline?: [number, number][];
 }
 
 export interface Parity {
   onlyBaseline: number;
   onlyThis: number;
+  /** The same rule in the same file, reported at another position. */
+  atDifferentPosition?: number;
   messageTextDifferences: number;
 }
 
@@ -95,12 +101,18 @@ function load(): BenchmarkResults | null {
 export function normalize(data: BenchmarkResults): BenchmarkResults {
   for (const suite of data.suites)
     for (const scenario of suite.scenarios)
-      scenario.peakMemoryMB ??= scenario.peakRssMB;
+      if (scenario.unsupported === undefined)
+        scenario.peakMemoryMB ??= scenario.peakRssMB;
   return data;
 }
 
 const loaded = load();
 export const bundledResults = loaded === null ? null : normalize(loaded);
+
+/** The scenarios with measurements: all but those the tool cannot run. */
+export function measuredOf(suite: Suite) {
+  return suite.scenarios.filter(scenario => scenario.unsupported === undefined);
+}
 
 export function baselineOf(suite: Suite) {
   return suite.scenarios.find(scenario => scenario.id === suite.baseline);

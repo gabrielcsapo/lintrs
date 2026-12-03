@@ -10,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -53,6 +54,74 @@ writeFileSync(
     "__LINTRS_NATIVE__",
     pathToFileURL(join(repo, "host/native/index.mjs")).href,
   ),
+);
+
+// oxlint, compared as another linter: pinned here, separate from the oxlint
+// lintrs runs on. Typed rules need oxlint-tsgolint; configs come from
+// @oxlint/migrate.
+const oxlintTools = join(work, "oxlint");
+const oxlintVersions = {
+  oxlint: "1.96.0",
+  "oxlint-tsgolint": "7.0.2009",
+  "@oxlint/migrate": "1.96.0",
+};
+mkdirSync(oxlintTools, { recursive: true });
+const oxlintPackage = JSON.stringify(
+  { private: true, dependencies: oxlintVersions },
+  null,
+  2,
+);
+const oxlintManifest = join(oxlintTools, "package.json");
+if (
+  !existsSync(oxlintManifest) ||
+  readFileSync(oxlintManifest, "utf8") !== oxlintPackage
+) {
+  writeFileSync(oxlintManifest, oxlintPackage);
+  execFileSync("npm", ["install", "--no-audit", "--no-fund"], {
+    cwd: oxlintTools,
+    stdio: "inherit",
+  });
+}
+
+// Converts a project's ESLint config to .oxlintrc.bench.json with
+// @oxlint/migrate, including type-aware rules. oxlint loads JS plugins from
+// the config's directory, so each one is pointed at the file the ESLint config
+// loads it from (`resolveFrom`), or at `shims[specifier]`.
+function migrate(cwd, { resolveFrom = cwd, shims = {} } = {}) {
+  const out = join(cwd, ".oxlintrc.bench.json");
+  execFileSync(
+    join(oxlintTools, "node_modules/.bin/migrate"),
+    ["--type-aware", "--output-file", out, "eslint.config.mjs"],
+    { cwd, stdio: ["ignore", "ignore", "inherit"] },
+  );
+  const config = JSON.parse(readFileSync(out, "utf8"));
+  const require = createRequire(join(resolveFrom, "package.json"));
+  for (const section of [config, ...(config.overrides ?? [])])
+    if (section.jsPlugins !== undefined)
+      section.jsPlugins = section.jsPlugins.map(
+        specifier => shims[specifier] ?? require.resolve(specifier),
+      );
+  writeFileSync(out, `${JSON.stringify(config, null, 2)}\n`);
+}
+migrate(target);
+// The custom JS rule as an oxlint JS plugin, for the custom-rule suite.
+writeFileSync(
+  join(target, ".oxlintrc.calls-js.json"),
+  `${JSON.stringify(
+    {
+      jsPlugins: [join(rules, "js.mjs")],
+      categories: { correctness: "off" },
+      ignorePatterns: [
+        "**/test.ts",
+        "**/*.test.ts",
+        "**/tests/**",
+        "**/test/**",
+      ],
+      rules: { "bench/call-returns-union": "error" },
+    },
+    null,
+    2,
+  )}\n`,
 );
 process.stdout.write(`bench target ready: ${target}\n`);
 
@@ -134,5 +203,19 @@ function setupN8n() {
         pathToFileURL(join(repo, "host/native/index.mjs")).href,
       ),
     );
+  // n8n's config loads its plugins from @n8n/eslint-config, including its
+  // own rules, which @oxlint/migrate names eslint-plugin-n8n-local-rules.
+  const eslintConfig = join(dir, "packages/@n8n/eslint-config");
+  const localRules = join(cli, ".lintrs-bench/n8n-local-rules.mjs");
+  writeFileSync(
+    localRules,
+    `export { localRulesPlugin as default } from ${JSON.stringify(
+      pathToFileURL(join(eslintConfig, "dist/plugin.js")).href,
+    )};\n`,
+  );
+  migrate(cli, {
+    resolveFrom: eslintConfig,
+    shims: { "eslint-plugin-n8n-local-rules": localRules },
+  });
   process.stdout.write(`bench target ready: ${cli}\n`);
 }

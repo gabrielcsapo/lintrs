@@ -3,6 +3,7 @@ import { withBase } from "@rspress/core/runtime";
 import {
   baselineOf,
   bundledResults,
+  measuredOf,
   normalize,
   type BenchmarkResults,
   type Parity,
@@ -60,6 +61,10 @@ function parityLine(parity: Parity) {
     if (parity.onlyThis > 0)
       parts.push(`${parity.onlyThis} only in this scenario`);
   }
+  if ((parity.atDifferentPosition ?? 0) > 0)
+    parts.push(
+      `${parity.atDifferentPosition} reported at a different position`,
+    );
   if (parity.messageTextDifferences > 0)
     parts.push(
       `${parity.messageTextDifferences} message text difference${
@@ -73,6 +78,7 @@ function isIdentical(parity: Parity) {
   return (
     parity.onlyBaseline === 0 &&
     parity.onlyThis === 0 &&
+    (parity.atDifferentPosition ?? 0) === 0 &&
     parity.messageTextDifferences === 0
   );
 }
@@ -88,15 +94,16 @@ function Chart({
 }) {
   const format = metric === "wallMs" ? seconds : megabytes;
   const relative = metric === "wallMs" ? relativeTime : relativeMemory;
+  const measured = measuredOf(suite);
   const scale = Math.max(
-    ...suite.scenarios.map(scenario => scenario[metric].max),
+    ...measured.map(scenario => scenario[metric].max),
     Number.EPSILON,
   );
   const percent = (value: number) => `${(value / scale) * 100}%`;
   // The best (lowest) result among the non-baseline scenarios gets the
   // mascot's motion lines, but only when it actually beats the baseline.
   const best = Math.min(
-    ...suite.scenarios
+    ...measured
       .filter(scenario => scenario.id !== suite.baseline)
       .map(scenario => scenario[metric].median),
   );
@@ -107,6 +114,20 @@ function Chart({
       className={`lintrs-bench-chart lintrs-bench-chart--${crawl} rp-not-doc`}
     >
       {suite.scenarios.map((scenario, index) => {
+        if (scenario.unsupported !== undefined)
+          return (
+            <li
+              className="lintrs-bench-row lintrs-bench-row--unsupported"
+              key={scenario.id}
+            >
+              <span className="lintrs-bench-name" title={scenario.description}>
+                {scenario.name}
+              </span>
+              <span className="lintrs-bench-unsupported">
+                can't run: {scenario.unsupported}
+              </span>
+            </li>
+          );
         const value = scenario[metric];
         const isBaseline = scenario.id === suite.baseline;
         // Too short to fit a head without crowding the body: plain bar.
@@ -262,19 +283,27 @@ function SuiteSection({ suite }: { suite: Suite }) {
               </tr>
             </thead>
             <tbody>
-              {suite.scenarios.map(scenario => (
-                <tr key={scenario.id}>
-                  <td>{scenario.name}</td>
-                  <td>{scenario.description ?? ""}</td>
-                  <td>{seconds(scenario.wallMs.median)}</td>
-                  <td>
-                    {seconds(scenario.wallMs.min)} –{" "}
-                    {seconds(scenario.wallMs.max)}
-                  </td>
-                  <td>{megabytes(scenario.peakMemoryMB.median)}</td>
-                  <td>{scenario.messages}</td>
-                </tr>
-              ))}
+              {suite.scenarios.map(scenario =>
+                scenario.unsupported !== undefined ? (
+                  <tr key={scenario.id}>
+                    <td>{scenario.name}</td>
+                    <td>{scenario.description ?? ""}</td>
+                    <td colSpan={4}>can't run: {scenario.unsupported}</td>
+                  </tr>
+                ) : (
+                  <tr key={scenario.id}>
+                    <td>{scenario.name}</td>
+                    <td>{scenario.description ?? ""}</td>
+                    <td>{seconds(scenario.wallMs.median)}</td>
+                    <td>
+                      {seconds(scenario.wallMs.min)} –{" "}
+                      {seconds(scenario.wallMs.max)}
+                    </td>
+                    <td>{megabytes(scenario.peakMemoryMB.median)}</td>
+                    <td>{scenario.messages}</td>
+                  </tr>
+                ),
+              )}
             </tbody>
           </table>
         </div>

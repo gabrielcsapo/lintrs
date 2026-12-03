@@ -1,11 +1,12 @@
 ---
-description: Measured wall time, peak memory and diagnostic parity for lintrs and ESLint on date-fns and on n8n's server package, including a custom typed rule written in JS and in Rust.
+description: Measured wall time, peak memory and diagnostic parity for lintrs, ESLint and oxlint on date-fns and on n8n's server package, including a custom typed rule written in JS and in Rust.
 ---
 
 # Benchmarks
 
 Two suites on date-fns, and one on a large real-world project: n8n's server
-package, linted with n8n's own ESLint config. Numbers come from
+package, linted with n8n's own ESLint config. Each suite also runs oxlint on
+the same config, as `@oxlint/migrate` converts it. Numbers come from
 `docs/bench/results.json`, produced by `npm run bench` (harness in `bench/`).
 
 import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
@@ -49,6 +50,23 @@ import MemoryTimeline from "../components/MemoryTimeline";
   with the JavaScript rule, and it cuts lintrs's time on this suite by about a
   quarter and its peak memory by over 40%.
 
+- **oxlint** runs each config as `@oxlint/migrate` converts it, with its
+  own implementations of the rules: Rust, with typed rules in a separate Go
+  process (`oxlint-tsgolint`), and using every core by default. It is much
+  the fastest, 0.36 s on date-fns and 9 s on n8n, but it is a different
+  linter: its findings differ from ESLint's. On date-fns it misses 262 of
+  ESLint's 581 findings, mostly `no-unused-vars` reports for names starting
+  with `_`, which oxlint does not report with this config, and reports 154 at a
+  different position. On n8n it misses 403 of 3,144 and reports 5,146 that
+  ESLint does not, nearly all from its own `consistent-type-imports`. Its
+  peak memory on n8n, across its two processes, is 9.9 GB: about what lintrs
+  uses with the JavaScript `no-cycle` rule, and twice lintrs with the native
+  one.
+- **oxlint (JS rule)**: oxlint cannot run the custom typed rule. Its JS
+  plugins get no type information (`parserServices` is an empty object), so
+  a rule that asks a type checker fails on every file. Running your own typed
+  JavaScript rules unchanged is what lintrs is for.
+
 ## Native rules and memory
 
 A rule written in Rust keeps its working state in Rust, next to the type
@@ -60,20 +78,17 @@ port (`bench/rules/import-cycle`, benchmark-only) walks the import graph
 lintrs's checker resolved while building the program, so it has nothing to
 parse and almost nothing to keep.
 
-On that suite, swapping that one rule cuts lintrs's peak memory by 46%, from
-9.1 GB to 4.9 GB, and its peak JavaScript heap by 61%, from 5.9 GB to 2.3 GB.
-ESLint, running the same configuration, peaks at 14.9 GB, 13.3 GB of it
+On that suite, swapping that one rule cuts lintrs's peak memory by 44%, from
+9.1 GB to 5.1 GB, and its peak JavaScript heap by 59%, from 5.9 GB to 2.4 GB.
+ESLint, running the same configuration, peaks at 14.7 GB, 13.1 GB of it
 JavaScript heap. Both lintrs runs report identical findings, including every
-ESLint finding (see the suite notes above). The chart shows each
-tool's JavaScript heap over one run. ESLint's climbs past 12 GB and lintrs's
-past 4 GB as the import rules re-parse more of the project; with the native
-rule it grows too, but stays around 2 GB or less.
+ESLint finding (see the suite notes above).
 
-The chart plots the JavaScript heap rather than total memory because the heap
-is V8's own count and stays exact on a busy machine, while resident memory
-leaves out pages macOS has compressed or swapped out (see
-[Methodology](#methodology)). Peak memory in the table is each process's
-footprint, which counts them.
+The chart shows each tool's memory over one run, summed across every process
+it starts (see [Methodology](#methodology)). ESLint's grows for the whole run,
+to about 14.5 GB, and lintrs's to about 9 GB, as the import rules re-parse
+more of the project; with the native rule it grows too, but peaks at about
+5 GB. oxlint, much faster, climbs to 9.5 GB within its 9 seconds.
 
 <MemoryTimeline suite="n8n-cli" />
 
@@ -202,21 +217,38 @@ revisions.
 
 Each timed sample records wall time, user and system CPU time, their sum
 (`cpuMs`), average CPU utilization (`cpuPercent = 100 × cpuMs / wallMs`),
-voluntary/involuntary context switches, peak RSS and peak memory in MiB,
-and the peak JavaScript heap. Utilization can
-exceed 100% (one fully occupied logical CPU); zero-duration timer samples
-record null utilization and are excluded from its summary. CPU time includes waited-for child processes
-and can exceed wall time when threads run in parallel. Peak RSS is the
-largest process high-water mark reported by the OS, not simultaneous memory
-summed across the process tree. Peak memory, which the charts show, is peak
-RSS, except on large suites run on macOS, where it is the lint process's own
-peak memory footprint. Resident memory leaves out pages macOS has compressed
-or swapped out, so a process of several gigabytes on a busy machine reports
-less RSS than it uses; the footprint counts them, as Activity Monitor does.
-Every scenario also loads `bench/memory-sampler.cjs`, which samples the main
-thread's JavaScript heap every 100 ms: its peak, and over the run with the
-median peak memory, a timeline. Compare the same machine and dependency
-versions before and after a change.
+voluntary/involuntary context switches, peak RSS, peak memory, and the peak
+JavaScript heap. Utilization can exceed 100% (one fully occupied logical
+CPU); zero-duration timer samples record null utilization and are excluded
+from its summary. CPU time includes waited-for child processes and can exceed
+wall time when threads run in parallel.
+
+Peak RSS is the largest single process's high-water mark, as `/usr/bin/time`
+reports it. Peak memory, which the charts show, is the sum across every
+process a scenario starts: `bench/tree-memory.py` samples them every 100 ms.
+That matters for tools that run as several processes, such as oxlint, which
+runs its typed rules in a separate `tsgolint` process. On macOS each process
+counts its physical footprint, which includes pages the system has compressed
+or swapped out, as Activity Monitor does; resident memory leaves them out, so
+a process of several gigabytes on a busy machine reports less RSS than it
+uses. On Linux each process counts its resident memory. When a run is too
+short for the sampler to catch its peak, peak memory is the peak RSS. The
+memory chart shows the sampled total over the run with the median peak
+memory. For ESLint and lintrs, `bench/memory-sampler.cjs` also records the
+peak JavaScript heap of the process's main thread, where their rules run.
+Compare the same machine and dependency versions before and after a change.
+
+oxlint is compared as a different linter, with its own implementations of
+the rules it supports. `bench/setup.mjs` installs a pinned oxlint,
+`oxlint-tsgolint` and `@oxlint/migrate` (versions in the results file),
+converts each suite's ESLint config with
+`@oxlint/migrate --type-aware`, and points the JS plugins it keeps at the
+files the ESLint config loads. oxlint names rules differently (for example
+`typescript(no-explicit-any)`), so its findings are compared with ESLint's by
+rule name, file and position. The same rule in the same file at another
+position counts as reported at a different position, not as missing. A
+scenario a tool cannot run is checked once for its expected failure, and is
+listed with the reason; the benchmark fails if that failure goes away.
 
 Involuntary switches record preemptions, a contention signal, not time spent
 waiting for a CPU. Voluntary switches include blocking for I/O and locks.
