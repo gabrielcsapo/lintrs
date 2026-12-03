@@ -99,7 +99,9 @@ jobs:
           fi
           # Versions already on npm are skipped, so a partly published tag can
           # re-run. A fresh package can stay unreadable for a while after
-          # publishing, so npm's own "already published" refusal counts too.
+          # publishing, and npm stages some versions for review before they
+          # are readable, so npm's refusal to publish over a published or
+          # staged version counts too.
           publish() {
             spec=$(tar -xOzf "$1" package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); p.name + "@" + p.version')
             if npm view "$spec" version >/dev/null 2>&1; then
@@ -111,7 +113,7 @@ jobs:
               return
             fi
             cat publish.log
-            grep -q "cannot publish over the previously published" publish.log || return 1
+            grep -qiE "cannot publish over (the )?previously (published|staged)" publish.log || return 1
             echo "$spec is already published; skipping"
           }
           # Platform packages first: @lintrs/cli depends on them. The ./ prefix
