@@ -10,12 +10,15 @@ the release tarball) are needed only to
 
 Yes, with gaps. See [Limitations](./limitations).
 
-## Why are typed rules slower than in ESLint?
+## Are typed rules faster than in ESLint?
 
-Each type answer crosses from the Rust checker to JavaScript and is turned
-into the objects typescript-eslint rules expect; under ESLint, TypeScript is
-already in the same process. Untyped work and the checker itself are faster.
-See [Typed JavaScript rules are slower than ESLint](./limitations#typed-javascript-rules-are-slower-than-eslint).
+Yes, with the in-process binding, which the npm package uses: lintrs takes
+less wall time, CPU and memory than ESLint on every
+[benchmark](/benchmarks) suite, with the same diagnostics. Each type answer
+still crosses from the Rust checker into the objects typescript-eslint rules
+expect; see [Where typed-rule time goes](/benchmarks#where-typed-rule-time-goes).
+Without the binding, typed rules are slower; see
+[Limitations](./limitations#typed-rules-without-the-in-process-binding).
 
 ## How does it differ from oxlint's JS plugins?
 
