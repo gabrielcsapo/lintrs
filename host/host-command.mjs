@@ -1,4 +1,4 @@
-// The lintrs binary's helper modes (`--finalize-host`, `--host-comments`,
+// The lintrs binary's helper modes (`--finalize-host`, `--inline-comments`,
 // `--parse-graphql`), run in process through the binding when it is loaded.
 //
 // Spawning the binary from the host forks the host process. Once oxlint has
@@ -15,7 +15,7 @@ import { isAbsolute } from "node:path";
 // The binary prints failures with these prefixes; keep them in process.
 const prefixes = {
   "finalize-host": "lintrs",
-  "host-comments": "lintrs comment parser",
+  "inline-comments": "lintrs comment parser",
   "parse-graphql": "lintrs GraphQL parser",
 };
 

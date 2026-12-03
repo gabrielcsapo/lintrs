@@ -109,8 +109,8 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
 }
 
 fn main() -> ExitCode {
-    if std::env::args().any(|argument| argument == "--host-comments") {
-        return match lintrs::host::parse_comments() {
+    if std::env::args().any(|argument| argument == "--inline-comments") {
+        return match lintrs::host::inline_comments() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("lintrs comment parser: {error:#}");
