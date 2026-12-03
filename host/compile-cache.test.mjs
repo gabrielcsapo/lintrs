@@ -89,7 +89,12 @@ test("workers share the parent's default module compilation directory", t => {
   const records = f.trace();
   const parent = records.find(record => record.threadId === 0);
   assert.equal(typeof parent?.cache, "string");
-  assert.equal(records.length, 3);
+  // The main thread lints one slice and one worker the other.
+  assert.equal(records.length, 2, JSON.stringify(records));
+  assert.ok(
+    records.some(record => record.threadId !== 0),
+    JSON.stringify(records),
+  );
   assert.ok(
     records.every(record => record.cache === parent.cache),
     JSON.stringify(records),

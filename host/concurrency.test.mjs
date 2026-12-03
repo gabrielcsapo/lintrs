@@ -23,7 +23,7 @@ import { tsrsSdkRoot } from "./type-services/sdk.mjs";
 
 import { workerCount } from "./parallel.mjs";
 
-test("parallel selection evaluates file configurations only in workers and tolerates empty slices", t => {
+test("parallel selection evaluates each file configuration once and tolerates empty slices", t => {
   // Resolved: lintrs reports paths against its working directory, which the
   // OS resolves (macOS's temporary directory sits behind /var -> /private/var).
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "lintrs-selection-")));
@@ -55,12 +55,20 @@ export default [{files:[file=>{appendFileSync(${JSON.stringify(trace)},threadId+
     [join(dir, "c.ts")],
   );
   assert.equal(files[0].messages[0].ruleId, "no-debugger");
+  // Each file once: the main thread selects the first slice itself, and
+  // never the workers' files.
   const evaluations = readFileSync(trace, "utf8").trim().split("\n");
-  assert.equal(evaluations.length, 4);
-  assert.ok(
-    evaluations.every(line => !line.startsWith("0:")),
-    evaluations.join("\n"),
+  assert.equal(evaluations.length, 4, evaluations.join("\n"));
+  const byFile = new Map(
+    evaluations.map(line => [
+      line.slice(line.indexOf(":") + 1),
+      line.slice(0, line.indexOf(":")),
+    ]),
   );
+  assert.equal(byFile.size, 4, evaluations.join("\n"));
+  assert.equal(byFile.get(join(dir, "a.ts")), "0", evaluations.join("\n"));
+  for (const file of ["b.ts", "c.ts", "d.ts"])
+    assert.notEqual(byFile.get(join(dir, file)), "0", evaluations.join("\n"));
 });
 
 const root = resolve(import.meta.dirname, "..");
