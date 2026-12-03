@@ -1,5 +1,6 @@
-// Workers resolve their own file configurations, then share one type-checker
-// session. Native libraries build at the preparation barrier, before parsing.
+// The main thread and the workers each lint a slice of the files, resolving
+// their own file configurations, and share one type-checker session.
+// Native libraries build at the preparation barrier, before parsing.
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, flushCompileCache } from "node:module";
 import { availableParallelism, tmpdir } from "node:os";
@@ -99,6 +100,53 @@ function runWorker(options, env, threads, profiles) {
   return { worker, prepared: prepared.promise, completed: completed.promise };
 }
 
+// Scopes the configuration to one slice of files and selects and configures
+// them; also lists the native rule libraries they enable.
+async function prepare(loaded, slice, quiet, profile) {
+  const loadedConfig = await (profile?.phaseAsync("Configuration scoping", () =>
+    scopeConfig(loaded, slice),
+  ) ?? scopeConfig(loaded, slice));
+  const select = () =>
+    selectFiles(slice, loadedConfig.configs, { allowEmpty: true });
+  const files = profile?.phase("File configuration", select) ?? select();
+  const configure = () =>
+    inlineConfigs(files, loadedConfig.configs, loadedConfig.rules);
+  const inlineOverrides =
+    profile?.phase("Inline configuration", configure) ?? configure();
+  const libraries = new Set();
+  for (const file of files)
+    for (const [id, setting] of Object.entries(
+      (inlineOverrides.get(file) ?? loadedConfig.configs.getConfig(file))
+        .rules ?? {},
+    )) {
+      if (setting[0] === 0 || (quiet && setting[0] === 1)) continue;
+      const meta = loadedConfig.rules.get(id)?.meta?.lintrs;
+      if (meta?.native !== true) continue;
+      const { plugin, rule, crate, prebuilt, root } = meta;
+      libraries.add(JSON.stringify({ plugin, rule, crate, prebuilt, root }));
+    }
+  return {
+    files,
+    loadedConfig,
+    inlineOverrides,
+    libraries: [...libraries].map(value => JSON.parse(value)),
+  };
+}
+
+// Runs `action` with this thread's type services attached to the shared
+// session, like a worker's, when there is one.
+async function attached(token, action) {
+  if (token === undefined) return action();
+  const previous = process.env.LINTRS_SHARED_SESSION;
+  process.env.LINTRS_SHARED_SESSION = token;
+  try {
+    return await action();
+  } finally {
+    if (previous === undefined) delete process.env.LINTRS_SHARED_SESSION;
+    else process.env.LINTRS_SHARED_SESSION = previous;
+  }
+}
+
 /** `profiles`, when given, collects each worker thread's profiler snapshot
  * (TIMING); the single-thread path profiles into the caller's thread. */
 export async function lint({
@@ -172,7 +220,16 @@ export async function lint({
     ).href;
     // Workers need the parent's compiled configuration before it exits.
     flushCompileCache();
-    const running = Array.from({ length: workers }, (_, index) => {
+    const slices = Array.from({ length: workers }, (_, index) =>
+      files.slice(
+        Math.floor((index * files.length) / workers),
+        Math.floor(((index + 1) * files.length) / workers),
+      ),
+    );
+    // The main thread lints the first slice itself: it has loaded the
+    // configuration already, so one thread fewer loads it again and holds a
+    // copy of it, its plugins and their caches.
+    const running = slices.slice(1).map((slice, index) => {
       const parserCopy = join(scratch, `oxlint-${index}.node`);
       copyFileSync(parserBinding, parserCopy);
       return runWorker(
@@ -180,10 +237,7 @@ export async function lint({
           configPath,
           quiet,
           requireNative,
-          files: files.slice(
-            Math.floor((index * files.length) / workers),
-            Math.floor(((index + 1) * files.length) / workers),
-          ),
+          files: slice,
           parserBinding: parserCopy,
           parserLoader,
         },
@@ -192,18 +246,37 @@ export async function lint({
         profiles,
       );
     });
+    // Prepared while the workers load their configuration.
+    const own = await prepare(loadedConfig, slices[0], quiet, profile);
     const preparations = await Promise.all(running.map(item => item.prepared));
-    const selected = preparations.flatMap(item => item.files);
+    const selected = [
+      ...own.files,
+      ...preparations.flatMap(item => item.files),
+    ];
     if (selected.length === 0) throw new Error("No configured files selected");
     const resolveLibrary = createNativeLibraryResolver();
-    for (const preparation of preparations)
+    for (const preparation of [own, ...preparations])
       for (const meta of preparation.libraries) {
         resolveLibrary(meta);
       }
     for (const item of running) item.worker.postMessage("start");
-    const results = (
-      await Promise.all(running.map(item => item.completed))
-    ).flat();
+    const ownResults =
+      own.files.length === 0
+        ? []
+        : await attached(env.LINTRS_SHARED_SESSION, () =>
+            lintFiles({
+              configPath,
+              quiet,
+              requireNative,
+              files: own.files,
+              loadedConfig: own.loadedConfig,
+              inlineOverrides: own.inlineOverrides,
+            }),
+          );
+    const results = [
+      ...ownResults,
+      ...(await Promise.all(running.map(item => item.completed))).flat(),
+    ];
     // Keep the single-thread order (the engine's code-unit sort) so output
     // is identical regardless of --concurrency.
     const order = new Map(
@@ -235,38 +308,15 @@ if (!isMainThread) {
     const loaded = await (profile?.phaseAsync("Configuration load", () =>
       loadConfig(workerData.configPath),
     ) ?? loadConfig(workerData.configPath));
-    const loadedConfig = await (profile?.phaseAsync(
-      "Configuration scoping",
-      () => scopeConfig(loaded, workerData.files),
-    ) ?? scopeConfig(loaded, workerData.files));
-    const select = () =>
-      selectFiles(workerData.files, loadedConfig.configs, {
-        allowEmpty: true,
-      });
-    const files = profile?.phase("File configuration", select) ?? select();
-    const configure = () =>
-      inlineConfigs(files, loadedConfig.configs, loadedConfig.rules);
-    const inlineOverrides =
-      profile?.phase("Inline configuration", configure) ?? configure();
-    const libraries = new Set();
-    for (const file of files)
-      for (const [id, setting] of Object.entries(
-        (inlineOverrides.get(file) ?? loadedConfig.configs.getConfig(file))
-          .rules ?? {},
-      )) {
-        if (setting[0] === 0 || (workerData.quiet && setting[0] === 1))
-          continue;
-        const meta = loadedConfig.rules.get(id)?.meta?.lintrs;
-        if (meta?.native !== true) continue;
-        const { plugin, rule, crate, prebuilt, root } = meta;
-        libraries.add(JSON.stringify({ plugin, rule, crate, prebuilt, root }));
-      }
+    const { files, loadedConfig, inlineOverrides, libraries } = await prepare(
+      loaded,
+      workerData.files,
+      workerData.quiet,
+      profile,
+    );
     const start = new Promise(resolve => parentPort.once("message", resolve));
     parentPort.postMessage({
-      prepared: {
-        files,
-        libraries: [...libraries].map(value => JSON.parse(value)),
-      },
+      prepared: { files, libraries },
     });
     await start;
     const results =
