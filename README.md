@@ -35,8 +35,8 @@ Output matches ESLint's `unix` formatter (or `-f json`); exit codes match too.
   [Profiling rules](https://gabrielcsapo.github.io/lintrs/guide/profiling)
   (`TIMING=1`)
 - [Benchmarks](https://gabrielcsapo.github.io/lintrs/benchmarks) against
-  ESLint, and why typed JavaScript rules are
-  [still slower](https://gabrielcsapo.github.io/lintrs/guide/limitations#typed-javascript-rules-are-slower-than-eslint)
+  ESLint, including typed JavaScript rules and a large project (n8n's server
+  package)
 
 ## Develop
 

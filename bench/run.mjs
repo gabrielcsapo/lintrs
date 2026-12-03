@@ -77,9 +77,9 @@ const suites = [
       },
       {
         id: "lintrs",
-        name: "lintrs",
+        name: "lintrs (child process)",
         description:
-          "lintrs CLI, default transport (tsrs session in a child process)",
+          "lintrs executable without its in-process binding: the tsrs session runs in a child process",
         command: resolve(values.binary),
         args: lintrsArgs("eslint.config.mjs"),
         env: {},
@@ -87,7 +87,8 @@ const suites = [
       {
         id: "lintrs-in-process",
         name: "lintrs (in-process)",
-        description: "lintrs CLI with the in-process Node-API binding",
+        description:
+          "lintrs CLI with the in-process Node-API binding, as the npm package runs it",
         command: join(native, "bin/lintrs"),
         args: lintrsArgs("eslint.config.mjs"),
         env: inProcess(join(native, "lib/liblintrs.node")),

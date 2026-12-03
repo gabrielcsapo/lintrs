@@ -14,17 +14,17 @@ import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
 
 ## Reading the results
 
-- **Stock typed rules**: lintrs is currently slower than ESLint and uses less
-  memory, with the same diagnostics. The difference is moving each type
-  answer from the Rust checker into the objects these JS rules expect, not the
-  checker or the rules; see
-  [why](/guide/limitations#typed-javascript-rules-are-slower-than-eslint).
-  [Profiling](/guide/profiling) shows where it goes per rule (`TIMING=1`).
-- **Message text differences** in the stock suite are the order of union
-  members in three `no-redundant-type-constituents` messages (`0 | 1 | 2 | 10
-| 3 | …` against `0 | 1 | 2 | 3 | … | 10`): the same type, printed in
-  TypeScript's internal type order. That order varies between ESLint's own
-  runs; lintrs printed it the same way every time.
+- **Stock typed rules**: with the in-process binding, which the npm package
+  uses, lintrs takes less wall time, CPU and memory than ESLint and reports the
+  same diagnostics. Without the binding, the child-process transport is slower;
+  see [Limitations](/guide/limitations#typed-rules-without-the-in-process-binding).
+  [Where typed-rule time goes](#where-typed-rule-time-goes) explains the
+  remaining costs.
+- **Message text** in the stock suite matched ESLint's exactly in this run.
+  ESLint prints some union types in TypeScript's internal type order, which
+  varies between its own runs; in other runs, three
+  `no-redundant-type-constituents` messages differ only in that order
+  (`0 | 1 | 2 | 10 | 3 | …` against `0 | 1 | 2 | 3 | … | 10`).
 - **One checker-heavy custom rule**: the JS rule takes less wall time under
   lintrs than ESLint. Its Rust version takes less still.
 - **Extra diagnostics** in the custom suite come from TypeScript 7 generic
@@ -32,7 +32,7 @@ import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
   not a rule bug.
 
 - **A large project, n8n's server package**: with n8n's own config and its
-  4,551 files, lintrs takes about 40% less wall time and 60% less CPU than
+  4,551 files, lintrs takes over 40% less wall time and over 60% less CPU than
   ESLint and peaks lower in memory. Every ESLint finding is reported at the
   same location by the same rule. 53 messages print a long type differently
   (TypeScript's truncation, such as `{ ...; }` against `...`, or property
@@ -48,7 +48,109 @@ import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
   options and n8n's suppression comments, and its findings compare with
   ESLint's like the other scenarios. Its findings are identical to lintrs's
   with the JavaScript rule, and it cuts lintrs's time on this suite by about a
-  quarter and its peak memory by about a third.
+  quarter and its peak memory by over 40%.
+
+## Where typed-rule time goes
+
+Under ESLint, typescript-eslint calls TypeScript in the same JavaScript
+process: asking for a type is a function call that returns an object. Under
+lintrs the checker runs in Rust, so every answer crosses from Rust into
+JavaScript (**Crossing**) and becomes the TypeScript-shaped objects those
+rules expect (**Adapter**). lintrs saves time parsing, building the program
+and running untyped work, and gives part of it back in crossing and adapter
+costs: the more type questions a configuration asks, the smaller its lead.
+[Profiling](/guide/profiling) shows that split per rule (`TIMING=1`), and
+`LINTRS_TRACE` per file.
+
+The largest saving so far came from repeated answers. Most type answers are a
+type the JavaScript side already holds (85% on date-fns), and lintrs now sends
+those as their id only instead of rebuilding and discarding the full object.
+The comparisons below record earlier, smaller changes.
+
+[Sharing adapter proxy handlers](https://github.com/gabrielcsapo/lintrs/tree/main/docs/bench/shared-handlers)
+reduced peak RSS by about 2% in a date-fns comparison. CPU and wall-time
+ranges overlapped; that change does not establish a speedup or remove the
+result-conversion cost. The report includes full benchmark samples and a
+direct interleaved comparison with byte-identical diagnostics.
+
+A separate [parser-thread comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/parser-threads/README.md)
+found that the single JavaScript worker also paid for excess parser threads.
+The default is now one parser thread per worker; an explicit
+`LINTRS_OXLINT_THREADS` override remains available for parser-heavy workloads.
+This reduces CPU and parser-buffer costs without changing the type-answer
+conversion described above.
+
+A [response-ordering comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/response-order/README.md)
+addresses repeated map rebuilding inside checker responses. Already ordered
+objects now return directly; other objects retain canonical field order by
+sorting their existing map. Warm native-query CPU improved 7.5–22.4%, while
+the full lint benchmark showed no consistent CPU, RSS, or wall-time gain.
+Node-API conversion remains a separate cost.
+
+An [inline response-key comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/inline-response-keys/README.md)
+targets that conversion by keeping the first eight property-name handles
+inside each response encoder. Warm native-query CPU improved 4.5–5.5%, with
+unchanged response digests; wider responses retain a hash-table fallback.
+These targeted measurements do not establish an equivalent whole-linter
+speedup or a memory or contention improvement.
+
+A [single-map type-response comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/single-type-response-map/README.md)
+removes the intermediate map used to assemble optional fields. Warm Rust
+processing improved 3.7–7.2%; total native-query CPU improved consistently
+only at the largest measured batch size (2.6%). Complete lint gains remain
+inconclusive. Both revisions have the two mapped-type checker failures
+documented in that report.
+
+[Reserving mandatory type-response fields](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/type-response-capacity/README.md)
+reduces another allocation cost while constructing checker answers. Batched
+warm native-query CPU improved 3.3–4.0%; single-response calls were
+inconclusive. This remains incremental conversion work, with the adapter
+and the rest of lint execution still contributing to the total.
+
+A [typed-input decoding comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/typed-input-decoding/README.md)
+addresses argument conversion with bounded inline ancestor storage, named
+prototype lookups, and validated array reservation. Argument-conversion
+medians improved 8.3–12.5% in warm native queries; total query CPU improved
+0.9–1.9%. This does not establish an equivalent whole-linter gain.
+
+A [typed object-reservation comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/typed-object-reservation/README.md)
+reserves input maps from their validated enumerated field count. Warm
+four-field queries reduce argument-conversion time 5.8% and total CPU
+1.4%; three-field controls and complete lint gains remain inconclusive.
+Undefined or deleted fields can leave reserved capacity unused.
+
+A [numeric node-range comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/numeric-node-ranges/README.md)
+addresses allocation in the adapter's node-map indexes. Packing ordinary
+integer offsets into exact numeric keys reduced isolated map-workload CPU
+by 18.0% and retained map heap by 13.7%; large offsets keep a string-key
+fallback. Whole-linter CPU, RSS, wall time, and contention remain inconclusive.
+
+A [small range-key comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/small-range-keys/README.md)
+keeps offsets in 30-bit numeric keys for files shorter than 32,768 code units.
+Isolated node-map CPU improves 7.6%, wall time 8.0%, and retained map heap
+16.3%. Larger files retain wide keys; complete lint and contention gains
+remain inconclusive.
+
+The following [temporary start-set comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/node-map-start-allocation/README.md)
+removes per-node sets when a node has no modifier aliases. Isolated node-map
+CPU improved another 8.1% against the numeric-key parent. Retained map heap
+was unchanged, and complete lint runs did not establish overall CPU, RSS,
+wall-time, or contention gains.
+
+A [node-map lookup comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/node-map-lookups/README.md)
+caches numeric kind lists per SDK enum, counts matching nodes without
+temporary arrays, and removes a redundant cache read. Isolated map-workload
+CPU improves 2.6% and wall time 2.3%; retained map heap is unchanged.
+Complete lint and contention gains remain inconclusive.
+
+What changes the picture:
+
+- **Rules written in Rust** skip both costs: they query the checker directly.
+  The same custom typed rule is about 3× faster than under ESLint (see
+  [Benchmarks](/benchmarks) and [Rust rules](/guide/rust-rules)).
+- **Profiling** shows where a given config spends its time:
+  `TIMING=1 lintrs …` splits each rule into its own code, adapter, checker
+  work and crossing ([Profiling rules](/guide/profiling)).
 
 ## Methodology
 
