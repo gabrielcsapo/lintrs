@@ -145,8 +145,9 @@ export async function lint({
         // Untyped runs never need the SDK; let typed workers report it.
       }
     if (process.env.LINTRS_IN_PROCESS_BINDING !== undefined) {
-      // One owner session shared by every worker keeps a single type
-      // checker; workers attach through LINTRS_SHARED_SESSION.
+      // One owner session shared by every worker keeps a single program;
+      // workers attach through LINTRS_SHARED_SESSION and each checks it on
+      // a checker lane of its own (vendor/tsrs_api checker/lane.rs).
       const binding = require(process.env.LINTRS_IN_PROCESS_BINDING);
       owner = binding.createSession(process.cwd());
       env.LINTRS_SHARED_SESSION = owner.share();

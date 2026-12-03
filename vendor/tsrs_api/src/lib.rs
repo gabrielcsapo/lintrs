@@ -34,3 +34,5 @@ pub(crate) mod checker;
 
 pub use handler::{ApiError, ApiResult, ClientConn, ErrorKind, Handler, Response};
 pub use session::{Session, SessionOptions};
+/// lintrs: see checker/lane.rs.
+pub use checker::lane::with_lane as with_lintrs_checker_lane;

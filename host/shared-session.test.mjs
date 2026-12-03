@@ -90,3 +90,39 @@ test(
     attached.close();
   },
 );
+
+test(
+  "attached sessions get checker lanes of their own unless LINTRS_CHECKER_LANES=0",
+  { skip: binding === undefined },
+  async t => {
+    const directory = mkdtempSync(join(tmpdir(), "lintrs-lanes-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const owner = binding.createSession(directory);
+    t.after(() => owner.close());
+    const token = owner.share();
+    const lane = session => JSON.parse(session.timing()).checkerLane;
+    const first = binding.attachSession(token);
+    const second = binding.attachSession(token);
+    t.after(() => {
+      first.close();
+      second.close();
+    });
+    assert.equal(lane(owner), 0);
+    assert.notEqual(lane(first), 0);
+    assert.notEqual(lane(second), 0);
+    assert.notEqual(lane(first), lane(second));
+    // A lane's Rust registry records only what its own client was sent.
+    first.setCompactKnownTypes(true);
+
+    const previous = process.env.LINTRS_CHECKER_LANES;
+    process.env.LINTRS_CHECKER_LANES = "0";
+    t.after(() => {
+      if (previous === undefined) delete process.env.LINTRS_CHECKER_LANES;
+      else process.env.LINTRS_CHECKER_LANES = previous;
+    });
+    const shared = binding.attachSession(token);
+    t.after(() => shared.close());
+    assert.equal(lane(shared), 0);
+    assert.throws(() => shared.setCompactKnownTypes(true), /checker lane/u);
+  },
+);

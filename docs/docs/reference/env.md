@@ -39,8 +39,9 @@
 
 ## Internal
 
-| Variable                | Effect                                                             |
-| ----------------------- | ------------------------------------------------------------------ |
-| `LINTRS_SHARED_SESSION` | Token `--concurrency` workers use to attach to the shared session. |
-| `LINTRS_CONFIG_EXPORT`  | Named config export to read. Set by workers.                       |
-| `LINTRS_TEST_BINARY`    | Binary the host tests drive. Default: `target/debug/lintrs`.       |
+| Variable                | Effect                                                                                                           |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `LINTRS_SHARED_SESSION` | Token `--concurrency` workers use to attach to the shared session.                                               |
+| `LINTRS_CHECKER_LANES`  | `0` makes `--concurrency` workers take turns on one type checker instead of each using its own. For comparisons. |
+| `LINTRS_CONFIG_EXPORT`  | Named config export to read. Set by workers.                                                                     |
+| `LINTRS_TEST_BINARY`    | Binary the host tests drive. Default: `target/debug/lintrs`.                                                     |
