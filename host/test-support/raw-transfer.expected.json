@@ -1,0 +1,3900 @@
+[
+  {
+    "filePath": "bom.ts",
+    "messages": [
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Program\",[0,182]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Program",
+        "endLine": 9,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "program {\"hasBOM\":true,\"lines\":[\"// leading comment\",\"const emoji = '😀 ünïcödé';\",\"const re = /[😀]+\\\\d{2}/u;\",\"/* block\",\" comment */\",\"export function f(a: number): string {\",\"  return `${a} ${emoji} ${re.source}`;\",\"}\",\"\"],\"length\":182}",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Program",
+        "endLine": 9,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "comment [\"Line\",\" leading comment\",[0,18]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"const\",[20,25],null]",
+        "line": 2,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[20,47]]",
+        "line": 2,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 2,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"emoji\",[26,31],null]",
+        "line": 2,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 12
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[26,46]]",
+        "line": 2,
+        "column": 7,
+        "nodeType": "VariableDeclarator",
+        "endLine": 2,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[26,31]]",
+        "line": 2,
+        "column": 7,
+        "nodeType": "Identifier",
+        "endLine": 2,
+        "endColumn": 12
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[32,33],null]",
+        "line": 2,
+        "column": 13,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"String\",\"'😀 ünïcödé'\",[34,46],null]",
+        "line": 2,
+        "column": 15,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[34,46]]",
+        "line": 2,
+        "column": 15,
+        "nodeType": "Literal",
+        "endLine": 2,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "quotes",
+        "severity": 1,
+        "message": "Strings must use doublequote.",
+        "line": 2,
+        "column": 15,
+        "nodeType": "Literal",
+        "messageId": "wrongQuotes",
+        "endLine": 2,
+        "endColumn": 27,
+        "fix": {
+          "range": [
+            34,
+            46
+          ],
+          "text": "\"😀 ünïcödé\""
+        }
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[46,47],null]",
+        "line": 2,
+        "column": 27,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"const\",[49,54],null]",
+        "line": 3,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[49,74]]",
+        "line": 3,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 3,
+        "endColumn": 26
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"re\",[55,57],null]",
+        "line": 3,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 9
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[55,73]]",
+        "line": 3,
+        "column": 7,
+        "nodeType": "VariableDeclarator",
+        "endLine": 3,
+        "endColumn": 25
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[55,57]]",
+        "line": 3,
+        "column": 7,
+        "nodeType": "Identifier",
+        "endLine": 3,
+        "endColumn": 9
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[58,59],null]",
+        "line": 3,
+        "column": 10,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"RegularExpression\",\"/[😀]+\\\\d{2}/u\",[60,73],{\"pattern\":\"[😀]+\\\\d{2}\",\"flags\":\"u\"}]",
+        "line": 3,
+        "column": 12,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 25
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[60,73]]",
+        "line": 3,
+        "column": 12,
+        "nodeType": "Literal",
+        "endLine": 3,
+        "endColumn": 25
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[73,74],null]",
+        "line": 3,
+        "column": 25,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 26
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "comment [\"Block\",\" block\\r\\n comment \",[76,97]]",
+        "line": 4,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 12
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"export\",[99,105],null]",
+        "line": 6,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ExportNamedDeclaration\",[99,180]]",
+        "line": 6,
+        "column": 1,
+        "nodeType": "ExportNamedDeclaration",
+        "endLine": 8,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"function\",[106,114],null]",
+        "line": 6,
+        "column": 8,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 16
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"FunctionDeclaration\",[106,180]]",
+        "line": 6,
+        "column": 8,
+        "nodeType": "FunctionDeclaration",
+        "endLine": 8,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"f\",[115,116],null]",
+        "line": 6,
+        "column": 17,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[115,116]]",
+        "line": 6,
+        "column": 17,
+        "nodeType": "Identifier",
+        "endLine": 6,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"(\",[116,117],null]",
+        "line": 6,
+        "column": 18,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"a\",[117,118],null]",
+        "line": 6,
+        "column": 19,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 20
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[117,126]]",
+        "line": 6,
+        "column": 19,
+        "nodeType": "Identifier",
+        "endLine": 6,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\":\",[118,119],null]",
+        "line": 6,
+        "column": 20,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSTypeAnnotation\",[118,126]]",
+        "line": 6,
+        "column": 20,
+        "nodeType": "TSTypeAnnotation",
+        "endLine": 6,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"number\",[120,126],null]",
+        "line": 6,
+        "column": 22,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSNumberKeyword\",[120,126]]",
+        "line": 6,
+        "column": 22,
+        "nodeType": "TSNumberKeyword",
+        "endLine": 6,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\")\",[126,127],null]",
+        "line": 6,
+        "column": 28,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 29
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\":\",[127,128],null]",
+        "line": 6,
+        "column": 29,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 30
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSTypeAnnotation\",[127,135]]",
+        "line": 6,
+        "column": 29,
+        "nodeType": "TSTypeAnnotation",
+        "endLine": 6,
+        "endColumn": 37
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"string\",[129,135],null]",
+        "line": 6,
+        "column": 31,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 37
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSStringKeyword\",[129,135]]",
+        "line": 6,
+        "column": 31,
+        "nodeType": "TSStringKeyword",
+        "endLine": 6,
+        "endColumn": 37
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[136,137],null]",
+        "line": 6,
+        "column": 38,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 39
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"BlockStatement\",[136,180]]",
+        "line": 6,
+        "column": 38,
+        "nodeType": "BlockStatement",
+        "endLine": 8,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"return\",[141,147],null]",
+        "line": 7,
+        "column": 3,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 9
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ReturnStatement\",[141,177]]",
+        "line": 7,
+        "column": 3,
+        "nodeType": "ReturnStatement",
+        "endLine": 7,
+        "endColumn": 39
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"`${\",[148,151],null]",
+        "line": 7,
+        "column": 10,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 13
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateLiteral\",[148,176]]",
+        "line": 7,
+        "column": 10,
+        "nodeType": "TemplateLiteral",
+        "endLine": 7,
+        "endColumn": 38
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[148,151]]",
+        "line": 7,
+        "column": 10,
+        "nodeType": "TemplateElement",
+        "endLine": 7,
+        "endColumn": 13
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"a\",[151,152],null]",
+        "line": 7,
+        "column": 13,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[151,152]]",
+        "line": 7,
+        "column": 13,
+        "nodeType": "Identifier",
+        "endLine": 7,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"} ${\",[152,156],null]",
+        "line": 7,
+        "column": 14,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[152,156]]",
+        "line": 7,
+        "column": 14,
+        "nodeType": "TemplateElement",
+        "endLine": 7,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"emoji\",[156,161],null]",
+        "line": 7,
+        "column": 18,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 23
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[156,161]]",
+        "line": 7,
+        "column": 18,
+        "nodeType": "Identifier",
+        "endLine": 7,
+        "endColumn": 23
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"} ${\",[161,165],null]",
+        "line": 7,
+        "column": 23,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[161,165]]",
+        "line": 7,
+        "column": 23,
+        "nodeType": "TemplateElement",
+        "endLine": 7,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"re\",[165,167],null]",
+        "line": 7,
+        "column": 27,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 29
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"MemberExpression\",[165,174]]",
+        "line": 7,
+        "column": 27,
+        "nodeType": "MemberExpression",
+        "endLine": 7,
+        "endColumn": 36
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[165,167]]",
+        "line": 7,
+        "column": 27,
+        "nodeType": "Identifier",
+        "endLine": 7,
+        "endColumn": 29
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\".\",[167,168],null]",
+        "line": 7,
+        "column": 29,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 30
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"source\",[168,174],null]",
+        "line": 7,
+        "column": 30,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 36
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[168,174]]",
+        "line": 7,
+        "column": 30,
+        "nodeType": "Identifier",
+        "endLine": 7,
+        "endColumn": 36
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"}`\",[174,176],null]",
+        "line": 7,
+        "column": 36,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 38
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[174,176]]",
+        "line": 7,
+        "column": 36,
+        "nodeType": "TemplateElement",
+        "endLine": 7,
+        "endColumn": 38
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[176,177],null]",
+        "line": 7,
+        "column": 38,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 39
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[179,180],null]",
+        "line": 8,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 8,
+        "endColumn": 2
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 65,
+    "fatalErrorCount": 0,
+    "warningCount": 1,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 1,
+    "usedDeprecatedRules": [
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "no-multi-spaces",
+                "url": "https://eslint.style/rules/no-multi-spaces"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//no-multi-spaces"
+        ],
+        "ruleId": "no-multi-spaces"
+      },
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "spaced-comment",
+                "url": "https://eslint.style/rules/spaced-comment"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//spaced-comment"
+        ],
+        "ruleId": "spaced-comment"
+      },
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "quotes",
+                "url": "https://eslint.style/rules/quotes"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//quotes"
+        ],
+        "ruleId": "quotes"
+      }
+    ],
+    "source": "// leading comment\r\nconst emoji = '😀 ünïcödé';\r\nconst re = /[😀]+\\d{2}/u;\r\n/* block\r\n comment */\r\nexport function f(a: number): string {\r\n  return `${a} ${emoji} ${re.source}`;\r\n}\r\n"
+  },
+  {
+    "filePath": "component.tsx",
+    "messages": [
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Program\",[0,166]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Program",
+        "endLine": 6,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "program {\"hasBOM\":false,\"lines\":[\"import type { FC } from 'react';\",\"export const C: FC<{ n: number }> = ({ n }) => (\",\"  <span data-n={n}>{n > 1 ? 'many 😀' : 'one'}</span>\",\");\",\"export enum E { A = 1, B }\",\"\"],\"length\":166}",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Program",
+        "endLine": 6,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"import\",[0,6],null]",
+        "line": 1,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ImportDeclaration\",[0,32]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": "ImportDeclaration",
+        "endLine": 1,
+        "endColumn": 33
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"type\",[7,11],null]",
+        "line": 1,
+        "column": 8,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 12
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[12,13],null]",
+        "line": 1,
+        "column": 13,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"FC\",[14,16],null]",
+        "line": 1,
+        "column": 15,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 17
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ImportSpecifier\",[14,16]]",
+        "line": 1,
+        "column": 15,
+        "nodeType": "ImportSpecifier",
+        "endLine": 1,
+        "endColumn": 17
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[14,16]]",
+        "line": 1,
+        "column": 15,
+        "nodeType": "Identifier",
+        "endLine": 1,
+        "endColumn": 17
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[14,16]]",
+        "line": 1,
+        "column": 15,
+        "nodeType": "Identifier",
+        "endLine": 1,
+        "endColumn": 17
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[17,18],null]",
+        "line": 1,
+        "column": 18,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"from\",[19,23],null]",
+        "line": 1,
+        "column": 20,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 24
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"String\",\"'react'\",[24,31],null]",
+        "line": 1,
+        "column": 25,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 32
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[24,31]]",
+        "line": 1,
+        "column": 25,
+        "nodeType": "Literal",
+        "endLine": 1,
+        "endColumn": 32
+      },
+      {
+        "ruleId": "quotes",
+        "severity": 1,
+        "message": "Strings must use doublequote.",
+        "line": 1,
+        "column": 25,
+        "nodeType": "Literal",
+        "messageId": "wrongQuotes",
+        "endLine": 1,
+        "endColumn": 32,
+        "fix": {
+          "range": [
+            24,
+            31
+          ],
+          "text": "\"react\""
+        }
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[31,32],null]",
+        "line": 1,
+        "column": 32,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 33
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"export\",[33,39],null]",
+        "line": 2,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ExportNamedDeclaration\",[33,138]]",
+        "line": 2,
+        "column": 1,
+        "nodeType": "ExportNamedDeclaration",
+        "endLine": 4,
+        "endColumn": 3
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"const\",[40,45],null]",
+        "line": 2,
+        "column": 8,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 13
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[40,138]]",
+        "line": 2,
+        "column": 8,
+        "nodeType": "VariableDeclaration",
+        "endLine": 4,
+        "endColumn": 3
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"C\",[46,47],null]",
+        "line": 2,
+        "column": 14,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 15
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[46,137]]",
+        "line": 2,
+        "column": 14,
+        "nodeType": "VariableDeclarator",
+        "endLine": 4,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[46,66]]",
+        "line": 2,
+        "column": 14,
+        "nodeType": "Identifier",
+        "endLine": 2,
+        "endColumn": 34
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\":\",[47,48],null]",
+        "line": 2,
+        "column": 15,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 16
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSTypeAnnotation\",[47,66]]",
+        "line": 2,
+        "column": 15,
+        "nodeType": "TSTypeAnnotation",
+        "endLine": 2,
+        "endColumn": 34
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"FC\",[49,51],null]",
+        "line": 2,
+        "column": 17,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSTypeReference\",[49,66]]",
+        "line": 2,
+        "column": 17,
+        "nodeType": "TSTypeReference",
+        "endLine": 2,
+        "endColumn": 34
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[49,51]]",
+        "line": 2,
+        "column": 17,
+        "nodeType": "Identifier",
+        "endLine": 2,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"<\",[51,52],null]",
+        "line": 2,
+        "column": 19,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 20
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSTypeParameterInstantiation\",[51,66]]",
+        "line": 2,
+        "column": 19,
+        "nodeType": "TSTypeParameterInstantiation",
+        "endLine": 2,
+        "endColumn": 34
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[52,53],null]",
+        "line": 2,
+        "column": 20,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSTypeLiteral\",[52,65]]",
+        "line": 2,
+        "column": 20,
+        "nodeType": "TSTypeLiteral",
+        "endLine": 2,
+        "endColumn": 33
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"n\",[54,55],null]",
+        "line": 2,
+        "column": 22,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 23
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSPropertySignature\",[54,63]]",
+        "line": 2,
+        "column": 22,
+        "nodeType": "TSPropertySignature",
+        "endLine": 2,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[54,55]]",
+        "line": 2,
+        "column": 22,
+        "nodeType": "Identifier",
+        "endLine": 2,
+        "endColumn": 23
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\":\",[55,56],null]",
+        "line": 2,
+        "column": 23,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 24
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSTypeAnnotation\",[55,63]]",
+        "line": 2,
+        "column": 23,
+        "nodeType": "TSTypeAnnotation",
+        "endLine": 2,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"number\",[57,63],null]",
+        "line": 2,
+        "column": 25,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSNumberKeyword\",[57,63]]",
+        "line": 2,
+        "column": 25,
+        "nodeType": "TSNumberKeyword",
+        "endLine": 2,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[64,65],null]",
+        "line": 2,
+        "column": 32,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 33
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\">\",[65,66],null]",
+        "line": 2,
+        "column": 33,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 34
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[67,68],null]",
+        "line": 2,
+        "column": 35,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 36
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"(\",[69,70],null]",
+        "line": 2,
+        "column": 37,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 38
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ArrowFunctionExpression\",[69,137]]",
+        "line": 2,
+        "column": 37,
+        "nodeType": "ArrowFunctionExpression",
+        "endLine": 4,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[70,71],null]",
+        "line": 2,
+        "column": 38,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 39
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ObjectPattern\",[70,75]]",
+        "line": 2,
+        "column": 38,
+        "nodeType": "ObjectPattern",
+        "endLine": 2,
+        "endColumn": 43
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"n\",[72,73],null]",
+        "line": 2,
+        "column": 40,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 41
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Property\",[72,73]]",
+        "line": 2,
+        "column": 40,
+        "nodeType": "Property",
+        "endLine": 2,
+        "endColumn": 41
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[72,73]]",
+        "line": 2,
+        "column": 40,
+        "nodeType": "Identifier",
+        "endLine": 2,
+        "endColumn": 41
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[72,73]]",
+        "line": 2,
+        "column": 40,
+        "nodeType": "Identifier",
+        "endLine": 2,
+        "endColumn": 41
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[74,75],null]",
+        "line": 2,
+        "column": 42,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 43
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\")\",[75,76],null]",
+        "line": 2,
+        "column": 43,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 44
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=>\",[77,79],null]",
+        "line": 2,
+        "column": 45,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 47
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"(\",[80,81],null]",
+        "line": 2,
+        "column": 48,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 49
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"<\",[84,85],null]",
+        "line": 3,
+        "column": 3,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 4
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXElement\",[84,135]]",
+        "line": 3,
+        "column": 3,
+        "nodeType": "JSXElement",
+        "endLine": 3,
+        "endColumn": 54
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXOpeningElement\",[84,101]]",
+        "line": 3,
+        "column": 3,
+        "nodeType": "JSXOpeningElement",
+        "endLine": 3,
+        "endColumn": 20
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"JSXIdentifier\",\"span\",[85,89],null]",
+        "line": 3,
+        "column": 4,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 8
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXIdentifier\",[85,89]]",
+        "line": 3,
+        "column": 4,
+        "nodeType": "JSXIdentifier",
+        "endLine": 3,
+        "endColumn": 8
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"JSXIdentifier\",\"data-n\",[90,96],null]",
+        "line": 3,
+        "column": 9,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 15
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXAttribute\",[90,100]]",
+        "line": 3,
+        "column": 9,
+        "nodeType": "JSXAttribute",
+        "endLine": 3,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXIdentifier\",[90,96]]",
+        "line": 3,
+        "column": 9,
+        "nodeType": "JSXIdentifier",
+        "endLine": 3,
+        "endColumn": 15
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[96,97],null]",
+        "line": 3,
+        "column": 15,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 16
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[97,98],null]",
+        "line": 3,
+        "column": 16,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 17
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXExpressionContainer\",[97,100]]",
+        "line": 3,
+        "column": 16,
+        "nodeType": "JSXExpressionContainer",
+        "endLine": 3,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"n\",[98,99],null]",
+        "line": 3,
+        "column": 17,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[98,99]]",
+        "line": 3,
+        "column": 17,
+        "nodeType": "Identifier",
+        "endLine": 3,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[99,100],null]",
+        "line": 3,
+        "column": 18,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\">\",[100,101],null]",
+        "line": 3,
+        "column": 19,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 20
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[101,102],null]",
+        "line": 3,
+        "column": 20,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXExpressionContainer\",[101,128]]",
+        "line": 3,
+        "column": 20,
+        "nodeType": "JSXExpressionContainer",
+        "endLine": 3,
+        "endColumn": 47
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"n\",[102,103],null]",
+        "line": 3,
+        "column": 21,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 22
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ConditionalExpression\",[102,127]]",
+        "line": 3,
+        "column": 21,
+        "nodeType": "ConditionalExpression",
+        "endLine": 3,
+        "endColumn": 46
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"BinaryExpression\",[102,107]]",
+        "line": 3,
+        "column": 21,
+        "nodeType": "BinaryExpression",
+        "endLine": 3,
+        "endColumn": 26
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[102,103]]",
+        "line": 3,
+        "column": 21,
+        "nodeType": "Identifier",
+        "endLine": 3,
+        "endColumn": 22
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\">\",[104,105],null]",
+        "line": 3,
+        "column": 23,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 24
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Numeric\",\"1\",[106,107],null]",
+        "line": 3,
+        "column": 25,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 26
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[106,107]]",
+        "line": 3,
+        "column": 25,
+        "nodeType": "Literal",
+        "endLine": 3,
+        "endColumn": 26
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"?\",[108,109],null]",
+        "line": 3,
+        "column": 27,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"String\",\"'many 😀'\",[110,119],null]",
+        "line": 3,
+        "column": 29,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 38
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[110,119]]",
+        "line": 3,
+        "column": 29,
+        "nodeType": "Literal",
+        "endLine": 3,
+        "endColumn": 38
+      },
+      {
+        "ruleId": "quotes",
+        "severity": 1,
+        "message": "Strings must use doublequote.",
+        "line": 3,
+        "column": 29,
+        "nodeType": "Literal",
+        "messageId": "wrongQuotes",
+        "endLine": 3,
+        "endColumn": 38,
+        "fix": {
+          "range": [
+            110,
+            119
+          ],
+          "text": "\"many 😀\""
+        }
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\":\",[120,121],null]",
+        "line": 3,
+        "column": 39,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 40
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"String\",\"'one'\",[122,127],null]",
+        "line": 3,
+        "column": 41,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 46
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[122,127]]",
+        "line": 3,
+        "column": 41,
+        "nodeType": "Literal",
+        "endLine": 3,
+        "endColumn": 46
+      },
+      {
+        "ruleId": "quotes",
+        "severity": 1,
+        "message": "Strings must use doublequote.",
+        "line": 3,
+        "column": 41,
+        "nodeType": "Literal",
+        "messageId": "wrongQuotes",
+        "endLine": 3,
+        "endColumn": 46,
+        "fix": {
+          "range": [
+            122,
+            127
+          ],
+          "text": "\"one\""
+        }
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[127,128],null]",
+        "line": 3,
+        "column": 46,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 47
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"<\",[128,129],null]",
+        "line": 3,
+        "column": 47,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 48
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXClosingElement\",[128,135]]",
+        "line": 3,
+        "column": 47,
+        "nodeType": "JSXClosingElement",
+        "endLine": 3,
+        "endColumn": 54
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"/\",[129,130],null]",
+        "line": 3,
+        "column": 48,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 49
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"JSXIdentifier\",\"span\",[130,134],null]",
+        "line": 3,
+        "column": 49,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 53
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXIdentifier\",[130,134]]",
+        "line": 3,
+        "column": 49,
+        "nodeType": "JSXIdentifier",
+        "endLine": 3,
+        "endColumn": 53
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\">\",[134,135],null]",
+        "line": 3,
+        "column": 53,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 54
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\")\",[136,137],null]",
+        "line": 4,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[137,138],null]",
+        "line": 4,
+        "column": 2,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 3
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"export\",[139,145],null]",
+        "line": 5,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ExportNamedDeclaration\",[139,165]]",
+        "line": 5,
+        "column": 1,
+        "nodeType": "ExportNamedDeclaration",
+        "endLine": 5,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"enum\",[146,150],null]",
+        "line": 5,
+        "column": 8,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 12
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSEnumDeclaration\",[146,165]]",
+        "line": 5,
+        "column": 8,
+        "nodeType": "TSEnumDeclaration",
+        "endLine": 5,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"E\",[151,152],null]",
+        "line": 5,
+        "column": 13,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[151,152]]",
+        "line": 5,
+        "column": 13,
+        "nodeType": "Identifier",
+        "endLine": 5,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[153,154],null]",
+        "line": 5,
+        "column": 15,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 16
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSEnumBody\",[153,165]]",
+        "line": 5,
+        "column": 15,
+        "nodeType": "TSEnumBody",
+        "endLine": 5,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"A\",[155,156],null]",
+        "line": 5,
+        "column": 17,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSEnumMember\",[155,160]]",
+        "line": 5,
+        "column": 17,
+        "nodeType": "TSEnumMember",
+        "endLine": 5,
+        "endColumn": 22
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[155,156]]",
+        "line": 5,
+        "column": 17,
+        "nodeType": "Identifier",
+        "endLine": 5,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 1,
+        "message": "'A' is defined but never used.",
+        "line": 5,
+        "column": 17,
+        "nodeType": "Identifier",
+        "messageId": "unusedVar",
+        "endLine": 5,
+        "endColumn": 18,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "desc": "Remove unused variable 'A'.",
+            "data": {
+              "varName": "A"
+            },
+            "fix": {
+              "range": [
+                155,
+                156
+              ],
+              "text": ""
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[157,158],null]",
+        "line": 5,
+        "column": 19,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 20
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Numeric\",\"1\",[159,160],null]",
+        "line": 5,
+        "column": 21,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 22
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[159,160]]",
+        "line": 5,
+        "column": 21,
+        "nodeType": "Literal",
+        "endLine": 5,
+        "endColumn": 22
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\",\",[160,161],null]",
+        "line": 5,
+        "column": 22,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 23
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"B\",[162,163],null]",
+        "line": 5,
+        "column": 24,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 25
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TSEnumMember\",[162,163]]",
+        "line": 5,
+        "column": 24,
+        "nodeType": "TSEnumMember",
+        "endLine": 5,
+        "endColumn": 25
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[162,163]]",
+        "line": 5,
+        "column": 24,
+        "nodeType": "Identifier",
+        "endLine": 5,
+        "endColumn": 25
+      },
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 1,
+        "message": "'B' is defined but never used.",
+        "line": 5,
+        "column": 24,
+        "nodeType": "Identifier",
+        "messageId": "unusedVar",
+        "endLine": 5,
+        "endColumn": 25,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "desc": "Remove unused variable 'B'.",
+            "data": {
+              "varName": "B"
+            },
+            "fix": {
+              "range": [
+                160,
+                163
+              ],
+              "text": ""
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[164,165],null]",
+        "line": 5,
+        "column": 26,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 27
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 111,
+    "fatalErrorCount": 0,
+    "warningCount": 5,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 3,
+    "usedDeprecatedRules": [
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "no-multi-spaces",
+                "url": "https://eslint.style/rules/no-multi-spaces"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//no-multi-spaces"
+        ],
+        "ruleId": "no-multi-spaces"
+      },
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "spaced-comment",
+                "url": "https://eslint.style/rules/spaced-comment"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//spaced-comment"
+        ],
+        "ruleId": "spaced-comment"
+      },
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "quotes",
+                "url": "https://eslint.style/rules/quotes"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//quotes"
+        ],
+        "ruleId": "quotes"
+      }
+    ],
+    "source": "import type { FC } from 'react';\nexport const C: FC<{ n: number }> = ({ n }) => (\n  <span data-n={n}>{n > 1 ? 'many 😀' : 'one'}</span>\n);\nexport enum E { A = 1, B }\n"
+  },
+  {
+    "filePath": "crlf.js",
+    "messages": [
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Program\",[0,108]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Program",
+        "endLine": 10,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "program {\"hasBOM\":false,\"lines\":[\"'use strict';\",\"var a = 1;\",\"if (a) {\",\"  a++;  // trailing\",\"}\",\"var s = 'line\",\"sep';\",\"var t = `two\",\"lines` + s;\",\"\"],\"length\":108}",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Program",
+        "endLine": 10,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"String\",\"'use strict'\",[0,12],null]",
+        "line": 1,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 13
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ExpressionStatement\",[0,13]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": "ExpressionStatement",
+        "endLine": 1,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[0,12]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Literal",
+        "endLine": 1,
+        "endColumn": 13
+      },
+      {
+        "ruleId": "quotes",
+        "severity": 1,
+        "message": "Strings must use doublequote.",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Literal",
+        "messageId": "wrongQuotes",
+        "endLine": 1,
+        "endColumn": 13,
+        "fix": {
+          "range": [
+            0,
+            12
+          ],
+          "text": "\"use strict\""
+        }
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[12,13],null]",
+        "line": 1,
+        "column": 13,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"var\",[15,18],null]",
+        "line": 2,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 4
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[15,25]]",
+        "line": 2,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 2,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"a\",[19,20],null]",
+        "line": 2,
+        "column": 5,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[19,24]]",
+        "line": 2,
+        "column": 5,
+        "nodeType": "VariableDeclarator",
+        "endLine": 2,
+        "endColumn": 10
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[19,20]]",
+        "line": 2,
+        "column": 5,
+        "nodeType": "Identifier",
+        "endLine": 2,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[21,22],null]",
+        "line": 2,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 8
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Numeric\",\"1\",[23,24],null]",
+        "line": 2,
+        "column": 9,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 10
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[23,24]]",
+        "line": 2,
+        "column": 9,
+        "nodeType": "Literal",
+        "endLine": 2,
+        "endColumn": 10
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[24,25],null]",
+        "line": 2,
+        "column": 10,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"if\",[27,29],null]",
+        "line": 3,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 3
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"IfStatement\",[27,59]]",
+        "line": 3,
+        "column": 1,
+        "nodeType": "IfStatement",
+        "endLine": 5,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"(\",[30,31],null]",
+        "line": 3,
+        "column": 4,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 5
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"a\",[31,32],null]",
+        "line": 3,
+        "column": 5,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[31,32]]",
+        "line": 3,
+        "column": 5,
+        "nodeType": "Identifier",
+        "endLine": 3,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\")\",[32,33],null]",
+        "line": 3,
+        "column": 6,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[34,35],null]",
+        "line": 3,
+        "column": 8,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 9
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"BlockStatement\",[34,59]]",
+        "line": 3,
+        "column": 8,
+        "nodeType": "BlockStatement",
+        "endLine": 5,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"a\",[39,40],null]",
+        "line": 4,
+        "column": 3,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 4
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"ExpressionStatement\",[39,43]]",
+        "line": 4,
+        "column": 3,
+        "nodeType": "ExpressionStatement",
+        "endLine": 4,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"UpdateExpression\",[39,42]]",
+        "line": 4,
+        "column": 3,
+        "nodeType": "UpdateExpression",
+        "endLine": 4,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[39,40]]",
+        "line": 4,
+        "column": 3,
+        "nodeType": "Identifier",
+        "endLine": 4,
+        "endColumn": 4
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"++\",[40,42],null]",
+        "line": 4,
+        "column": 4,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[42,43],null]",
+        "line": 4,
+        "column": 6,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "no-multi-spaces",
+        "severity": 1,
+        "message": "Multiple spaces found before '// trailing'.",
+        "line": 4,
+        "column": 7,
+        "nodeType": "Line",
+        "messageId": "multipleSpaces",
+        "endLine": 4,
+        "endColumn": 9,
+        "fix": {
+          "range": [
+            43,
+            45
+          ],
+          "text": " "
+        }
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "comment [\"Line\",\" trailing\",[45,56]]",
+        "line": 4,
+        "column": 9,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 20
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[58,59],null]",
+        "line": 5,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 2
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"var\",[61,64],null]",
+        "line": 6,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 4
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[61,80]]",
+        "line": 6,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 7,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"s\",[65,66],null]",
+        "line": 6,
+        "column": 5,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[65,79]]",
+        "line": 6,
+        "column": 5,
+        "nodeType": "VariableDeclarator",
+        "endLine": 7,
+        "endColumn": 5
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[65,66]]",
+        "line": 6,
+        "column": 5,
+        "nodeType": "Identifier",
+        "endLine": 6,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[67,68],null]",
+        "line": 6,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 8
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"String\",\"'line sep'\",[69,79],null]",
+        "line": 6,
+        "column": 9,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 5
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[69,79]]",
+        "line": 6,
+        "column": 9,
+        "nodeType": "Literal",
+        "endLine": 7,
+        "endColumn": 5
+      },
+      {
+        "ruleId": "quotes",
+        "severity": 1,
+        "message": "Strings must use doublequote.",
+        "line": 6,
+        "column": 9,
+        "nodeType": "Literal",
+        "messageId": "wrongQuotes",
+        "endLine": 7,
+        "endColumn": 5,
+        "fix": {
+          "range": [
+            69,
+            79
+          ],
+          "text": "\"line sep\""
+        }
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[79,80],null]",
+        "line": 7,
+        "column": 5,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"var\",[82,85],null]",
+        "line": 8,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 8,
+        "endColumn": 4
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[82,106]]",
+        "line": 8,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 9,
+        "endColumn": 12
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"t\",[86,87],null]",
+        "line": 8,
+        "column": 5,
+        "nodeType": null,
+        "endLine": 8,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[86,105]]",
+        "line": 8,
+        "column": 5,
+        "nodeType": "VariableDeclarator",
+        "endLine": 9,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[86,87]]",
+        "line": 8,
+        "column": 5,
+        "nodeType": "Identifier",
+        "endLine": 8,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 1,
+        "message": "'t' is assigned a value but never used.",
+        "line": 8,
+        "column": 5,
+        "nodeType": "Identifier",
+        "messageId": "unusedVar",
+        "endLine": 8,
+        "endColumn": 6,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "desc": "Remove unused variable 't'.",
+            "data": {
+              "varName": "t"
+            },
+            "fix": {
+              "range": [
+                82,
+                106
+              ],
+              "text": ""
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[88,89],null]",
+        "line": 8,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 8,
+        "endColumn": 8
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"`two lines`\",[90,101],null]",
+        "line": 8,
+        "column": 9,
+        "nodeType": null,
+        "endLine": 9,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"BinaryExpression\",[90,105]]",
+        "line": 8,
+        "column": 9,
+        "nodeType": "BinaryExpression",
+        "endLine": 9,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateLiteral\",[90,101]]",
+        "line": 8,
+        "column": 9,
+        "nodeType": "TemplateLiteral",
+        "endLine": 9,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[90,101]]",
+        "line": 8,
+        "column": 9,
+        "nodeType": "TemplateElement",
+        "endLine": 9,
+        "endColumn": 7
+      },
+      {
+        "ruleId": "no-irregular-whitespace",
+        "severity": 2,
+        "message": "Irregular whitespace not allowed.",
+        "line": 8,
+        "column": 13,
+        "nodeType": "Program",
+        "messageId": "noIrregularWhitespace",
+        "endLine": 9,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"+\",[102,103],null]",
+        "line": 9,
+        "column": 8,
+        "nodeType": null,
+        "endLine": 9,
+        "endColumn": 9
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"s\",[104,105],null]",
+        "line": 9,
+        "column": 10,
+        "nodeType": null,
+        "endLine": 9,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[104,105]]",
+        "line": 9,
+        "column": 10,
+        "nodeType": "Identifier",
+        "endLine": 9,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[105,106],null]",
+        "line": 9,
+        "column": 11,
+        "nodeType": null,
+        "endLine": 9,
+        "endColumn": 12
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 55,
+    "fatalErrorCount": 0,
+    "warningCount": 4,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 3,
+    "usedDeprecatedRules": [
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "no-multi-spaces",
+                "url": "https://eslint.style/rules/no-multi-spaces"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//no-multi-spaces"
+        ],
+        "ruleId": "no-multi-spaces"
+      },
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "spaced-comment",
+                "url": "https://eslint.style/rules/spaced-comment"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//spaced-comment"
+        ],
+        "ruleId": "spaced-comment"
+      },
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "quotes",
+                "url": "https://eslint.style/rules/quotes"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//quotes"
+        ],
+        "ruleId": "quotes"
+      }
+    ],
+    "source": "'use strict';\r\nvar a = 1;\r\nif (a) {\r\n  a++;  // trailing\r\n}\r\nvar s = 'line sep';\r\nvar t = `two lines` + s;\r\n"
+  },
+  {
+    "filePath": "hashbang.js",
+    "messages": [
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Program\",[0,233]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Program",
+        "endLine": 8,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "program {\"hasBOM\":false,\"lines\":[\"#!/usr/bin/env node\",\"// a line comment\",\"const element = <div className=\\\"x\\\">{'😀'} text &amp; more</div>;\",\"const flags = /a\\\\/b[/]c/gimsuy;\",\"const division = 4 / 2 / 1;\",\"const template = `x${division}y${`z${flags}`}`;\",\"let unused = element;\",\"\"],\"length\":233}",
+        "line": 1,
+        "column": 1,
+        "nodeType": "Program",
+        "endLine": 8,
+        "endColumn": 1
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "comment [\"Shebang\",\"/usr/bin/env node\",[0,19]]",
+        "line": 1,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 1,
+        "endColumn": 20
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "comment [\"Line\",\" a line comment\",[20,37]]",
+        "line": 2,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 2,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"const\",[38,43],null]",
+        "line": 3,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[38,102]]",
+        "line": 3,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 3,
+        "endColumn": 65
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"element\",[44,51],null]",
+        "line": 3,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[44,101]]",
+        "line": 3,
+        "column": 7,
+        "nodeType": "VariableDeclarator",
+        "endLine": 3,
+        "endColumn": 64
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[44,51]]",
+        "line": 3,
+        "column": 7,
+        "nodeType": "Identifier",
+        "endLine": 3,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[52,53],null]",
+        "line": 3,
+        "column": 15,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 16
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"<\",[54,55],null]",
+        "line": 3,
+        "column": 17,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 18
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXElement\",[54,101]]",
+        "line": 3,
+        "column": 17,
+        "nodeType": "JSXElement",
+        "endLine": 3,
+        "endColumn": 64
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXOpeningElement\",[54,73]]",
+        "line": 3,
+        "column": 17,
+        "nodeType": "JSXOpeningElement",
+        "endLine": 3,
+        "endColumn": 36
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"JSXIdentifier\",\"div\",[55,58],null]",
+        "line": 3,
+        "column": 18,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXIdentifier\",[55,58]]",
+        "line": 3,
+        "column": 18,
+        "nodeType": "JSXIdentifier",
+        "endLine": 3,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"JSXIdentifier\",\"className\",[59,68],null]",
+        "line": 3,
+        "column": 22,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXAttribute\",[59,72]]",
+        "line": 3,
+        "column": 22,
+        "nodeType": "JSXAttribute",
+        "endLine": 3,
+        "endColumn": 35
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXIdentifier\",[59,68]]",
+        "line": 3,
+        "column": 22,
+        "nodeType": "JSXIdentifier",
+        "endLine": 3,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[68,69],null]",
+        "line": 3,
+        "column": 31,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 32
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"JSXText\",\"\\\"x\\\"\",[69,72],null]",
+        "line": 3,
+        "column": 32,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 35
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[69,72]]",
+        "line": 3,
+        "column": 32,
+        "nodeType": "Literal",
+        "endLine": 3,
+        "endColumn": 35
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\">\",[72,73],null]",
+        "line": 3,
+        "column": 35,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 36
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"{\",[73,74],null]",
+        "line": 3,
+        "column": 36,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 37
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXExpressionContainer\",[73,79]]",
+        "line": 3,
+        "column": 36,
+        "nodeType": "JSXExpressionContainer",
+        "endLine": 3,
+        "endColumn": 42
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"String\",\"'😀'\",[74,78],null]",
+        "line": 3,
+        "column": 37,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 41
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[74,78]]",
+        "line": 3,
+        "column": 37,
+        "nodeType": "Literal",
+        "endLine": 3,
+        "endColumn": 41
+      },
+      {
+        "ruleId": "quotes",
+        "severity": 1,
+        "message": "Strings must use doublequote.",
+        "line": 3,
+        "column": 37,
+        "nodeType": "Literal",
+        "messageId": "wrongQuotes",
+        "endLine": 3,
+        "endColumn": 41,
+        "fix": {
+          "range": [
+            74,
+            78
+          ],
+          "text": "\"😀\""
+        }
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"}\",[78,79],null]",
+        "line": 3,
+        "column": 41,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 42
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"JSXText\",\" text &amp; more\",[79,95],null]",
+        "line": 3,
+        "column": 42,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 58
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXText\",[79,95]]",
+        "line": 3,
+        "column": 42,
+        "nodeType": "JSXText",
+        "endLine": 3,
+        "endColumn": 58
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"<\",[95,96],null]",
+        "line": 3,
+        "column": 58,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 59
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXClosingElement\",[95,101]]",
+        "line": 3,
+        "column": 58,
+        "nodeType": "JSXClosingElement",
+        "endLine": 3,
+        "endColumn": 64
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"/\",[96,97],null]",
+        "line": 3,
+        "column": 59,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 60
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"JSXIdentifier\",\"div\",[97,100],null]",
+        "line": 3,
+        "column": 60,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 63
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"JSXIdentifier\",[97,100]]",
+        "line": 3,
+        "column": 60,
+        "nodeType": "JSXIdentifier",
+        "endLine": 3,
+        "endColumn": 63
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\">\",[100,101],null]",
+        "line": 3,
+        "column": 63,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 64
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[101,102],null]",
+        "line": 3,
+        "column": 64,
+        "nodeType": null,
+        "endLine": 3,
+        "endColumn": 65
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"const\",[103,108],null]",
+        "line": 4,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[103,134]]",
+        "line": 4,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 4,
+        "endColumn": 32
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"flags\",[109,114],null]",
+        "line": 4,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 12
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[109,133]]",
+        "line": 4,
+        "column": 7,
+        "nodeType": "VariableDeclarator",
+        "endLine": 4,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[109,114]]",
+        "line": 4,
+        "column": 7,
+        "nodeType": "Identifier",
+        "endLine": 4,
+        "endColumn": 12
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[115,116],null]",
+        "line": 4,
+        "column": 13,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 14
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"RegularExpression\",\"/a\\\\/b[/]c/gimsuy\",[117,133],{\"pattern\":\"a\\\\/b[/]c\",\"flags\":\"gimsuy\"}]",
+        "line": 4,
+        "column": 15,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[117,133]]",
+        "line": 4,
+        "column": 15,
+        "nodeType": "Literal",
+        "endLine": 4,
+        "endColumn": 31
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[133,134],null]",
+        "line": 4,
+        "column": 31,
+        "nodeType": null,
+        "endLine": 4,
+        "endColumn": 32
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"const\",[135,140],null]",
+        "line": 5,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[135,162]]",
+        "line": 5,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 5,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"division\",[141,149],null]",
+        "line": 5,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 15
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[141,161]]",
+        "line": 5,
+        "column": 7,
+        "nodeType": "VariableDeclarator",
+        "endLine": 5,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[141,149]]",
+        "line": 5,
+        "column": 7,
+        "nodeType": "Identifier",
+        "endLine": 5,
+        "endColumn": 15
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[150,151],null]",
+        "line": 5,
+        "column": 16,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 17
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Numeric\",\"4\",[152,153],null]",
+        "line": 5,
+        "column": 18,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"BinaryExpression\",[152,161]]",
+        "line": 5,
+        "column": 18,
+        "nodeType": "BinaryExpression",
+        "endLine": 5,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"BinaryExpression\",[152,157]]",
+        "line": 5,
+        "column": 18,
+        "nodeType": "BinaryExpression",
+        "endLine": 5,
+        "endColumn": 23
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[152,153]]",
+        "line": 5,
+        "column": 18,
+        "nodeType": "Literal",
+        "endLine": 5,
+        "endColumn": 19
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"/\",[154,155],null]",
+        "line": 5,
+        "column": 20,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Numeric\",\"2\",[156,157],null]",
+        "line": 5,
+        "column": 22,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 23
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[156,157]]",
+        "line": 5,
+        "column": 22,
+        "nodeType": "Literal",
+        "endLine": 5,
+        "endColumn": 23
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"/\",[158,159],null]",
+        "line": 5,
+        "column": 24,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 25
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Numeric\",\"1\",[160,161],null]",
+        "line": 5,
+        "column": 26,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Literal\",[160,161]]",
+        "line": 5,
+        "column": 26,
+        "nodeType": "Literal",
+        "endLine": 5,
+        "endColumn": 27
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[161,162],null]",
+        "line": 5,
+        "column": 27,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 28
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"const\",[163,168],null]",
+        "line": 6,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 6
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[163,210]]",
+        "line": 6,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 6,
+        "endColumn": 48
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"template\",[169,177],null]",
+        "line": 6,
+        "column": 7,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 15
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[169,209]]",
+        "line": 6,
+        "column": 7,
+        "nodeType": "VariableDeclarator",
+        "endLine": 6,
+        "endColumn": 47
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[169,177]]",
+        "line": 6,
+        "column": 7,
+        "nodeType": "Identifier",
+        "endLine": 6,
+        "endColumn": 15
+      },
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 1,
+        "message": "'template' is assigned a value but never used.",
+        "line": 6,
+        "column": 7,
+        "nodeType": "Identifier",
+        "messageId": "unusedVar",
+        "endLine": 6,
+        "endColumn": 15,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "desc": "Remove unused variable 'template'.",
+            "data": {
+              "varName": "template"
+            },
+            "fix": {
+              "range": [
+                163,
+                210
+              ],
+              "text": ""
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[178,179],null]",
+        "line": 6,
+        "column": 16,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 17
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"`x${\",[180,184],null]",
+        "line": 6,
+        "column": 18,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 22
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateLiteral\",[180,209]]",
+        "line": 6,
+        "column": 18,
+        "nodeType": "TemplateLiteral",
+        "endLine": 6,
+        "endColumn": 47
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[180,184]]",
+        "line": 6,
+        "column": 18,
+        "nodeType": "TemplateElement",
+        "endLine": 6,
+        "endColumn": 22
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"division\",[184,192],null]",
+        "line": 6,
+        "column": 22,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 30
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[184,192]]",
+        "line": 6,
+        "column": 22,
+        "nodeType": "Identifier",
+        "endLine": 6,
+        "endColumn": 30
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"}y${\",[192,196],null]",
+        "line": 6,
+        "column": 30,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 34
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[192,196]]",
+        "line": 6,
+        "column": 30,
+        "nodeType": "TemplateElement",
+        "endLine": 6,
+        "endColumn": 34
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"`z${\",[196,200],null]",
+        "line": 6,
+        "column": 34,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 38
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateLiteral\",[196,207]]",
+        "line": 6,
+        "column": 34,
+        "nodeType": "TemplateLiteral",
+        "endLine": 6,
+        "endColumn": 45
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[196,200]]",
+        "line": 6,
+        "column": 34,
+        "nodeType": "TemplateElement",
+        "endLine": 6,
+        "endColumn": 38
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"flags\",[200,205],null]",
+        "line": 6,
+        "column": 38,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 43
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[200,205]]",
+        "line": 6,
+        "column": 38,
+        "nodeType": "Identifier",
+        "endLine": 6,
+        "endColumn": 43
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"}`\",[205,207],null]",
+        "line": 6,
+        "column": 43,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 45
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[205,207]]",
+        "line": 6,
+        "column": 43,
+        "nodeType": "TemplateElement",
+        "endLine": 6,
+        "endColumn": 45
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Template\",\"}`\",[207,209],null]",
+        "line": 6,
+        "column": 45,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 47
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"TemplateElement\",[207,209]]",
+        "line": 6,
+        "column": 45,
+        "nodeType": "TemplateElement",
+        "endLine": 6,
+        "endColumn": 47
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[209,210],null]",
+        "line": 6,
+        "column": 47,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 48
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Keyword\",\"let\",[211,214],null]",
+        "line": 7,
+        "column": 1,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 4
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclaration\",[211,232]]",
+        "line": 7,
+        "column": 1,
+        "nodeType": "VariableDeclaration",
+        "endLine": 7,
+        "endColumn": 22
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"unused\",[215,221],null]",
+        "line": 7,
+        "column": 5,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"VariableDeclarator\",[215,231]]",
+        "line": 7,
+        "column": 5,
+        "nodeType": "VariableDeclarator",
+        "endLine": 7,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[215,221]]",
+        "line": 7,
+        "column": 5,
+        "nodeType": "Identifier",
+        "endLine": 7,
+        "endColumn": 11
+      },
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 1,
+        "message": "'unused' is assigned a value but never used.",
+        "line": 7,
+        "column": 5,
+        "nodeType": "Identifier",
+        "messageId": "unusedVar",
+        "endLine": 7,
+        "endColumn": 11,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "desc": "Remove unused variable 'unused'.",
+            "data": {
+              "varName": "unused"
+            },
+            "fix": {
+              "range": [
+                211,
+                232
+              ],
+              "text": ""
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\"=\",[222,223],null]",
+        "line": 7,
+        "column": 12,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 13
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Identifier\",\"element\",[224,231],null]",
+        "line": 7,
+        "column": 14,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "node [\"Identifier\",[224,231]]",
+        "line": 7,
+        "column": 14,
+        "nodeType": "Identifier",
+        "endLine": 7,
+        "endColumn": 21
+      },
+      {
+        "ruleId": "dump/ast",
+        "severity": 2,
+        "message": "token [\"Punctuator\",\";\",[231,232],null]",
+        "line": 7,
+        "column": 21,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 22
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 94,
+    "fatalErrorCount": 0,
+    "warningCount": 3,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 1,
+    "usedDeprecatedRules": [
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "no-multi-spaces",
+                "url": "https://eslint.style/rules/no-multi-spaces"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//no-multi-spaces"
+        ],
+        "ruleId": "no-multi-spaces"
+      },
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "spaced-comment",
+                "url": "https://eslint.style/rules/spaced-comment"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//spaced-comment"
+        ],
+        "ruleId": "spaced-comment"
+      },
+      {
+        "info": {
+          "availableUntil": "11.0.0",
+          "deprecatedSince": "8.53.0",
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "quotes",
+                "url": "https://eslint.style/rules/quotes"
+              },
+              "url": "https://eslint.style/guide/migration"
+            }
+          ],
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
+        },
+        "replacedBy": [
+          "@stylistic//quotes"
+        ],
+        "ruleId": "quotes"
+      }
+    ],
+    "source": "#!/usr/bin/env node\n// a line comment\nconst element = <div className=\"x\">{'😀'} text &amp; more</div>;\nconst flags = /a\\/b[/]c/gimsuy;\nconst division = 4 / 2 / 1;\nconst template = `x${division}y${`z${flags}`}`;\nlet unused = element;\n"
+  }
+]

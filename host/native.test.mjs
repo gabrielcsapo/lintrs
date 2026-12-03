@@ -112,22 +112,18 @@ export default [{files: ['**/*.ts'], plugins: {demo, probe},
   rules: {'demo/value-is-string': 'error', 'probe/visit': 'error'}}];`,
     });
     const report = join(dir, "coverage.json");
-    const result = run(
-      dir,
-      cache,
-      ["-f", "json", "--files-report", report, "first.ts", "later.ts"],
-      {
-        env: { LINTRS_OXLINT_THREADS: "1" },
-      },
-    );
+    const result = run(dir, cache, [
+      "-f",
+      "json",
+      "--files-report",
+      report,
+      "first.ts",
+      "later.ts",
+    ]);
     assert.equal(result.status, 2, result.stderr);
     assert.match(
       result.stderr,
       /Native rules require .* to be included in a tsconfig project/u,
-    );
-    assert.doesNotMatch(
-      result.stderr,
-      /Rust parser or host rejected an input/u,
     );
     assert.equal(result.stdout, "");
     assert.equal(existsSync(report), false);
@@ -149,11 +145,9 @@ function project(t, { config, files, crates } = {}) {
   mkdirSync(join(dir, "node_modules"), { recursive: true });
   for (const entry of [
     "eslint",
-    "oxlint",
     "typescript",
     "typescript-eslint",
     "@eslint",
-    "@oxlint",
     "@typescript-eslint",
     "espree",
   ]) {
@@ -1044,11 +1038,9 @@ export default [{ files: ["**/*.ts"], plugins: { demo: rules },
     // linked in only after install.
     for (const entry of [
       "eslint",
-      "oxlint",
       "typescript",
       "typescript-eslint",
       "@eslint",
-      "@oxlint",
       "@typescript-eslint",
       "espree",
     ]) {

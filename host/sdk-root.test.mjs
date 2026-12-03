@@ -26,7 +26,6 @@ test(
     mkdirSync(join(dir, "node_modules"), { recursive: true });
     for (const entry of [
       "eslint",
-      "oxlint",
       "typescript",
       "typescript-eslint",
       "@eslint",

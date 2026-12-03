@@ -11,5 +11,7 @@ pub mod native;
 pub use native::ts;
 pub mod languages;
 pub mod output;
+#[cfg(any(feature = "in-process-node", test))]
+mod raw_transfer;
 mod text;
 pub mod type_api;

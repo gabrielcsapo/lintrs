@@ -56,9 +56,9 @@ writeFileSync(
   ),
 );
 
-// oxlint, compared as another linter: pinned here, separate from the oxlint
-// lintrs runs on. Typed rules need oxlint-tsgolint; configs come from
-// @oxlint/migrate.
+// oxlint, compared as another linter: pinned here (lintrs itself only vendors
+// oxlint's JS plugin runtime, vendor/oxlint-runtime). Typed rules need
+// oxlint-tsgolint; configs come from @oxlint/migrate.
 const oxlintTools = join(work, "oxlint");
 const oxlintVersions = {
   oxlint: "1.96.0",

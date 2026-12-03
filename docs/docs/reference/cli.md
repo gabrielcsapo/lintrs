@@ -35,11 +35,9 @@ lintrs --quiet --files-report linted.json src  # coverage list, independent of t
 lintrs --print-config src/index.ts             # the rules and options that apply to one file
 ```
 
-Each JavaScript worker uses one parser thread by default.
-`LINTRS_OXLINT_THREADS=<positive count>` overrides it. Extra parser threads
-can help parser-heavy workloads, but add CPU and buffer costs while rules
-execute serially in a worker. Compare wall time, CPU time, peak RSS and
-contention together; see [Benchmarks](/benchmarks).
+Each JavaScript worker runs its rules on one thread while up to four
+background threads parse the files it lints next, keeping at most six parsed
+files in memory.
 
 Workers share the TypeScript program, but each type-checks with its own
 checker, so typed rules run in parallel. Each checker resolves the types its

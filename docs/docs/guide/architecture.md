@@ -3,24 +3,26 @@
 ```mermaid
 flowchart TB
   accTitle: How lintrs runs a lint
-  accDescr: The Rust CLI reads eslint.config.mjs, runs your JavaScript rules in a Node host and your Rust rules against a shared tsrs type checker, then finalizes every diagnostic in Rust.
+  accDescr: The Rust CLI reads eslint.config.mjs and starts a Node host. lintrs's Rust parses each file with oxc into memory oxlint's JS plugin runtime reads, which runs your JavaScript rules; your Rust rules run against a shared tsrs type checker; every diagnostic is finalized in Rust.
 
   config[/"eslint.config.mjs"/]:::file
   config --> cli(["lintrs CLI<br/><small>Rust binary</small>"]):::rust
 
   subgraph node ["Node.js"]
     host(["Node host"]):::js
-    host --> rules["oxlint JS rule host<br/><small>your ESLint rules</small>"]:::js
+    host --> rules["oxlint's JS plugin runtime<br/><small>vendored; your ESLint rules</small>"]:::js
   end
 
   subgraph rust ["Rust"]
+    parse["oxc parser threads<br/><small>raw-transfer buffers</small>"]:::rust
     tsrs[("tsrs session<br/><small>program + checker</small>")]:::rust
     native["Native rule libraries<br/><small>nativePlugin crates, dlopen'd</small>"]:::rust
     tsrs ~~~ native
   end
 
-  cli -- "oxlint.json<br/>(plugins: [])" --> host
+  cli --> host
   cli --> tsrs
+  parse -- "AST in shared memory" --> rules
   rules -. "typed queries<br/>(parserServices)" .-> tsrs
   native -- "lintrsRunNativeRules" --> tsrs
   rules -- "JSON diagnostics" --> finalize
@@ -28,9 +30,11 @@ flowchart TB
   finalize["Rust finalize<br/><small>eslint-disable · unused directives<br/>--quiet · unix / json output</small>"]:::rust
 ```
 
-- **Parsing.** oxc parses each file once. The ESTree AST goes to oxlint's
-  rule host; rules run unchanged, with fixes, suggestions, selectors, scopes
-  and code paths. Syntax-only runs create no checker.
+- **Parsing.** oxc parses each file once, on background threads, straight
+  into memory that oxlint's JS plugin runtime (`vendor/oxlint-runtime`)
+  reads as an ESTree AST, lazily. Rules run unchanged, with fixes,
+  suggestions, selectors, scopes and code paths. A file that does not parse
+  gets ESLint's fatal parsing error. Syntax-only runs create no checker.
 - **Types.** `parserServices` holds the program, node maps and a checker
   proxied to tsrs. Queries batch by node kind per file; caches live until the
   project's last file.

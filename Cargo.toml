@@ -4,16 +4,25 @@ members = [".", "lintrs-node", "vendor/tsrs_api"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.104"
 apollo-parser = "0.8.7"
 clap = { version = "4.6.7", features = ["derive"] }
-oxc_allocator = "0.152.0"
-oxc_parser = "0.152.0"
-oxc_span = "0.152.0"
+# Locked to the vendored JS plugin runtime (vendor/oxlint-runtime): it reads
+# the AST these crates lay out in memory, so the oxc crates and the runtime
+# move together, exactly (vendor/oxlint-runtime/README.md). A test in
+# src/in_process/raw_parse.rs checks every oxc crate in Cargo.lock.
+oxc_allocator = { version = "=0.161.0", features = ["fixed_size"] }
+oxc_ast = "=0.161.0"
+oxc_ast_visit = { version = "=0.161.0", features = ["serialize"] }
+oxc_diagnostics = "=0.161.0"
+oxc_estree_tokens = "=0.161.0"
+oxc_parser = "=0.161.0"
+oxc_semantic = "=0.161.0"
+oxc_span = "=0.161.0"
 regex = "1.13.1"
 rustc-hash = "2"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -75,7 +84,12 @@ anyhow.workspace = true
 apollo-parser.workspace = true
 clap.workspace = true
 oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_diagnostics.workspace = true
+oxc_estree_tokens.workspace = true
 oxc_parser.workspace = true
+oxc_semantic.workspace = true
 oxc_span.workspace = true
 regex.workspace = true
 serde.workspace = true
