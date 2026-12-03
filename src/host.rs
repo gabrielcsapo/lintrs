@@ -127,6 +127,18 @@ pub fn finalize_json(input: &str) -> anyhow::Result<String> {
     crate::output::json(&finalize(serde_json::from_str(input)?)?)
 }
 
+/// Whether a comment in `text` could matter here: directives, inline
+/// configuration and `exported` comments all contain one of these words or a
+/// configured directive prefix. Most files have none and need no parse.
+fn may_have_directives(text: &str, extra_prefixes: &[String]) -> bool {
+    ["eslint", "global", "exported"]
+        .iter()
+        .any(|word| text.contains(word))
+        || extra_prefixes
+            .iter()
+            .any(|prefix| text.contains(prefix.as_str()))
+}
+
 fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Result<LintResult> {
     if file.parse_failed {
         let mut result = LintResult::new(
@@ -142,11 +154,15 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         .file_path
         .extension()
         .is_some_and(|extension| extension == "graphql");
-    let comments = source_comments(&file.file_path, &file.text)?;
     let extra_prefixes: &[String] = if is_graphql {
         &[]
     } else {
         &file.directive_prefixes
+    };
+    let comments = if may_have_directives(&file.text, extra_prefixes) {
+        source_comments(&file.file_path, &file.text)?
+    } else {
+        Vec::new()
     };
     let is_global = |comment: &Comment| {
         comment.kind == CommentKind::Block
