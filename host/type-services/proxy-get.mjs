@@ -52,6 +52,18 @@ const mappedTypeProperties = {
   nameType: "getNameTypeOfMappedType",
   templateType: "getTemplateTypeOfMappedType",
 };
+const symbolProperties = {
+  parent: "getParent",
+  members: "getMembers",
+  exports: "getExports",
+  exportSymbol: "getExportSymbol",
+};
+const signatureProperties = {
+  parameters: "getParameters",
+  typeParameters: "getTypeParameters",
+  thisParameter: "getThisParameter",
+  target: "getTarget",
+};
 const typeMethods = {
   isUnion: "isUnionType",
   isIntersection: "isIntersectionType",
@@ -90,6 +102,153 @@ export function createGetHandler(ctx) {
     [sdk.ast.SyntaxKind.MetaProperty, "keywordToken"],
     [sdk.ast.SyntaxKind.ImportAttributes, "token"],
   ]);
+  // Checker methods whose answers differ from the SDK's. TypeScript's checker
+  // methods are closures that work detached and are the same function on
+  // every read, so each is built once, on its first read.
+  const checkerOverrides = new Map([
+    [
+      "getTypeArguments",
+      checker => type =>
+        ctx.unwrap(type).isTypeReference()
+          ? ctx.invoke(
+              checker,
+              "getTypeArguments",
+              checker.getTypeArguments,
+            )(type)
+          : [],
+    ],
+    [
+      "getTypeFromTypeNode",
+      checker => node => {
+        // TypeScript returns any for these unbound factory nodes.
+        if (node?.pos < 0 && intrinsicTypeNodes.has(node.kind))
+          return ctx.wrap(checker.getAnyType());
+        return ctx.invoke(
+          checker,
+          "getTypeFromTypeNode",
+          checker.getTypeFromTypeNode,
+        )(node);
+      },
+    ],
+    [
+      "getTypeAtLocation",
+      checker => node => {
+        if (node !== undefined)
+          return ctx.invoke(
+            checker,
+            "getTypeAtLocation",
+            checker.getTypeAtLocation,
+          )(node);
+        if (ctx.errorType === undefined) {
+          const raw = checker.getAnyType();
+          ctx.errorType = new Proxy(ctx.wrap(raw), {
+            get(type, property) {
+              return property === "intrinsicName"
+                ? "error"
+                : Reflect.get(type, property);
+            },
+          });
+          ctx.originals.set(ctx.errorType, raw);
+        }
+        return ctx.errorType;
+      },
+    ],
+    [
+      "getSymbolAtLocation",
+      checker => node => {
+        const kind = ctx.unwrap(node)?.kind;
+        return kind === sdk.ast.SyntaxKind.ImportKeyword ||
+          kind === sdk.ast.SyntaxKind.NewKeyword
+          ? undefined
+          : ctx.invoke(
+              checker,
+              "getSymbolAtLocation",
+              checker.getSymbolAtLocation,
+            )(node);
+      },
+    ],
+    [
+      "getShorthandAssignmentValueSymbol",
+      checker => node =>
+        node == null
+          ? undefined
+          : ctx.invoke(
+              checker,
+              "getShorthandAssignmentValueSymbol",
+              checker.getShorthandAssignmentValueSymbol,
+            )(node),
+    ],
+  ]);
+  const checkerMethods = new Map();
+  // Methods of types, symbols and signatures the SDK does not have, or answers
+  // differently. Like TypeScript's prototype methods, each is one function
+  // shared by every object, which finds its object through `this`.
+  const typeShared = {
+    isUnionOrIntersection() {
+      const target = ctx.unwrap(this);
+      return target.isUnionType() || target.isIntersectionType();
+    },
+    isClass() {
+      return !!(ctx.unwrap(this).objectFlags & sdk.api.ObjectFlags.Class);
+    },
+    getFlags() {
+      return flags.type(ctx.unwrap(this).flags);
+    },
+    getTypeArguments() {
+      return ctx.invoke(
+        project.checker,
+        "getTypeArguments",
+        project.checker.getTypeArguments,
+      )(ctx.unwrap(this));
+    },
+  };
+  const symbolShared = {
+    getName() {
+      return ctx.unwrap(this).name;
+    },
+    getEscapedName() {
+      return ctx.unwrap(this).escapedName;
+    },
+    getFlags() {
+      return flags.symbol(ctx.unwrap(this).flags);
+    },
+    getDeclarations() {
+      const target = ctx.unwrap(this);
+      return target.declarations.length === 0
+        ? undefined
+        : ctx.wrap(target.declarations);
+    },
+    getJsDocTags() {
+      const target = ctx.unwrap(this);
+      if (!symbolDocs.has(target))
+        symbolDocs.set(target, docTags(target.getJsDocTags(project.checker)));
+      return symbolDocs.get(target);
+    },
+    getDocumentationComment() {
+      return (
+        displayParts(
+          ctx.unwrap(this).getDocumentationComment(project.checker),
+        ) ?? []
+      );
+    },
+  };
+  const signatureShared = {
+    getJsDocTags() {
+      const target = ctx.unwrap(this);
+      if (signatureDocs.has(target)) return signatureDocs.get(target);
+      const declaration = target.declaration?.resolve();
+      if (declaration === undefined) return [];
+      const tags = sdk.ast.getJSDocTags(declaration).map(tag => ({
+        name: tag.tagName.text,
+        text: displayParts(sdk.ast.getTextOfJSDocComment(tag.comment)),
+      }));
+      signatureDocs.set(target, tags);
+      return tags;
+    },
+    getDeclaration() {
+      return ctx.wrap(ctx.unwrap(this).declaration);
+    },
+  };
   const handlerFor = ({
     isNode,
     isType,
@@ -99,49 +258,14 @@ export function createGetHandler(ctx) {
     isHeritageExpression,
   }) => ({
     get(target, key) {
-      if (target === project.checker && key === "getTypeArguments")
-        return type =>
-          ctx.unwrap(type).isTypeReference()
-            ? ctx.invoke(target, key, target[key])(type)
-            : [];
-      if (target === project.checker && key === "getTypeFromTypeNode")
-        return node => {
-          // TypeScript returns any for these unbound factory nodes.
-          if (node?.pos < 0 && intrinsicTypeNodes.has(node.kind))
-            return ctx.wrap(target.getAnyType());
-          return ctx.invoke(target, key, target[key])(node);
-        };
-      if (target === project.checker && key === "getTypeAtLocation")
-        return node => {
-          if (node !== undefined)
-            return ctx.invoke(target, key, target[key])(node);
-          if (ctx.errorType === undefined) {
-            const raw = target.getAnyType();
-            ctx.errorType = new Proxy(ctx.wrap(raw), {
-              get(type, property) {
-                return property === "intrinsicName"
-                  ? "error"
-                  : Reflect.get(type, property);
-              },
-            });
-            ctx.originals.set(ctx.errorType, raw);
-          }
-          return ctx.errorType;
-        };
-      if (target === project.checker && key === "getSymbolAtLocation")
-        return node =>
-          [
-            sdk.ast.SyntaxKind.ImportKeyword,
-            sdk.ast.SyntaxKind.NewKeyword,
-          ].includes(ctx.unwrap(node)?.kind)
-            ? undefined
-            : ctx.invoke(target, key, target[key])(node);
-      if (
-        target === project.checker &&
-        key === "getShorthandAssignmentValueSymbol"
-      )
-        return node =>
-          node == null ? undefined : ctx.invoke(target, key, target[key])(node);
+      if (target === project.checker && checkerOverrides.has(key)) {
+        let method = checkerMethods.get(key);
+        if (method === undefined) {
+          method = checkerOverrides.get(key)(target);
+          checkerMethods.set(key, method);
+        }
+        return method;
+      }
       if (isNode && key === "kind") {
         if (isHeritageType) return ts.SyntaxKind.ExpressionWithTypeArguments;
         if (isHeritageExpression) return ts.SyntaxKind.PropertyAccessExpression;
@@ -216,18 +340,7 @@ export function createGetHandler(ctx) {
         }
         if (key === "target" && !target.isTypeReference()) return undefined;
         if (key === "objectFlags") return flags.object(target.objectFlags ?? 0);
-        if (key === "isUnionOrIntersection")
-          return () => target.isUnionType() || target.isIntersectionType();
-        if (key === "isClass")
-          return () => !!(target.objectFlags & sdk.api.ObjectFlags.Class);
-        if (key === "getFlags") return () => flags.type(target.flags);
-        if (key === "getTypeArguments")
-          return () =>
-            ctx.invoke(
-              project.checker,
-              "getTypeArguments",
-              project.checker.getTypeArguments,
-            )(target);
+        if (Object.hasOwn(typeShared, key)) return typeShared[key];
         if (key === "typeArguments" || key === "resolvedTypeArguments")
           return target.isTypeReference()
             ? ctx.invoke(
@@ -270,55 +383,18 @@ export function createGetHandler(ctx) {
       if (isSymbol) {
         if (key === "declarations" && target.declarations.length === 0)
           return undefined;
-        if (key === "getName") return () => target.name;
-        if (key === "getEscapedName") return () => target.escapedName;
-        if (key === "getFlags") return () => flags.symbol(target.flags);
-        if (key === "getDeclarations")
-          return () =>
-            target.declarations.length === 0
-              ? undefined
-              : ctx.wrap(target.declarations);
-        if (key === "getJsDocTags")
-          return () => {
-            if (!symbolDocs.has(target))
-              symbolDocs.set(
-                target,
-                docTags(target.getJsDocTags(project.checker)),
-              );
-            return symbolDocs.get(target);
-          };
-        if (key === "getDocumentationComment")
-          return () =>
-            displayParts(target.getDocumentationComment(project.checker)) ?? [];
-        const property = {
-          parent: "getParent",
-          members: "getMembers",
-          exports: "getExports",
-          exportSymbol: "getExportSymbol",
-        }[key];
+        if (Object.hasOwn(symbolShared, key)) return symbolShared[key];
+        const property = Object.hasOwn(symbolProperties, key)
+          ? symbolProperties[key]
+          : undefined;
         if (property !== undefined) return ctx.wrap(target[property]());
       }
       if (isSignature) {
-        if (key === "getJsDocTags")
-          return () => {
-            if (signatureDocs.has(target)) return signatureDocs.get(target);
-            const declaration = target.declaration?.resolve();
-            if (declaration === undefined) return [];
-            const tags = sdk.ast.getJSDocTags(declaration).map(tag => ({
-              name: tag.tagName.text,
-              text: displayParts(sdk.ast.getTextOfJSDocComment(tag.comment)),
-            }));
-            signatureDocs.set(target, tags);
-            return tags;
-          };
-        const property = {
-          parameters: "getParameters",
-          typeParameters: "getTypeParameters",
-          thisParameter: "getThisParameter",
-          target: "getTarget",
-        }[key];
+        if (Object.hasOwn(signatureShared, key)) return signatureShared[key];
+        const property = Object.hasOwn(signatureProperties, key)
+          ? signatureProperties[key]
+          : undefined;
         if (property !== undefined) return ctx.wrap(target[property]());
-        if (key === "getDeclaration") return () => ctx.wrap(target.declaration);
       }
       if (target instanceof Map) {
         if (key === "get") return name => ctx.wrap(target.get(name));

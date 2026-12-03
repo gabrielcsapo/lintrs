@@ -301,69 +301,126 @@ export function createQueries(ctx) {
               : typeof owner.kind === "number" && typeof owner.pos === "number"
                 ? "node"
                 : "object";
+  // A rule callback the adapter calls back into is the rule's own code; its
+  // arguments are wrapped and its result unwrapped.
+  const callback = argument =>
+    function (...items) {
+      for (let index = 0; index < items.length; index++)
+        items[index] = ctx.wrap(items[index]);
+      return unwrap(resume(() => argument(...items)));
+    };
+  // One call of a wrapped method: unwrap the arguments, answer from the memo
+  // or the SDK, and wrap the result.
+  const callMethod = (owner, key, fn, memo, args) => {
+    const rawArgs = new Array(args.length);
+    for (let index = 0; index < args.length; index++) {
+      const argument = args[index];
+      rawArgs[index] =
+        typeof argument === "function" ? callback(argument) : unwrap(argument);
+    }
+    let entry;
+    if (memo !== undefined) {
+      entry = memo.get(rawArgs.length);
+      if (entry === undefined) {
+        entry = new MemoLevel();
+        memo.set(rawArgs.length, entry);
+      }
+      for (let index = 0; index < rawArgs.length - 1; index++) {
+        const argument = rawArgs[index];
+        if (!entry.has(argument)) entry.set(argument, new MemoLevel());
+        entry = entry.get(argument);
+      }
+    }
+    const last = rawArgs.at(-1);
+    let result;
+    if (entry?.has(last)) result = entry.get(last);
+    else {
+      result = ctx.wrap(query(owner, key, fn, rawArgs, entry));
+      entry?.set(last, result);
+    }
+    if (owner === project.checker && key === "getSymbolAtLocation")
+      native?.plans?.observe(result, key, rawArgs[0]?.kind);
+    return result;
+  };
+  // TIMING: the bound method's own work (unwrapping, memo lookups, building
+  // and wrapping results) is adapter work; its checker requests still bill as
+  // checker time. Labelled "<owner>.<method>".
+  const labels = new Map();
+  const label = (owner, key) => {
+    const kind = ownerKind(owner);
+    let byKey = labels.get(kind);
+    if (byKey === undefined) {
+      byKey = new Map();
+      labels.set(kind, byKey);
+    }
+    let text = byKey.get(key);
+    if (text === undefined) {
+      text = `${kind}.${String(key)}`;
+      byKey.set(key, text);
+    }
+    return text;
+  };
+  const charged = (owner, key, call) =>
+    profile.active("adapter")
+      ? call()
+      : profile.charge("adapter", label(owner, key), call);
+  // The checker and the program hand out methods that work detached, as
+  // TypeScript's closures do, so each keeps one bound function per method.
+  // Every other owner (types, symbols, signatures, nodes) shares one function
+  // per method across all its instances, which finds its owner through
+  // `this`, as TypeScript's prototype methods do: no allocation per object.
+  const shared = new WeakMap();
   const invoke = (owner, key, fn) => {
+    const memo =
+      (owner === project.checker && cachedQueries.has(key)) ||
+      (typeof owner.isUnionType === "function" && key === "getProperty")
+        ? true
+        : undefined;
+    if (
+      memo === undefined &&
+      owner !== project.checker &&
+      owner !== project.program
+    ) {
+      let byKey = shared.get(fn);
+      if (byKey === undefined) {
+        byKey = new Map();
+        shared.set(fn, byKey);
+      }
+      let method = byKey.get(key);
+      if (method === undefined) {
+        method =
+          profile === undefined
+            ? function (...args) {
+                return callMethod(unwrap(this), key, fn, undefined, args);
+              }
+            : function (...args) {
+                const target = unwrap(this);
+                return charged(target, key, () =>
+                  callMethod(target, key, fn, undefined, args),
+                );
+              };
+        byKey.set(key, method);
+      }
+      return method;
+    }
     let bound = methods.get(owner);
     if (bound === undefined) {
       bound = new Map();
       methods.set(owner, bound);
     }
-    if (!bound.has(key)) {
-      const memo =
-        (owner === project.checker && cachedQueries.has(key)) ||
-        (typeof owner.isUnionType === "function" && key === "getProperty")
-          ? new Map()
-          : undefined;
-      const call = (...args) => {
-        const rawArgs = args.map(argument =>
-          typeof argument === "function"
-            ? (...items) => {
-                const wrapped = items.map(ctx.wrap);
-                return unwrap(resume(() => argument(...wrapped)));
-              }
-            : unwrap(argument),
-        );
-        let entry;
-        if (memo !== undefined) {
-          entry = memo.get(rawArgs.length);
-          if (entry === undefined) {
-            entry = new MemoLevel();
-            memo.set(rawArgs.length, entry);
-          }
-          for (let index = 0; index < rawArgs.length - 1; index++) {
-            const argument = rawArgs[index];
-            if (!entry.has(argument)) entry.set(argument, new MemoLevel());
-            entry = entry.get(argument);
-          }
-        }
-        const last = rawArgs.at(-1);
-        let result;
-        if (entry?.has(last)) result = entry.get(last);
-        else {
-          result = ctx.wrap(query(owner, key, fn, rawArgs, entry));
-          entry?.set(last, result);
-        }
-        if (owner === project.checker && key === "getSymbolAtLocation")
-          native?.plans?.observe(result, key, rawArgs[0]?.kind);
-        return result;
-      };
-      // TIMING: the bound method's own work (unwrapping, memo lookups,
-      // building and wrapping results) is adapter work; its checker
-      // requests still bill as checker time. Labelled "<owner>.<method>".
-      const label =
+    let method = bound.get(key);
+    if (method === undefined) {
+      const levels = memo === undefined ? undefined : new Map();
+      method =
         profile === undefined
-          ? undefined
-          : `${ownerKind(owner)}.${String(key)}`;
-      bound.set(
-        key,
-        profile === undefined
-          ? call
+          ? (...args) => callMethod(owner, key, fn, levels, args)
           : (...args) =>
-              profile.active("adapter")
-                ? call(...args)
-                : profile.charge("adapter", label, () => call(...args)),
-      );
+              charged(owner, key, () =>
+                callMethod(owner, key, fn, levels, args),
+              );
+      bound.set(key, method);
     }
-    return bound.get(key);
+    return method;
   };
   return { indexUnion, prepareFile, query, invoke };
 }
