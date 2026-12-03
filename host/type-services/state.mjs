@@ -17,15 +17,19 @@ export class NodeProxies {
     return typeof path === "string" && Number.isInteger(index);
   }
 
+  // Nodes the SDK synthesizes (getChildren()'s tokens and syntax lists) have
+  // neither an index nor an id. They are not tracked here: each keeps the
+  // proxy cached for its own object, which the SDK reuses.
   get(path, index, id) {
-    return this.keyed(path, index)
-      ? this.files.get(path)?.get(index)
-      : this.ids.get(id());
+    if (this.keyed(path, index)) return this.files.get(path)?.get(index);
+    const key = id();
+    return key == null ? undefined : this.ids.get(key);
   }
 
   set(path, index, id, proxy) {
     if (!this.keyed(path, index)) {
-      this.ids.set(id(), proxy);
+      const key = id();
+      if (key != null) this.ids.set(key, proxy);
       return;
     }
     let file = this.files.get(path);

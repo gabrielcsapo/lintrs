@@ -109,6 +109,35 @@ export interface Box<T extends string = string> extends Parent<T>, Types.Base<st
   assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
 });
 
+test("iterating synthetic children keeps each token distinct", async t => {
+  // getChildren()'s tokens and syntax lists have no node index or id; each
+  // must stay its own node rather than share the first one's proxy.
+  const f = fixture(t, {
+    typed: true,
+    rules: {},
+    source: `interface Parent<T> { parent: T }
+export interface Box<T> extends Parent<T> { value: T }
+`,
+    extraConfig: `{plugins: {probe: {rules: {children: {meta: {schema: []}, create(context) {
+      const services = context.sourceCode.parserServices;
+      return {TSInterfaceDeclaration(node) {
+        const children = [];
+        function visit(child) {
+          children.push([child.kind, child.getStart(), child.end, child.getText()]);
+          for (const descendant of child.getChildren()) visit(descendant);
+        }
+        visit(services.esTreeNodeToTSNodeMap.get(node));
+        context.report({node: node.id, message: JSON.stringify(children)});
+      }};
+    }}}}}, rules: {'probe/children': 'warn'}}`,
+  });
+  const expected = await oracle(f);
+  assert.equal(expected.messages.length, 2);
+  const actual = run(f);
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
+});
+
 test("tuple minimum lengths distinguish empty, optional, required, rest, and variadic elements", async t => {
   const f = fixture(t, {
     typed: true,
