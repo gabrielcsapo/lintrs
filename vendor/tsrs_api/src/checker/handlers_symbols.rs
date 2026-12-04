@@ -330,7 +330,10 @@ pub(crate) fn symbol_table_property(host: &dyn CheckerHost, p: &Params, property
             // Tables of snapshot-owned symbols may contain symbols from several files: checker ordering.
             let mut s = Setup::new(host, r.snapshot, &r.project)?;
             sort_by_checker(&mut s, &mut symbols);
-            s.symbols_response(&symbols)
+            // lintrs: always in full, like `Owner::respond`. The setup is the symbol's canonical
+            // project, whose client registry may belong to another worker and never have received
+            // a symbol compact responses would refer to.
+            s.full_symbols_response(&symbols)
         }
     }
 }
@@ -426,14 +429,14 @@ pub(crate) fn lintrs_get_symbol_facts(host: &dyn CheckerHost, p: &Params) -> Che
     for node in nodes {
         let mut result = super::json::Obj::new();
         let symbol = s.c().get_symbol_at_location_exported(node);
-        result.set("symbol", s.opt_symbol_response(symbol)?);
+        result.set("symbol", s.opt_full_symbol_response(symbol)?);
         if let Some(symbol) = symbol {
             if include_declarations {
                 declarations.append(&s, symbol)?;
             }
             if resolve_aliases && symbol.flags().intersects(SymbolFlags::Alias) {
                 let alias = s.c().get_aliased_symbol(symbol);
-                result.set("alias", s.symbol_response(alias)?);
+                result.set("alias", s.full_symbol_response(alias)?);
                 if include_declarations {
                     declarations.append(&s, alias)?;
                 }
@@ -456,7 +459,7 @@ pub(crate) fn lintrs_get_aliased_symbol_facts(
     let mut s = setup(host, p)?;
     let symbol = s.resolve_symbol(&p.symbol_ref("symbol")?)?;
     let alias = s.c().get_aliased_symbol(symbol);
-    let response = s.symbol_response(alias)?;
+    let response = s.full_symbol_response(alias)?;
     let mut declarations = LintrsDeclarationHeaders::default();
     if include_declarations {
         declarations.append(&s, alias)?;
@@ -465,4 +468,37 @@ pub(crate) fn lintrs_get_aliased_symbol_facts(
         .set("symbol", response)
         .set("declarations", Value::Array(declarations.headers))
         .build())
+}
+
+/// lintrs: full symbol response fallback when a client received a compact symbol ref
+/// for a symbol it no longer holds (e.g. after releasing a source file).
+pub(crate) fn lintrs_get_symbol_by_ref(
+    host: &dyn CheckerHost,
+    p: &Params,
+) -> CheckerResult<Value> {
+    let sd = SnapshotCtx::new(host, p.u64("snapshot")?, p.project()?)?;
+    let id = p.u64("id")?;
+    let file_node_id = p.string("file")?;
+    let symbol = if file_node_id.is_empty() {
+        sd.scope.registry.resolve_symbol(id)?
+    } else {
+        let file = sd
+            .scope
+            .registry
+            .file_by_node_id(file_node_id)?
+            .ok_or_else(|| {
+                super::host::CheckerError::client(format!(
+                    "source file node id {file_node_id} not found"
+                ))
+            })?;
+        sd.scope
+            .registry
+            .cached_file_symbol(file, id)?
+            .ok_or_else(|| {
+                super::host::CheckerError::client(format!(
+                    "symbol handle {id} not found in source file"
+                ))
+            })?
+    };
+    sd.symbol_response(symbol, &sd.project)
 }

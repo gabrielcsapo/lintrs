@@ -39,7 +39,11 @@ export class Client {
     // registry records only what this client was sent; without lanes
     // (LINTRS_CHECKER_LANES=0) it keeps full responses.
     // LINTRS_COMPACT_TYPES=0 sends every type in full, for comparisons.
+    // A compact answer the registry no longer holds (a released file's
+    // symbols) is fetched again with lintrsGetTypeById, lintrsGetSymbolByRef
+    // or lintrsGetSignatureById, which only the typed native binding answers.
     if (
+      process.env.LINTRS_TYPED_NATIVE === "1" &&
       (process.env.LINTRS_SHARED_SESSION === undefined ||
         process.env.LINTRS_CHECKER_LANES !== "0") &&
       process.env.LINTRS_LAZY_OBJECTS !== "1" &&
@@ -50,6 +54,9 @@ export class Client {
       process.env.LINTRS_TYPED_NATIVE === "1"
         ? new Set(this.session.typedMethods())
         : undefined;
+    this.hasFastPaths =
+      this.nativeMethods !== undefined &&
+      typeof this.session.fastLocations === "function";
     this.timing = options.collectTiming ? new TimingCollector() : undefined;
     this.nativeStats = options.collectTiming ? {} : undefined;
     this.maxResponseBytesPerPage = options.maxResponseBytesPerPage;
@@ -69,11 +76,246 @@ export class Client {
     return result;
   }
 
+  dispatchNative(method, params) {
+    if (
+      this.hasFastPaths &&
+      params !== null &&
+      typeof params === "object" &&
+      typeof params.snapshot === "number" &&
+      typeof params.project === "string"
+    ) {
+      const session = this.session;
+      const snapshot = params.snapshot;
+      const project = params.project;
+      switch (method) {
+        case "getTypeAtLocations":
+          if (Array.isArray(params.locations))
+            return session.fastLocations(
+              0,
+              snapshot,
+              project,
+              params.locations,
+            );
+          break;
+        case "lintrsGetContextualTypes":
+          if (Array.isArray(params.locations))
+            return session.fastLocations(
+              1,
+              snapshot,
+              project,
+              params.locations,
+            );
+          break;
+        case "getSymbolsAtLocations":
+          if (Array.isArray(params.locations))
+            return session.fastLocations(
+              2,
+              snapshot,
+              project,
+              params.locations,
+            );
+          break;
+        case "getTypeOfSymbolAtLocation": {
+          const sym = params.symbol;
+          if (
+            sym !== null &&
+            typeof sym === "object" &&
+            typeof sym.kind === "number" &&
+            typeof sym.id === "number" &&
+            typeof params.location === "string"
+          ) {
+            if (
+              sym.kind === 1 &&
+              typeof sym.snapshot === "number" &&
+              typeof sym.project === "string" &&
+              sym.file === undefined
+            )
+              return session.fastTypeOfSymbolAtLocation(
+                snapshot,
+                project,
+                1,
+                sym.id,
+                sym.snapshot,
+                sym.project,
+                "",
+                "",
+                "",
+                "",
+                0,
+                "",
+                params.location,
+              );
+            if (
+              sym.kind === 0 &&
+              sym.file !== null &&
+              typeof sym.file === "object" &&
+              sym.snapshot === undefined &&
+              sym.project === undefined
+            ) {
+              const f = sym.file;
+              if (
+                typeof f.path === "string" &&
+                typeof f.fileName === "string" &&
+                typeof f.contentHash === "string" &&
+                typeof f.parseOptionsKey === "string" &&
+                typeof f.scriptKind === "number" &&
+                typeof f.nodeId === "string"
+              )
+                return session.fastTypeOfSymbolAtLocation(
+                  snapshot,
+                  project,
+                  0,
+                  sym.id,
+                  0,
+                  "",
+                  f.path,
+                  f.fileName,
+                  f.contentHash,
+                  f.parseOptionsKey,
+                  f.scriptKind,
+                  f.nodeId,
+                  params.location,
+                );
+            }
+          }
+          break;
+        }
+        case "getPropertyOfType":
+          if (
+            typeof params.type === "number" &&
+            typeof params.name === "string"
+          )
+            return session.fastType(
+              0,
+              snapshot,
+              project,
+              params.type,
+              0,
+              params.name,
+            );
+          break;
+        case "getPropertiesOfType":
+          if (typeof params.type === "number")
+            return session.fastType(1, snapshot, project, params.type, 0, "");
+          break;
+        case "getSignaturesOfType":
+          if (
+            typeof params.type === "number" &&
+            typeof params.kind === "number"
+          )
+            return session.fastType(
+              2,
+              snapshot,
+              project,
+              params.type,
+              params.kind,
+              "",
+            );
+          break;
+        case "getApparentType":
+          if (typeof params.objectId === "number")
+            return session.fastType(
+              3,
+              snapshot,
+              project,
+              params.objectId,
+              0,
+              "",
+            );
+          break;
+        case "getNonNullableType":
+          if (typeof params.objectId === "number")
+            return session.fastType(
+              4,
+              snapshot,
+              project,
+              params.objectId,
+              0,
+              "",
+            );
+          break;
+        case "getBaseConstraintOfType":
+          if (typeof params.type === "number")
+            return session.fastType(5, snapshot, project, params.type, 0, "");
+          break;
+        case "getAwaitedType":
+          if (typeof params.type === "number")
+            return session.fastType(6, snapshot, project, params.type, 0, "");
+          break;
+        case "isTypeAssignableTo":
+          if (
+            typeof params.source === "number" &&
+            typeof params.target === "number"
+          )
+            return session.fastType(
+              7,
+              snapshot,
+              project,
+              params.source,
+              params.target,
+              "",
+            );
+          break;
+        case "getTypeArguments":
+          if (typeof params.type === "number")
+            return session.fastType(8, snapshot, project, params.type, 0, "");
+          break;
+        case "getIndexInfosOfType":
+          if (typeof params.type === "number")
+            return session.fastType(9, snapshot, project, params.type, 0, "");
+          break;
+        case "getBaseTypes":
+          if (typeof params.type === "number")
+            return session.fastType(10, snapshot, project, params.type, 0, "");
+          break;
+        case "getTypeAtLocation":
+          if (typeof params.location === "string")
+            return session.fastNode(0, snapshot, project, params.location, 0);
+          break;
+        case "getSymbolAtLocation":
+          if (typeof params.location === "string")
+            return session.fastNode(1, snapshot, project, params.location, 0);
+          break;
+        case "getResolvedSignature":
+          if (typeof params.location === "string")
+            return session.fastNode(2, snapshot, project, params.location, 0);
+          break;
+        case "getContextualTypeForArgument":
+          if (
+            typeof params.location === "string" &&
+            typeof params.index === "number"
+          )
+            return session.fastNode(
+              3,
+              snapshot,
+              project,
+              params.location,
+              params.index,
+            );
+          break;
+        case "getContextualType":
+          if (typeof params.location === "string")
+            return session.fastNode(4, snapshot, project, params.location, 0);
+          break;
+        case "getParametersOfSignature":
+          if (typeof params.objectId === "number")
+            return session.fastSignature(0, snapshot, project, params.objectId);
+          break;
+        case "getReturnTypeOfSignature":
+          if (typeof params.objectId === "number")
+            return session.fastSignature(1, snapshot, project, params.objectId);
+          break;
+      }
+    }
+    return this.session.requestValue(method, params);
+  }
+
   apiRequest(method, params) {
-    if (this.nativeMethods?.has(method))
-      return this.direct(method, () =>
-        this.session.requestValue(method, params),
-      );
+    if (this.nativeMethods?.has(method)) {
+      if (this.timing === undefined && this.nativeStats === undefined)
+        return this.dispatchNative(method, params);
+      return this.direct(method, () => this.dispatchNative(method, params));
+    }
     const result = this.request(method, params);
     if (typeof result !== "string")
       throw new Error(`Unexpected binary response for ${method}`);
@@ -114,6 +356,20 @@ export class Client {
   objectProperty(snapshot, project, kind, handle, property) {
     return this.direct(`lintrsProperty:${kind}:${property}`, () =>
       this.session.objectProperty(snapshot, project, kind, handle, property),
+    );
+  }
+
+  fastNodeIndices(method, op, snapshot, project, filePath, indices) {
+    if (this.timing === undefined && this.nativeStats === undefined)
+      return this.session.fastNodeIndices(
+        op,
+        snapshot,
+        project,
+        filePath,
+        indices,
+      );
+    return this.direct(method, () =>
+      this.session.fastNodeIndices(op, snapshot, project, filePath, indices),
     );
   }
 

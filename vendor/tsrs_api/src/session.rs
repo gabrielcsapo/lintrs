@@ -596,4 +596,141 @@ impl Session {
             Err(_) => Err(ApiError::internal("panic in native object property")),
         }
     }
+
+    pub fn lintrs_fast_locations(
+        &self,
+        op: u32,
+        snapshot: u64,
+        project: &str,
+        locations: &[&str],
+    ) -> ApiResult<Value> {
+        if *self.closed.lock().unwrap() {
+            return Err(ApiError::client("session is closed"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::checker::lintrs_fast_locations(self, op, snapshot, project, locations)
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal("panic in fast locations query")),
+        }
+    }
+
+    pub fn lintrs_fast_node(
+        &self,
+        op: u32,
+        snapshot: u64,
+        project: &str,
+        location: &str,
+        index: i32,
+    ) -> ApiResult<Value> {
+        if *self.closed.lock().unwrap() {
+            return Err(ApiError::client("session is closed"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::checker::lintrs_fast_node(self, op, snapshot, project, location, index)
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal("panic in fast node query")),
+        }
+    }
+
+    pub fn lintrs_fast_type(
+        &self,
+        op: u32,
+        snapshot: u64,
+        project: &str,
+        type_id: u32,
+        extra_num: i64,
+        extra_str: &str,
+    ) -> ApiResult<Value> {
+        if *self.closed.lock().unwrap() {
+            return Err(ApiError::client("session is closed"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::checker::lintrs_fast_type(self, op, snapshot, project, type_id, extra_num, extra_str)
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal("panic in fast type query")),
+        }
+    }
+
+    pub fn lintrs_fast_signature(
+        &self,
+        op: u32,
+        snapshot: u64,
+        project: &str,
+        sig_id: u64,
+    ) -> ApiResult<Value> {
+        if *self.closed.lock().unwrap() {
+            return Err(ApiError::client("session is closed"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::checker::lintrs_fast_signature(self, op, snapshot, project, sig_id)
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal("panic in fast signature query")),
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "positional fast-path arguments, decoded without an intermediate object")]
+    pub fn lintrs_fast_type_of_symbol_at_location(
+        &self,
+        snapshot: u64,
+        project: &str,
+        sym_kind: u32,
+        sym_id: u64,
+        sym_snapshot: u64,
+        sym_project: &str,
+        file_path: &str,
+        file_name: &str,
+        content_hash: &str,
+        parse_options_key: &str,
+        script_kind: i32,
+        node_id: &str,
+        location: &str,
+    ) -> ApiResult<Value> {
+        if *self.closed.lock().unwrap() {
+            return Err(ApiError::client("session is closed"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::checker::lintrs_fast_type_of_symbol_at_location(
+                self,
+                snapshot,
+                project,
+                sym_kind,
+                sym_id,
+                sym_snapshot,
+                sym_project,
+                file_path,
+                file_name,
+                content_hash,
+                parse_options_key,
+                script_kind,
+                node_id,
+                location,
+            )
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal("panic in fast symbol type query")),
+        }
+    }
+
+    pub fn lintrs_fast_node_indices(
+        &self,
+        op: u32,
+        snapshot: u64,
+        project: &str,
+        file_path: &str,
+        indices: &[u32],
+    ) -> ApiResult<Value> {
+        if *self.closed.lock().unwrap() {
+            return Err(ApiError::client("session is closed"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::checker::lintrs_fast_node_indices(self, op, snapshot, project, file_path, indices)
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal("panic in fast node indices query")),
+        }
+    }
 }

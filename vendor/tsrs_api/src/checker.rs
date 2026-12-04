@@ -194,6 +194,8 @@ pub(crate) fn lintrs_typed_methods() -> Vec<&'static str> {
             "lintrsIsTypeAssignableToMany",
             "lintrsGetContextualTypes",
             "lintrsGetTypeById",
+            "lintrsGetSignatureById",
+            "lintrsGetSymbolByRef",
             "lintrsGetSymbolFacts",
             "lintrsGetAliasedSymbolFacts",
             "lintrsRunNativeRules",
@@ -249,19 +251,27 @@ pub(crate) fn lintrs_handle_value(
         }
         .map_err(to_api_error);
     }
-    if method == "lintrsGetTypeById" {
+    if method == "lintrsGetTypeById"
+        || method == "lintrsGetSignatureById"
+        || method == "lintrsGetSymbolByRef"
+    {
         let Value::Object(fields) = params else {
-            return Err(ApiError::invalid_request("Type lookup params must be an object"));
+            return Err(ApiError::invalid_request("Object lookup params must be an object"));
         };
-        if fields
-            .keys()
-            .any(|key| !matches!(key.as_str(), "snapshot" | "project" | "id"))
-        {
-            return Err(ApiError::invalid_request("Unknown type lookup field"));
+        if fields.keys().any(|key| {
+            !matches!(key.as_str(), "snapshot" | "project" | "id")
+                && !(method == "lintrsGetSymbolByRef" && key == "file")
+        }) {
+            return Err(ApiError::invalid_request("Unknown object lookup field"));
         }
         let host = SessionHost { session };
         let params = params::Params::new(params, method).map_err(to_api_error)?;
-        return handlers_types::lintrs_get_type_by_id(&host, &params).map_err(to_api_error);
+        return match method {
+            "lintrsGetTypeById" => handlers_types::lintrs_get_type_by_id(&host, &params),
+            "lintrsGetSignatureById" => handlers_types::lintrs_get_signature_by_id(&host, &params),
+            _ => handlers_symbols::lintrs_get_symbol_by_ref(&host, &params),
+        }
+        .map_err(to_api_error);
     }
     if method == "lintrsGetContextualTypes" {
         let Value::Object(fields) = params else {
@@ -616,4 +626,343 @@ pub(crate) fn lintrs_run_native_rules(
             })
             .collect(),
     ))
+}
+
+pub(crate) fn lintrs_fast_locations(
+    session: &Session,
+    op: u32,
+    snapshot: u64,
+    project: &str,
+    locations: &[&str],
+) -> ApiResult<Value> {
+    let host = SessionHost { session };
+    match op {
+        0 => {
+            // getTypeAtLocations
+            let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+            let mut out = Vec::with_capacity(locations.len());
+            for loc in locations {
+                let node = s.resolve_node(loc).map_err(to_api_error)?;
+                let t = s.c().get_type_at_location(node);
+                out.push(s.type_response(t).map_err(to_api_error)?);
+            }
+            Ok(Value::Array(out))
+        }
+        1 => {
+            // lintrsGetContextualTypes
+            if locations.len() > 256 {
+                return Err(ApiError::invalid_request(
+                    "Contextual type batches allow at most 256 locations",
+                ));
+            }
+            let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+            let nodes = locations
+                .iter()
+                .map(|loc| s.resolve_node(loc))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(to_api_error)?;
+            let mut out = Vec::with_capacity(nodes.len());
+            for node in nodes {
+                let ty = s
+                    .c()
+                    .get_contextual_type_exported(node, tsrs_checker::ContextFlags::None);
+                out.push(s.opt_type_response(ty).map_err(to_api_error)?);
+            }
+            Ok(Value::Array(out))
+        }
+        2 => {
+            // getSymbolsAtLocations
+            let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+            let mut out = Vec::with_capacity(locations.len());
+            for loc in locations {
+                let node = s.resolve_node(loc).map_err(to_api_error)?;
+                let sym = s.c().get_symbol_at_location_exported(node);
+                out.push(s.opt_symbol_response(sym).map_err(to_api_error)?);
+            }
+            Ok(Value::Array(out))
+        }
+        _ => Err(ApiError::invalid_request("Unknown fast locations op")),
+    }
+}
+
+pub(crate) fn lintrs_fast_node(
+    session: &Session,
+    op: u32,
+    snapshot: u64,
+    project: &str,
+    location: &str,
+    index: i32,
+) -> ApiResult<Value> {
+    let host = SessionHost { session };
+    let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+    let node = s.resolve_node(location).map_err(to_api_error)?;
+    match op {
+        0 => {
+            let t = s.c().get_type_at_location(node);
+            s.type_response(t).map_err(to_api_error)
+        }
+        1 => {
+            let sym = s.c().get_symbol_at_location_exported(node);
+            s.opt_symbol_response(sym).map_err(to_api_error)
+        }
+        2 => {
+            let sig = s.c().get_resolved_signature_exported(node);
+            s.signature_response(sig).map_err(to_api_error)
+        }
+        3 => {
+            let t = s
+                .c()
+                .get_contextual_type_for_argument_at_index_exported(node, index);
+            s.opt_type_response(t).map_err(to_api_error)
+        }
+        4 => {
+            let t = s
+                .c()
+                .get_contextual_type_exported(node, tsrs_checker::ContextFlags::None);
+            s.opt_type_response(t).map_err(to_api_error)
+        }
+        _ => Err(ApiError::invalid_request("Unknown fast node op")),
+    }
+}
+
+pub(crate) fn lintrs_fast_type(
+    session: &Session,
+    op: u32,
+    snapshot: u64,
+    project: &str,
+    type_id: u32,
+    extra_num: i64,
+    extra_str: &str,
+) -> ApiResult<Value> {
+    let host = SessionHost { session };
+    let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+    let t = s.resolve_type(type_id).map_err(to_api_error)?;
+    match op {
+        0 => {
+            // getPropertyOfType
+            let prop = s.c().get_property_of_type_exported(t, extra_str);
+            s.opt_symbol_response(prop).map_err(to_api_error)
+        }
+        1 => {
+            // getPropertiesOfType
+            let props = s.c().get_properties_of_type_exported(t);
+            if props.is_empty() {
+                return Ok(Value::Array(Vec::new()));
+            }
+            s.symbols_response(props).map_err(to_api_error)
+        }
+        2 => {
+            // getSignaturesOfType
+            let kind = match extra_num {
+                0 => tsrs_checker::SignatureKind::Call,
+                1 => tsrs_checker::SignatureKind::Construct,
+                _ => return Ok(Value::Array(Vec::new())),
+            };
+            let sigs = s.c().get_signatures_of_type_exported(t, kind);
+            Ok(Value::Array(
+                sigs.iter()
+                    .map(|sig| s.signature_response(*sig))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(to_api_error)?,
+            ))
+        }
+        3 => {
+            let res = s.c().get_apparent_type_exported(t);
+            s.type_response(res).map_err(to_api_error)
+        }
+        4 => {
+            let res = s.c().get_non_nullable_type(t);
+            s.type_response(res).map_err(to_api_error)
+        }
+        5 => {
+            let res = s.c().get_base_constraint_of_type_exported(t);
+            s.opt_type_response(res).map_err(to_api_error)
+        }
+        6 => {
+            let res = s.c().get_awaited_type_exported(t);
+            s.opt_type_response(res).map_err(to_api_error)
+        }
+        7 => {
+            // isTypeAssignableTo
+            let target_id = u32::try_from(extra_num)
+                .map_err(|_| ApiError::invalid_request("Invalid target type id"))?;
+            let target = s.resolve_type(target_id).map_err(to_api_error)?;
+            Ok(Value::Bool(s.c().is_type_assignable_to_exported(t, target)))
+        }
+        8 => {
+            // getTypeArguments
+            if t.try_as_type_reference().is_none() {
+                return Err(ApiError::internal(
+                    "panic: runtime error: invalid memory address or nil pointer dereference",
+                ));
+            }
+            let types = s.c().get_type_arguments_exported(t);
+            if types.is_empty() {
+                return Ok(Value::Array(Vec::new()));
+            }
+            s.types_response(types).map_err(to_api_error)
+        }
+        9 => {
+            // getIndexInfosOfType
+            let infos = s.c().get_index_infos_of_type_exported(t);
+            if infos.is_empty() {
+                return Ok(Value::Array(Vec::new()));
+            }
+            let mut out = Vec::with_capacity(infos.len());
+            for info in infos {
+                out.push(s.index_info_response(*info).map_err(to_api_error)?);
+            }
+            Ok(Value::Array(out))
+        }
+        10 => {
+            // getBaseTypes
+            let types = s.c().get_base_types_exported(t);
+            if types.is_empty() {
+                return Ok(Value::Array(Vec::new()));
+            }
+            s.types_response(types).map_err(to_api_error)
+        }
+        _ => Err(ApiError::invalid_request("Unknown fast type op")),
+    }
+}
+
+pub(crate) fn lintrs_fast_signature(
+    session: &Session,
+    op: u32,
+    snapshot: u64,
+    project: &str,
+    sig_id: u64,
+) -> ApiResult<Value> {
+    let host = SessionHost { session };
+    match op {
+        0 => {
+            // getParametersOfSignature (no checker lock)
+            let sd = setup::SnapshotCtx::new(&host, snapshot, project).map_err(to_api_error)?;
+            let sig = sd.resolve_signature(sig_id, None).map_err(to_api_error)?;
+            let params = sig.parameters();
+            if params.is_empty() {
+                return Ok(Value::Array(Vec::new()));
+            }
+            let checker_id = sd.registered_checker_id();
+            Ok(Value::Array(
+                params
+                    .iter()
+                    .map(|sym| sd.compact_symbol_response(checker_id, *sym, &sd.project))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(to_api_error)?,
+            ))
+        }
+        1 => {
+            // getReturnTypeOfSignature
+            let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+            let sig = s.resolve_signature(sig_id).map_err(to_api_error)?;
+            let t = s.c().get_return_type_of_signature_exported(sig);
+            s.type_response(t).map_err(to_api_error)
+        }
+        _ => Err(ApiError::invalid_request("Unknown fast signature op")),
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "positional fast-path arguments, decoded without an intermediate object")]
+pub(crate) fn lintrs_fast_type_of_symbol_at_location(
+    session: &Session,
+    snapshot: u64,
+    project: &str,
+    sym_kind: u32,
+    sym_id: u64,
+    sym_snapshot: u64,
+    sym_project: &str,
+    file_path: &str,
+    file_name: &str,
+    content_hash: &str,
+    parse_options_key: &str,
+    script_kind: i32,
+    node_id: &str,
+    location: &str,
+) -> ApiResult<Value> {
+    let host = SessionHost { session };
+    let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+    let symbol = setup::resolve_symbol_direct(
+        &s.sd,
+        s.program,
+        sym_kind,
+        sym_id,
+        sym_snapshot,
+        sym_project,
+        file_path,
+        file_name,
+        content_hash,
+        parse_options_key,
+        script_kind,
+        node_id,
+    )
+    .map_err(to_api_error)?;
+    let node = s.resolve_node(location).map_err(to_api_error)?;
+    let t = s.c().get_type_of_symbol_at_location(symbol, Some(node));
+    s.opt_type_response(t).map_err(to_api_error)
+}
+
+pub(crate) fn lintrs_fast_node_indices(
+    session: &Session,
+    op: u32,
+    snapshot: u64,
+    project: &str,
+    file_path: &str,
+    indices: &[u32],
+) -> ApiResult<Value> {
+    if op == 1 && indices.len() > 256 {
+        return Err(ApiError::invalid_request(
+            "Contextual type batches allow at most 256 locations",
+        ));
+    }
+    let host = SessionHost { session };
+    let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+    let file = s
+        .program
+        .get_source_file_by_path(&tsrs_core::tspath::Path::new(file_path))
+        .ok_or_else(|| ApiError::client(format!("source file not found: {file_path}")))?;
+    let table = session.node_index_table(file);
+    match op {
+        0 => {
+            // getTypeAtLocations
+            let mut out = Vec::with_capacity(indices.len());
+            for &index in indices {
+                let node = tsrs_api_codec::resolve_node_index(&table, index)
+                    .ok_or_else(|| ApiError::client(format!("invalid node index {index}")))?;
+                let t = s.c().get_type_at_location(node);
+                out.push(s.type_response(t).map_err(to_api_error)?);
+            }
+            Ok(Value::Array(out))
+        }
+        1 => {
+            // lintrsGetContextualTypes
+            let mut nodes = Vec::with_capacity(indices.len());
+            for &index in indices {
+                nodes.push(
+                    tsrs_api_codec::resolve_node_index(&table, index)
+                        .ok_or_else(|| ApiError::client(format!("invalid node index {index}")))?,
+                );
+            }
+            let mut out = Vec::with_capacity(nodes.len());
+            for node in nodes {
+                let ty = s
+                    .c()
+                    .get_contextual_type_exported(node, tsrs_checker::ContextFlags::None);
+                out.push(s.opt_type_response(ty).map_err(to_api_error)?);
+            }
+            Ok(Value::Array(out))
+        }
+        2 => {
+            // getSymbolsAtLocations
+            let mut out = Vec::with_capacity(indices.len());
+            for &index in indices {
+                let node = tsrs_api_codec::resolve_node_index(&table, index)
+                    .ok_or_else(|| ApiError::client(format!("invalid node index {index}")))?;
+                let sym = s.c().get_symbol_at_location_exported(node);
+                out.push(s.opt_symbol_response(sym).map_err(to_api_error)?);
+            }
+            Ok(Value::Array(out))
+        }
+        _ => Err(ApiError::invalid_request("Unknown fast node indices op")),
+    }
 }

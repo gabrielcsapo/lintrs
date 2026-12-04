@@ -28,6 +28,12 @@ struct ProjectRegistry {
     /// lintrs: type ids already sent to the client in full (see `register_type_for_response`).
     sent_types: FxHashSet<u32>,
     signatures: FxHashMap<u64, P<Signature>>,
+    /// lintrs: signature ids already sent to the client in full (see `register_signature_for_response`).
+    sent_signatures: FxHashSet<u64>,
+    /// lintrs: file-owned `(file_addr, symbol_id)` already sent in full.
+    sent_file_symbols: FxHashSet<(usize, u64)>,
+    /// lintrs: snapshot-owned symbol ids already sent in full.
+    sent_snapshot_symbols: FxHashSet<u64>,
     native_rules: std::sync::Arc<crate::native_rules::NativeRuleState>,
 }
 
@@ -36,6 +42,11 @@ struct RegistryState {
     released: bool,
     symbols: FxHashMap<u64, P<Symbol>>,
     file_symbols: FxHashMap<usize, FxHashMap<u64, P<Symbol>>>,
+    /// lintrs: cached `source_file_descriptor` wire values per `P<SourceFile>` pointer.
+    file_descriptors: FxHashMap<usize, tsrs_core::json::Value>,
+    /// lintrs: cached `source_file_node_id` strings per `P<SourceFile>` pointer and reverse lookup.
+    file_node_ids: FxHashMap<usize, String>,
+    files_by_node_id: FxHashMap<String, P<tsrs_ast::SourceFile>>,
     compact_declaration_positions: FxHashMap<u64, std::sync::Arc<tsrs_api_codec::PositionMap>>,
     checker_gates: FxHashMap<usize, std::sync::Arc<super::lease::ApiCheckerGatePin>>,
     // Go `symbolCanonicalProjects`: first writer wins.
@@ -66,6 +77,9 @@ impl CheckerRegistry {
         st.released = true;
         st.symbols = FxHashMap::default();
         st.file_symbols = FxHashMap::default();
+        st.file_descriptors = FxHashMap::default();
+        st.file_node_ids = FxHashMap::default();
+        st.files_by_node_id = FxHashMap::default();
         st.compact_declaration_positions = FxHashMap::default();
         st.symbol_projects = FxHashMap::default();
         st.projects = FxHashMap::default();
@@ -237,6 +251,12 @@ impl CheckerRegistry {
 
     /// Go `registerSignature`.
     pub fn register_signature(&self, project: &str, checker_id: u32, sig: P<Signature>) -> CheckerResult<u64> {
+        self.register_signature_for_response(project, checker_id, sig, false).map(|(id, _)| id)
+    }
+
+    /// `register_signature`, also recording that the signature is being sent to the client.
+    /// With `compact`, returns `false` when the client already received it in full.
+    pub fn register_signature_for_response(&self, project: &str, checker_id: u32, sig: P<Signature>, compact: bool) -> CheckerResult<(u64, bool)> {
         assert!(!project.is_empty(), "registerSignature: empty project ID");
         let id = sig.id().0 as u64;
         let mut st = self.lock();
@@ -248,7 +268,132 @@ impl CheckerRegistry {
                 reg.signatures.insert(id, sig);
             }
         }
-        Ok(id)
+        // Only a compact-aware response records the signature as sent: `register_signature` sends
+        // just the id, so the client may not hold the signature yet.
+        let full = !compact || reg.sent_signatures.insert(id);
+        Ok((id, full))
+    }
+
+    /// lintrs: caches `source_file_descriptor` per `SourceFile` pointer for the snapshot's lifetime.
+    pub fn cached_file_descriptor(
+        &self,
+        file: P<tsrs_ast::SourceFile>,
+        build: impl FnOnce() -> CheckerResult<tsrs_core::json::Value>,
+    ) -> CheckerResult<tsrs_core::json::Value> {
+        let key = file.as_node().addr();
+        {
+            let st = self.lock();
+            Self::check_live(&st)?;
+            if let Some(existing) = st.file_descriptors.get(&key) {
+                return Ok(existing.clone());
+            }
+        }
+        let value = build()?;
+        let mut st = self.lock();
+        Self::check_live(&st)?;
+        st.file_descriptors.insert(key, value.clone());
+        Ok(value)
+    }
+
+    /// lintrs: checks whether positional file-descriptor fields match the cached descriptor without
+    /// constructing a temporary `Value::Object`.
+    #[expect(clippy::too_many_arguments, reason = "positional fast-path arguments, decoded without an intermediate object")]
+    pub fn file_descriptor_matches(
+        &self,
+        file: P<tsrs_ast::SourceFile>,
+        build: impl FnOnce() -> CheckerResult<tsrs_core::json::Value>,
+        file_name: &str,
+        path: &str,
+        content_hash: &str,
+        parse_options_key: &str,
+        script_kind: i32,
+        node_id: &str,
+    ) -> CheckerResult<bool> {
+        let key = file.as_node().addr();
+        let check = |desc: &tsrs_core::json::Value| -> bool {
+            let tsrs_core::json::Value::Object(map) = desc else {
+                return false;
+            };
+            matches!(map.get("fileName"), Some(tsrs_core::json::Value::String(s)) if s == file_name)
+                && matches!(map.get("path"), Some(tsrs_core::json::Value::String(s)) if s == path)
+                && matches!(map.get("contentHash"), Some(tsrs_core::json::Value::String(s)) if s == content_hash)
+                && matches!(map.get("parseOptionsKey"), Some(tsrs_core::json::Value::String(s)) if s == parse_options_key)
+                && matches!(map.get("scriptKind"), Some(tsrs_core::json::Value::Number(n)) if *n == script_kind as f64)
+                && matches!(map.get("nodeId"), Some(tsrs_core::json::Value::String(s)) if s == node_id)
+        };
+        {
+            let st = self.lock();
+            Self::check_live(&st)?;
+            if let Some(existing) = st.file_descriptors.get(&key) {
+                return Ok(check(existing));
+            }
+        }
+        let value = build()?;
+        let matches = check(&value);
+        let mut st = self.lock();
+        Self::check_live(&st)?;
+        st.file_descriptors.insert(key, value);
+        Ok(matches)
+    }
+
+    /// lintrs: caches `source_file_node_id(file).to_string()` and records reverse lookup for
+    /// `lintrsGetSymbolByRef` fallback if the client evicted the file's symbol cache.
+    pub fn cached_file_node_id(
+        &self,
+        file: P<tsrs_ast::SourceFile>,
+        build: impl FnOnce() -> CheckerResult<u64>,
+    ) -> CheckerResult<String> {
+        let key = file.as_node().addr();
+        {
+            let st = self.lock();
+            Self::check_live(&st)?;
+            if let Some(existing) = st.file_node_ids.get(&key) {
+                return Ok(existing.clone());
+            }
+        }
+        let id_str = build()?.to_string();
+        let mut st = self.lock();
+        Self::check_live(&st)?;
+        st.file_node_ids.insert(key, id_str.clone());
+        st.files_by_node_id.insert(id_str.clone(), file);
+        Ok(id_str)
+    }
+
+    pub fn file_by_node_id(&self, node_id: &str) -> CheckerResult<Option<P<tsrs_ast::SourceFile>>> {
+        let st = self.lock();
+        Self::check_live(&st)?;
+        Ok(st.files_by_node_id.get(node_id).copied())
+    }
+
+    /// lintrs: records a file-owned symbol as sent to the client for `(project, checker_id)`.
+    /// Returns `true` when the client needs the full symbol payload.
+    pub fn mark_file_symbol_sent(
+        &self,
+        project: &str,
+        checker_id: u32,
+        file: P<tsrs_ast::SourceFile>,
+        id: u64,
+        compact: bool,
+    ) -> CheckerResult<bool> {
+        let mut st = self.lock();
+        Self::check_live(&st)?;
+        let reg = Self::project_for_checker(&mut st, project, checker_id);
+        Ok(reg.sent_file_symbols.insert((file.as_node().addr(), id)) || !compact)
+    }
+
+    /// lintrs: records a snapshot-owned symbol as sent to the client for `(project, checker_id)`.
+    /// Returns `true` when the client needs the full symbol payload.
+    pub fn mark_snapshot_symbol_sent(
+        &self,
+        project: &str,
+        checker_id: u32,
+        id: u64,
+        compact: bool,
+    ) -> CheckerResult<bool> {
+        let mut st = self.lock();
+        Self::check_live(&st)?;
+        let reg = Self::project_for_checker(&mut st, project, checker_id);
+        Ok(reg.sent_snapshot_symbols.insert(id) || !compact)
     }
 
     /// Go `resolveSignatureHandle`.

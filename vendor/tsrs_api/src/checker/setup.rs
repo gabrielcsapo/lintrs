@@ -31,8 +31,12 @@ impl<'h> SnapshotCtx<'h> {
 
     /// Go `snapshotData.newSymbolResponse(symbol, canonicalProject)`.
     pub(crate) fn symbol_response(&self, symbol: P<Symbol>, canonical_project: &str) -> CheckerResult<Value> {
-        if symbol_owner_file(symbol).is_some() {
-            return file_symbol_response(self.host, symbol);
+        if let Some(file) = symbol_owner_file(symbol) {
+            let mut reference = Obj::with_capacity(3);
+            reference.num("kind", SYMBOL_OWNER_KIND_FILE as f64);
+            reference.set("file", self.scope.registry.cached_file_descriptor(file, || self.host.source_file_descriptor(file))?);
+            reference.num("id", tsrs_ast::get_symbol_id(symbol).0 as f64);
+            return build_symbol_response(self.host, symbol, reference.build());
         }
         let (id, project) = self.scope.registry.register_symbol(symbol, canonical_project)?;
         let mut reference = Obj::new();
@@ -43,9 +47,76 @@ impl<'h> SnapshotCtx<'h> {
         build_symbol_response(self.host, symbol, reference.build())
     }
 
+    /// lintrs: like `symbol_response`, but when compact known types are enabled, a symbol already
+    /// sent in full to this project/checker is answered as `[fileNodeId, id]` (file-owned) or
+    /// bare `id` (snapshot-owned).
+    pub(crate) fn compact_symbol_response(
+        &self,
+        checker_id: u32,
+        symbol: P<Symbol>,
+        canonical_project: &str,
+    ) -> CheckerResult<Value> {
+        let compact = self.host.lintrs_compact_known_types();
+        if !compact {
+            return self.symbol_response(symbol, canonical_project);
+        }
+        if let Some(file) = symbol_owner_file(symbol) {
+            let id = tsrs_ast::get_symbol_id(symbol).0;
+            let file_node_id = self
+                .scope
+                .registry
+                .cached_file_node_id(file, || self.host.source_file_node_id(file))?;
+            if !self
+                .scope
+                .registry
+                .mark_file_symbol_sent(&self.project, checker_id, file, id, true)?
+            {
+                return Ok(Value::Array(vec![
+                    Value::String(file_node_id),
+                    Value::Integer(id as i64),
+                ]));
+            }
+            let mut reference = Obj::with_capacity(3);
+            reference.num("kind", SYMBOL_OWNER_KIND_FILE as f64);
+            reference.set("file", self.scope.registry.cached_file_descriptor(file, || self.host.source_file_descriptor(file))?);
+            reference.num("id", id as f64);
+            return build_symbol_response(self.host, symbol, reference.build());
+        }
+        let (id, project) = self.scope.registry.register_symbol(symbol, canonical_project)?;
+        if !self
+            .scope
+            .registry
+            .mark_snapshot_symbol_sent(&self.project, checker_id, id, true)?
+        {
+            return Ok(Value::Integer(id as i64));
+        }
+        let mut reference = Obj::new();
+        reference.num("kind", SYMBOL_OWNER_KIND_SNAPSHOT as f64);
+        reference.num("snapshot", self.scope.handle as f64);
+        reference.str_nonempty("project", &project);
+        reference.num("id", id as f64);
+        build_symbol_response(self.host, symbol, reference.build())
+    }
+
     /// Go `snapshotData.newSignatureResponse(projectID, sig)` for a signature produced by `checker_id`.
+    /// lintrs: with compact known types on, a signature the client already received in full is
+    /// answered as its bare integer id.
     pub(crate) fn signature_response(&self, checker_id: u32, sig: P<Signature>) -> CheckerResult<Value> {
-        let id = self.scope.registry.register_signature(&self.project, checker_id, sig)?;
+        let compact = self.host.lintrs_compact_known_types();
+        let (id, full) = self.scope.registry.register_signature_for_response(&self.project, checker_id, sig, compact)?;
+        if !full {
+            return Ok(Value::Integer(id as i64));
+        }
+        self.signature_response_fields(sig, id)
+    }
+
+    /// lintrs: `signature_response` without compaction, for `lintrsGetSignatureById`.
+    pub(crate) fn full_signature_response(&self, checker_id: u32, sig: P<Signature>) -> CheckerResult<Value> {
+        let (id, _) = self.scope.registry.register_signature_for_response(&self.project, checker_id, sig, false)?;
+        self.signature_response_fields(sig, id)
+    }
+
+    fn signature_response_fields(&self, sig: P<Signature>, id: u64) -> CheckerResult<Value> {
         let mut o = Obj::new();
         o.num("id", id as f64);
         o.num("flags", sig.flags().bits() as f64);
@@ -129,7 +200,16 @@ impl<'h> Setup<'h> {
     }
 
     pub(crate) fn symbol_response(&self, symbol: P<Symbol>) -> CheckerResult<Value> {
+        self.sd
+            .compact_symbol_response(self.checker_id, symbol, &self.sd.project)
+    }
+
+    pub(crate) fn full_symbol_response(&self, symbol: P<Symbol>) -> CheckerResult<Value> {
         self.sd.symbol_response(symbol, &self.sd.project)
+    }
+
+    pub(crate) fn opt_full_symbol_response(&self, symbol: Option<P<Symbol>>) -> CheckerResult<Value> {
+        symbol.map_or(Ok(Value::Null), |s| self.full_symbol_response(s))
     }
 
     pub(crate) fn opt_symbol_response(&self, symbol: Option<P<Symbol>>) -> CheckerResult<Value> {
@@ -138,6 +218,12 @@ impl<'h> Setup<'h> {
 
     pub(crate) fn symbols_response(&self, symbols: &[P<Symbol>]) -> CheckerResult<Value> {
         Ok(Value::Array(symbols.iter().map(|s| self.symbol_response(*s)).collect::<CheckerResult<_>>()?))
+    }
+
+    /// lintrs: `symbols_response` without compaction, for answers sent to a registry other than
+    /// the one this setup's project records (see `symbol_table_property`).
+    pub(crate) fn full_symbols_response(&self, symbols: &[P<Symbol>]) -> CheckerResult<Value> {
+        Ok(Value::Array(symbols.iter().map(|s| self.full_symbol_response(*s)).collect::<CheckerResult<_>>()?))
     }
 
     pub(crate) fn signature_response(&self, sig: P<Signature>) -> CheckerResult<Value> {
@@ -153,14 +239,12 @@ impl<'h> Setup<'h> {
     }
 
     /// Go `snapshotData.newTypeResponse(projectID, t, checker)`. lintrs: with compact known types on,
-    /// a type the client already received in full is answered as `{"id"}`.
+    /// a type the client already received in full is answered as its bare integer id.
     pub(crate) fn type_response(&mut self, t: P<Type>) -> CheckerResult<Value> {
         let compact = self.sd.host.lintrs_compact_known_types();
         let (id, full) = self.sd.scope.registry.register_type_for_response(&self.sd.project, self.checker_id, t, compact)?;
         if !full {
-            let mut o = Obj::with_capacity(1);
-            o.num("id", id as f64);
-            return Ok(o.build());
+            return Ok(Value::Integer(id as i64));
         }
         self.type_response_fields(t, id)
     }
@@ -469,13 +553,63 @@ pub(crate) fn resolve_symbol_for_program(sd: &SnapshotCtx, program: &'static Pro
             let path = r.file_path().unwrap_or_default();
             let source_file = program.get_source_file_by_path(&Path::new(path));
             let matches = match source_file {
-                Some(f) => Some(&sd.host.source_file_descriptor(f)?) == r.file.as_ref(),
+                Some(f) => Some(&sd.scope.registry.cached_file_descriptor(f, || sd.host.source_file_descriptor(f))?) == r.file.as_ref(),
                 None => false,
             };
             if !matches {
                 return Err(CheckerError::client("source file is not part of the requested program"));
             }
             sd.scope.registry.cached_file_symbol(source_file.unwrap(), r.id)?.ok_or_else(|| CheckerError::client(format!("symbol handle {} not found in source file", r.id)))
+        }
+        kind => Err(CheckerError::client(format!("invalid symbol reference kind {kind}"))),
+    }
+}
+
+/// lintrs: resolves a symbol from positional arguments without building a `SymbolReference` Value.
+#[expect(clippy::too_many_arguments, reason = "positional fast-path arguments, decoded without an intermediate object")]
+pub(crate) fn resolve_symbol_direct(
+    sd: &SnapshotCtx,
+    program: &'static Program,
+    kind: u32,
+    id: u64,
+    snapshot: u64,
+    project: &str,
+    file_path: &str,
+    file_name: &str,
+    content_hash: &str,
+    parse_options_key: &str,
+    script_kind: i32,
+    node_id: &str,
+) -> CheckerResult<P<Symbol>> {
+    match kind {
+        SYMBOL_OWNER_KIND_SNAPSHOT => {
+            if snapshot != sd.scope.handle || !file_path.is_empty() {
+                return Err(CheckerError::client("snapshot symbol reference does not match the requested checker"));
+            }
+            sd.scope.registry.resolve_symbol(id)
+        }
+        SYMBOL_OWNER_KIND_FILE => {
+            if file_path.is_empty() || snapshot != 0 || !project.is_empty() {
+                return Err(CheckerError::client("invalid file symbol reference"));
+            }
+            let source_file = program.get_source_file_by_path(&Path::new(file_path));
+            let matches = match source_file {
+                Some(f) => sd.scope.registry.file_descriptor_matches(
+                    f,
+                    || sd.host.source_file_descriptor(f),
+                    file_name,
+                    file_path,
+                    content_hash,
+                    parse_options_key,
+                    script_kind,
+                    node_id,
+                )?,
+                None => false,
+            };
+            if !matches {
+                return Err(CheckerError::client("source file is not part of the requested program"));
+            }
+            sd.scope.registry.cached_file_symbol(source_file.unwrap(), id)?.ok_or_else(|| CheckerError::client(format!("symbol handle {} not found in source file", id)))
         }
         kind => Err(CheckerError::client(format!("invalid symbol reference kind {kind}"))),
     }
@@ -554,7 +688,7 @@ impl Setup<'_> {
                 | "templateType"
                 | "labeledElementDeclarations"
         ) {
-            let Value::Object(fields) = self.type_response(ty)? else {
+            let Value::Object(fields) = self.full_type_response(ty)? else {
                 return Ok(None);
             };
             return Ok(fields.get(property).cloned());

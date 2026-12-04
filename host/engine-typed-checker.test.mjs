@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
@@ -68,6 +68,58 @@ export function count(value: number) { value++; --value; return [data, value]; }
   const actual = run(f);
   assert.equal(actual.status, 0, actual.stderr);
   assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
+});
+
+test("type queries resolve nodes in files with long non-ASCII paths", async t => {
+  // Node locations embed the file path. The native fast paths read short
+  // strings into a fixed buffer, which holds only whole UTF-8 characters, so
+  // a long path of 3-byte characters must still be read in full.
+  const f = fixture(t, {
+    typed: true,
+    rules: {},
+    source: "export const first = 1;\n",
+    extraConfig: `{plugins: {probe: {rules: {types: {meta: {schema: []}, create(context) {
+      const services = context.sourceCode.parserServices;
+      const checker = services.program.getTypeChecker();
+      return {Identifier(node) {
+        const type = checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node));
+        context.report({node, message: checker.typeToString(type)});
+      }};
+    }}}}}, rules: {'probe/types': 'warn'}}`,
+  });
+  // One directory per alignment of the 3-byte characters against the
+  // buffer's end, whatever the length of the fixture's own path.
+  const nested = ["a", "ab", "abc"].map(prefix => {
+    const directory = join(f.dir, prefix + "日本語".repeat(26));
+    mkdirSync(directory);
+    const file = join(directory, "nested.ts");
+    writeFileSync(
+      file,
+      Array.from(
+        { length: 40 },
+        (_, index) => `export const value${index} = { key: "${index}" };`,
+      ).join("\n") + "\n",
+    );
+    return file;
+  });
+  writeFileSync(
+    join(f.dir, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: { strict: true, target: "es2022", skipLibCheck: true },
+      include: ["**/*.ts"],
+    }),
+  );
+  const actual = run(f, nested);
+  assert.equal(actual.status, 0, actual.stderr);
+  const results = JSON.parse(actual.stdout);
+  for (const file of nested) {
+    const expected = await oracle({ ...f, file });
+    assert.equal(expected.messages.length, 80);
+    assert.deepEqual(
+      results.find(result => result.filePath === file),
+      expected,
+    );
+  }
 });
 
 test("nodes whose kind TypeScript lacks can be wrapped and counted", async t => {
@@ -620,4 +672,44 @@ export async function run(): Promise<number> {
       `LINTRS_COMPACT_TYPES=${compact}`,
     );
   }
+});
+
+test("typed rules without the typed native binding answer symbols of released files", async t => {
+  // first.ts is linted, and its symbols released, before second.ts asks for
+  // a property symbol declared in first.ts. The JSON path cannot fetch a
+  // compact answer for a symbol it no longer holds, so it gets full answers.
+  const f = fixture(t, {
+    typed: true,
+    rules: {},
+    source:
+      "import { shape } from './first';\nexport const size = shape.size;\n",
+    extraConfig: `{plugins: {probe: {rules: {symbols: {meta: {schema: []}, create(context) {
+      const services = context.sourceCode.parserServices;
+      const checker = services.program.getTypeChecker();
+      return {Identifier(node) {
+        const symbol = checker.getSymbolAtLocation(services.esTreeNodeToTSNodeMap.get(node));
+        context.report({node, message: String(symbol?.name)});
+      }};
+    }}}}}, rules: {'probe/symbols': 'warn'}}`,
+  });
+  const first = join(f.dir, "first.ts");
+  writeFileSync(
+    first,
+    "export interface Shape { size: number }\nexport const shape: Shape = { size: 1 };\n",
+  );
+  const expected = [];
+  for (const file of [first, f.file].sort())
+    expected.push(await oracle({ ...f, file }));
+  const actual = run(f, [first, "--concurrency", "off"], {
+    LINTRS_TYPED_NATIVE: "0",
+    LINTRS_COMPACT_DECLARATIONS: "",
+    LINTRS_FUSED_SYMBOLS: "",
+    LINTRS_TRUE_BULK: "",
+    LINTRS_CONTEXTUAL_BATCH: "",
+    LINTRS_LAZY_OBJECTS: "",
+    LINTRS_LAZY_PREFETCH: "",
+    LINTRS_ADAPTIVE_FACTS: "",
+  });
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.deepEqual(JSON.parse(actual.stdout), expected);
 });

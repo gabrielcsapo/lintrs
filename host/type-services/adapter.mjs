@@ -18,6 +18,7 @@ export function compatibility(
   symbolFacts,
   targetTypeScript,
   compilerOptions,
+  typesAtNodes,
 ) {
   const ctx = {
     sdk,
@@ -25,6 +26,7 @@ export function compatibility(
     compareTargets,
     native,
     contextualTypes,
+    typesAtNodes,
     symbolFacts,
     cache: new IdentityMap(),
     originals: new IdentityMap(),

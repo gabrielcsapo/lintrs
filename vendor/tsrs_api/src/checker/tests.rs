@@ -41,6 +41,8 @@ struct TestHost {
     project: String,
     /// Auto-import snapshots handed to handlers (to check they were released).
     clones: std::sync::Mutex<Vec<Arc<Snapshot>>>,
+    /// lintrs: answers `lintrs_compact_known_types`.
+    compact: std::sync::atomic::AtomicBool,
 }
 
 impl Drop for TestHost {
@@ -101,7 +103,7 @@ impl TestHost {
         };
         root.deref();
         let handle = snapshot.id();
-        TestHost { snapshot_host, snapshot, registry: Arc::new(CheckerRegistry::new()), handle, project: id.0, clones: Default::default() }
+        TestHost { snapshot_host, snapshot, registry: Arc::new(CheckerRegistry::new()), handle, project: id.0, clones: Default::default(), compact: Default::default() }
     }
 
     fn program(&self) -> &'static Program {
@@ -153,6 +155,10 @@ impl TestHost {
 impl CheckerHost for TestHost {
     fn context(&self) -> Context {
         Context::background()
+    }
+
+    fn lintrs_compact_known_types(&self) -> bool {
+        self.compact.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn snapshot(&self, handle: u64) -> CheckerResult<SnapshotScope> {
@@ -1371,4 +1377,25 @@ fn lintrs_compact_symbol_facts_match_scalar_queries_and_declaration_headers() {
     ));
     host.registry.release();
     assert!(host.registry.compact_declaration_positions(file).is_err());
+}
+
+#[test]
+fn lintrs_symbol_tables_of_snapshot_symbols_stay_full_with_compact_known_types() {
+    // A snapshot-owned symbol's table is answered under the symbol's canonical project, whose client
+    // registry may never have received the symbols a compact (id-only) answer would point at, so
+    // these answers always carry every symbol in full.
+    const A: &str = "namespace Merged { export const first = 1; }";
+    let host = TestHost::new(&[
+        ("/p/tsconfig.json", r#"{"compilerOptions":{"strict":true},"include":["*.ts"]}"#),
+        ("/p/a.ts", A),
+        ("/p/b.ts", "namespace Merged { export const second = 2; }"),
+    ]);
+    host.compact.store(true, std::sync::atomic::Ordering::Relaxed);
+    let merged = host.symbol_at("/p/a.ts", A, "Merged {");
+    assert_eq!(num(field(&merged, "reference"), "kind"), 1, "the merged namespace is snapshot-owned");
+    let params = format!(r#"{{"symbol":{}}}"#, host.symbol_ref(&merged));
+    for _ in 0..2 {
+        let exports = host.ok("getExportsOfSymbol", &params);
+        assert_eq!(names(&exports), ["first", "second"]);
+    }
 }
