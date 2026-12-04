@@ -275,6 +275,7 @@ async function lintFiles(options) {
       loadedConfig: options.loadedConfig,
       inlineOverrides: options.inlineOverrides,
       finalizer,
+      keepSource,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -308,6 +309,7 @@ async function lintIntoShared({
   inlineOverrides,
   inlineSources,
   finalizer,
+  keepSource = true,
   isAborted,
   sharedProjects,
 }) {
@@ -325,6 +327,7 @@ async function lintIntoShared({
     inlineOverrides,
     inlineSources,
     finalizer,
+    keepSource,
     isAborted,
     sharedProjects,
   });
@@ -667,6 +670,7 @@ export async function lint({
         workers,
         finalizerToken,
         sharedProjects,
+        keepSource,
       };
       for (const item of running) item.worker.postMessage(work);
 
@@ -692,6 +696,7 @@ export async function lint({
             loadedConfig: scopedConfig,
             inlineSources,
             finalizer,
+            keepSource,
             isAborted: () => Atomics.load(cursor, 1) !== 0,
             sharedProjects,
           }),
@@ -746,6 +751,7 @@ export async function lint({
         files: slices[i + 1],
         inlineSources,
         finalizerToken,
+        keepSource,
       });
     }
     const own = await prepare(
@@ -778,6 +784,7 @@ export async function lint({
         loadedConfig: own.loadedConfig,
         inlineOverrides: own.inlineOverrides,
         finalizer,
+        keepSource,
       }),
     );
     const workerOutcomes = await Promise.all(
@@ -860,6 +867,7 @@ if (!isMainThread) {
         loadedConfig: scopedConfig,
         inlineSources,
         finalizer: attachedFinalizer,
+        keepSource: work.keepSource,
         isAborted: () => Atomics.load(workerCursor, 1) !== 0,
         sharedProjects: work.sharedProjects,
       });
@@ -891,6 +899,7 @@ if (!isMainThread) {
         loadedConfig,
         inlineOverrides,
         finalizer: attachedFinalizer,
+        keepSource: work.keepSource,
       });
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     }

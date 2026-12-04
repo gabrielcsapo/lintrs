@@ -127,6 +127,32 @@ impl LintResult {
         result
     }
 
+    pub fn from_owned(
+        file_path: String,
+        text: String,
+        messages: Vec<LintMessage>,
+        suppressed_messages: Vec<LintMessage>,
+        keep_source: bool,
+    ) -> Self {
+        let mut result = Self {
+            file_path,
+            messages,
+            suppressed_messages,
+            error_count: 0,
+            fatal_error_count: 0,
+            warning_count: 0,
+            fixable_error_count: 0,
+            fixable_warning_count: 0,
+            used_deprecated_rules: Vec::new(),
+            source: None,
+        };
+        result.recount();
+        if keep_source && result.error_count + result.warning_count > 0 {
+            result.source = Some(text);
+        }
+        result
+    }
+
     fn recount(&mut self) {
         self.error_count = 0;
         self.fatal_error_count = 0;
