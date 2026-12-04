@@ -10,8 +10,9 @@ concurrency:
 on:
   push:
     branches: [main]
+  # Any base branch, so every PR in a stack is tested up front instead of
+  # only after its parent merges.
   pull_request:
-    branches: [main]
 
 jobs:
   test:
@@ -30,16 +31,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
       - uses: dtolnay/rust-toolchain@1.99.0
         with:
           components: rustfmt, clippy
-      # Each mode builds different things (only eager runs clippy, only lazy
-      # builds the extension tests), so each keeps its own cache.
+      # Each mode builds different things (only eager runs clippy), so each
+      # keeps its own cache. Only main saves: PRs restore main's caches, and
+      # per-PR copies (~0.8 GB each) would evict main's from the 10 GB quota.
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.mode }}
-      - run: npm ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # node_modules itself, keyed on the lockfile, so a hit skips npm ci.
+      - id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
+      - if: steps.node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+      - if: steps.node-modules.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.mode == 'eager'
+        uses: actions/cache/save@v4
+        with:
+          path: node_modules
+          key: ${{ steps.node-modules.outputs.cache-primary-key }}
       - if: matrix.mode == 'eager'
         run: cargo fmt --check
       - if: matrix.mode == 'eager'
@@ -58,16 +72,6 @@ jobs:
       - name: Lint the typed-native build
         if: matrix.mode == 'eager'
         run: cargo clippy --locked --all-targets --features typed-native -p lintrs -- -D warnings
-      - name: Run the tsrs_api extension tests
-        if: matrix.mode == 'lazy'
-        # The whole vendored suite: upstream's own tests catch changes that
-        # drift from pinned Go behavior, not only lintrs' extensions.
-        # The checker lease tests scale every sleep and bound from this grace
-        # period. At the 300 ms default, a waiter delayed about 120 ms by a
-        # loaded macOS runner exceeds it, so give them more room here.
-        env:
-          TSRS_CHECKER_TEST_GRACE_MS: "1000"
-        run: cargo test --locked -p tsrs_api
       # The host reads each flag as on only when it is exactly "1", so the
       # other mode's flags are left empty.
       - name: Host tests (${{ matrix.mode == 'eager' && 'eager typed native' || 'lazy objects' }})
@@ -92,3 +96,26 @@ jobs:
           mv "$dir" "$RUNNER_TEMP/lintrs-moved"
           sdk=$(node -p 'const fs=require("fs");JSON.parse(fs.readFileSync("dist/"+fs.readdirSync("dist").find(f=>f.endsWith(".json")),"utf8")).sdkTarball')
           node scripts/smoke-dist.mjs "$RUNNER_TEMP/lintrs-moved" "$sdk"
+
+  tsrs-api:
+    # Its own job, beside the host tests rather than before them: the
+    # whole vendored suite, so upstream's own tests catch changes that drift
+    # from pinned Go behavior, not only lintrs' extensions.
+    name: tsrs_api tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The checker lease tests scale every sleep and bound from this grace
+      # period. At the 300 ms default, a waiter delayed about 120 ms by a
+      # loaded macOS runner exceeds it, so give them more room here.
+      - env:
+          TSRS_CHECKER_TEST_GRACE_MS: "1000"
+        run: cargo test --locked -p tsrs_api
