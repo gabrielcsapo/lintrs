@@ -30,3 +30,31 @@ export {};
   assert.equal(actual.status, 1, actual.stderr);
   assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
 });
+
+test("directive words outside comments and directives inside JSX comments match ESLint", async t => {
+  // Finalizing skips its own comment scan when none of the comments the
+  // runtime parsed holds a directive word; here the words appear only in
+  // strings and identifiers, or in a JSX expression comment.
+  for (const [tsx, source] of [
+    [
+      false,
+      'const text = "eslint-disable no-debugger";\nconst globalThisValue = text;\ndebugger;\n',
+    ],
+    [
+      true,
+      "export const view = (\n  <div>\n    {/* eslint-disable-next-line no-debugger */}\n    {(() => { debugger; })()}\n  </div>\n);\ndebugger;\n",
+    ],
+  ]) {
+    await t.test(tsx ? "tsx" : "ts", async t => {
+      const f = fixture(t, {
+        rules: { "no-debugger": "error" },
+        tsx,
+        source,
+      });
+      const expected = await oracle(f);
+      const actual = run(f);
+      assert.equal(actual.status, 1, actual.stderr);
+      assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
+    });
+  }
+});

@@ -576,10 +576,13 @@ export async function lint({
       Atomics.store(cursor, 1, 0);
     }
     const abortAll = () => Atomics.store(cursor, 1, 1);
-    const keepSource =
+    const finalizedSource =
       directOutput === undefined || directOutput.format === "json";
     if (loadedConfig.knownRules !== undefined) {
-      finalizer = createStreamingFinalizer(loadedConfig.knownRules, keepSource);
+      finalizer = createStreamingFinalizer(
+        loadedConfig.knownRules,
+        finalizedSource,
+      );
     }
     const finalizerToken =
       typeof finalizer?.share === "function" ? finalizer.share() : undefined;
@@ -587,6 +590,9 @@ export async function lint({
       finalizer.close();
       finalizer = undefined;
     }
+    // Without the shared finalizer, results are finalized with their source,
+    // so the threads must send it.
+    const keepSource = finalizer === undefined || finalizedSource;
 
     // Trim any excess eager workers, or spawn remaining workers after flushing
     // the compile cache so cold-cache runs share compiled bytecode.

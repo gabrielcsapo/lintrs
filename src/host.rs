@@ -578,11 +578,24 @@ fn finalize_file(
             file.messages
                 .sort_by_key(|message| (message.line, message.column));
         }
+        // As below: a message that arrives already suppressed stays out of
+        // the counts.
+        let (suppressed, messages) = if file
+            .messages
+            .iter()
+            .any(|message| message.suppressions.is_some())
+        {
+            file.messages
+                .into_iter()
+                .partition(|message| message.suppressions.is_some())
+        } else {
+            (Vec::new(), file.messages)
+        };
         let mut result = LintResult::from_owned(
             file.file_path.to_string_lossy().into_owned(),
             file.text,
-            file.messages,
-            Vec::new(),
+            messages,
+            suppressed,
             keep_source,
         );
         result.used_deprecated_rules = file.used_deprecated_rules;
@@ -1003,6 +1016,29 @@ mod tests {
             results[0].source.as_deref(),
             Some("const globalThisCopy = globalThis;\n")
         );
+
+        // Without keep_source, neither the fast path nor a file that failed
+        // to parse keeps its source.
+        let mut known = super::HashSet::new();
+        known.insert("demo/rule".to_owned());
+        let finalizer = super::StreamingFinalizer::new(known, false);
+        let mut failed = payload.clone();
+        failed["filePath"] = serde_json::json!("/tmp/failed.js");
+        failed["skipComments"] = serde_json::json!(false);
+        failed["messages"] = serde_json::json!([{
+            "ruleId": null,
+            "severity": 2,
+            "fatal": true,
+            "message": "Parsing error: Unexpected token",
+            "line": 1,
+            "column": 1,
+        }]);
+        finalizer
+            .push_batch_json(serde_json::json!([payload, failed]).to_string())
+            .unwrap();
+        let results = finalizer.finish().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|result| result.source.is_none()));
     }
 
     #[test]
