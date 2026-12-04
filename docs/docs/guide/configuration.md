@@ -44,8 +44,44 @@ The host gives each metadata object a stable identity so resolver cache keys
 stay compact. Its fields and JSON representation remain available to rules;
 the original configuration objects are not mutated.
 
-Every enabled rule runs on every file it covers. lintrs never runs oxlint's
-built-in rules.
+Every enabled rule runs on every file it covers unless a `ruleFilter` export
+excludes it. lintrs never runs oxlint's built-in rules.
+
+### Config modules outside the project
+
+Export `basePath` to set the root used for `files`, `ignores`, and relative
+project paths when the config module lives outside the source tree:
+
+```js
+export const basePath = "../project";
+export default [{ files: ["src/**/*.ts"], rules: { "no-debugger": "error" } }];
+```
+
+The value must be a string. Relative paths resolve from the config module's
+directory; absolute paths are also supported. Without this export, the root
+is the config module's directory.
+
+### Selecting rules for separate lint stages
+
+Export a synchronous `ruleFilter` to select which enabled rules this run owns:
+
+```js
+export const ruleFilter = ({ ruleId, severity, rule }) =>
+  rule.meta?.docs?.requiresTypeChecking !== true;
+```
+
+The callback receives the rule ID, its normalized severity (`1` or `2`), and
+its registered rule implementation. Return `false` to exclude it. Use a pure
+function: workers load the config independently and may evaluate the filter
+more than once. Omitting the export retains every enabled rule.
+
+Filtering happens after inline rule settings, so an inline comment cannot
+re-enable an excluded rule. Excluded native rules do not resolve or build
+their libraries, and excluded JavaScript rules do not block `--require-native`.
+Their disable directives do not produce unused-directive errors; retained
+rules still enforce unused directives. Inline globals and suppression behavior
+for retained rules are preserved, including parallel runs. The filter does
+not replace parser or project configuration; configure those for each stage.
 
 ### Other linters' directive comments
 

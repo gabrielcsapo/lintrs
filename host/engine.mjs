@@ -6,6 +6,7 @@ import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
 import { nativeBinding } from "./native/home.mjs";
 import { loadConfig } from "./config.mjs";
+import { filterConfigRules } from "./rule-filter.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
 import { createGraphQLHost } from "./graphql.mjs";
 import {
@@ -384,11 +385,19 @@ export async function runHost({
   const profile = profiler();
   const {
     configs: baseConfigs,
+    ruleFilter,
     rules,
     knownRules,
     root,
     lookupRule,
   } = loadedConfig ?? (await loadConfig(configPath));
+  const filtered = new WeakMap();
+  const filter = config => {
+    if (ruleFilter === undefined || config === undefined) return config;
+    if (!filtered.has(config))
+      filtered.set(config, filterConfigRules(config, rules, ruleFilter));
+    return filtered.get(config);
+  };
   const dynamic = nextBatch !== undefined;
   let configs = baseConfigs;
   let files = [];
@@ -419,6 +428,10 @@ export async function runHost({
       configs = {
         getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
       };
+    if (ruleFilter !== undefined) {
+      const original = configs;
+      configs = { getConfig: file => filter(original.getConfig(file)) };
+    }
     if (requireNative) {
       const unsupported = new Set();
       for (const file of files)
@@ -1166,6 +1179,7 @@ export async function runHost({
             );
             if (overridden !== undefined) config = overridden;
           }
+          config = filter(config);
           fileConfigs.set(file, config);
           if (file.endsWith(".graphql")) {
             graphqlFiles.push(file);

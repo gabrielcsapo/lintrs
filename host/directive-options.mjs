@@ -1,3 +1,5 @@
+import { skippedRuleIds } from "./rule-filter.mjs";
+
 export function skippedDirectiveRules(config, quiet, knownRules) {
   const configured = config.settings?.lintrs?.quietUnusedDisableDirectives;
   const overrides = configured === undefined ? {} : configured;
@@ -13,13 +15,17 @@ export function skippedDirectiveRules(config, quiet, knownRules) {
   for (const id of Object.keys(overrides))
     if (!knownRules.has(id))
       throw new Error(`Unknown unused-directive rule: ${id}`);
-  if (!quiet) return [];
-  return Object.entries(config.rules ?? {})
-    .filter(
-      ([id, setting]) =>
-        setting[0] === 1 || (setting[0] > 0 && overrides[id] === false),
-    )
-    .map(([id]) => id);
+  const skipped = config[skippedRuleIds] ?? [];
+  if (!quiet) return skipped;
+  return [
+    ...skipped,
+    ...Object.entries(config.rules ?? {})
+      .filter(
+        ([id, setting]) =>
+          setting[0] === 1 || (setting[0] > 0 && overrides[id] === false),
+      )
+      .map(([id]) => id),
+  ];
 }
 
 const PREFIX = /^[a-z]+(?:-[a-z]+)*$/u;

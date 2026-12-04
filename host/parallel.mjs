@@ -21,6 +21,7 @@ import {
 } from "node:worker_threads";
 
 import { loadConfig } from "./config.mjs";
+import { filterConfigRules } from "./rule-filter.mjs";
 import { discoverFiles, selectFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
 
@@ -410,8 +411,11 @@ async function prepare(loaded, slice, quiet, profile, preScanned) {
   const libraries = new Set();
   for (const file of files)
     for (const [id, setting] of Object.entries(
-      (inlineOverrides.get(file) ?? loadedConfig.configs.getConfig(file))
-        .rules ?? {},
+      filterConfigRules(
+        inlineOverrides.get(file) ?? loadedConfig.configs.getConfig(file),
+        loadedConfig.rules,
+        loadedConfig.ruleFilter,
+      ).rules ?? {},
     )) {
       if (setting[0] === 0 || (quiet && setting[0] === 1)) continue;
       const meta = loadedConfig.rules.get(id)?.meta?.lintrs;

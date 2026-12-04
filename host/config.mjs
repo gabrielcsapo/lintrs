@@ -52,7 +52,17 @@ export async function loadConfig(
   const eslintRequire = createRequire(require.resolve("eslint"));
   const FlatConfigArray = configArrayClass(eslintRequire);
   const { builtinRules } = require("eslint/use-at-your-own-risk");
-  const imported = (await import(pathToFileURL(entry).href))[exportName];
+  const module = await import(pathToFileURL(entry).href);
+  const imported = module[exportName];
+  if (module.basePath !== undefined && typeof module.basePath !== "string")
+    throw new Error("basePath must be a string");
+  const root =
+    module.basePath === undefined
+      ? dirname(entry)
+      : resolve(dirname(entry), module.basePath);
+  const ruleFilter = module.ruleFilter;
+  if (ruleFilter !== undefined && typeof ruleFilter !== "function")
+    throw new Error("ruleFilter must be a function");
   if (imported === undefined)
     throw new Error(`Configuration ${entry} has no export ${exportName}`);
   const fileConfig = compactProjects(
@@ -63,7 +73,7 @@ export async function loadConfig(
     overrideConfig.length === 0
       ? fileConfig
       : [...[fileConfig].flat(), ...overrideConfig],
-    { basePath: dirname(entry) },
+    { basePath: root },
   );
   await configs.normalize();
   const plugins = new Map();
@@ -110,7 +120,8 @@ export async function loadConfig(
     configs,
     rules,
     knownRules: [...knownRules],
-    root: dirname(entry),
+    root,
+    ruleFilter,
     lookupRule,
   };
 }
