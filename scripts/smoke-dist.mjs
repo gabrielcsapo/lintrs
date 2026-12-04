@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -16,7 +17,9 @@ const platformKey =
   `${process.platform}-${process.arch}` +
   (process.platform === "linux" ? "-gnu" : "");
 const binary = join(dist, "bin/lintrs");
-const project = mkdtempSync(join(tmpdir(), "lintrs-dist-smoke-"));
+// Resolved, and lintrs runs from it: with -c, patterns resolve from the
+// working directory, which the OS reports resolved (macOS /var -> /private/var).
+const project = realpathSync(mkdtempSync(join(tmpdir(), "lintrs-dist-smoke-")));
 try {
   writeFileSync(join(project, "package.json"), '{"type":"commonjs"}\n');
   // The smoke project stands in for a user's project, which brings its own
@@ -69,6 +72,7 @@ export default [{ files: ['**/*.ts'],
       join(project, "sample.ts"),
     ],
     {
+      cwd: project,
       encoding: "utf8",
       env: {
         PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
@@ -132,6 +136,7 @@ export default [{ files: ['**/*.ts'], plugins: { demo },
           join(project, "sample.ts"),
         ],
         {
+          cwd: project,
           encoding: "utf8",
           env: {
             PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
