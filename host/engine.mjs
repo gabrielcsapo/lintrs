@@ -14,14 +14,16 @@ import {
 } from "./directive-options.mjs";
 import {
   applyInlineGlobals,
+  collectInlineRuleIds,
   hasInlineGlobals,
+  inlineConfigFromSource,
   inlineConfigs,
   inlineGlobalsForConfig,
 } from "./inline-config.mjs";
 import { profiler } from "./profile.mjs";
 import { encodeIllFormedFixes } from "./results.mjs";
 import { tracer } from "./trace.mjs";
-import { createTypeServices } from "./type-services.mjs";
+import { createTypeServices, isTypedConfig } from "./type-services.mjs";
 
 const NativeWeakMap = WeakMap;
 const require = createRequire(import.meta.url);
@@ -352,12 +354,15 @@ export function selectFiles(paths, configs, { allowEmpty = false } = {}) {
 export async function runHost({
   configPath,
   paths,
+  nextBatch,
   quiet = false,
   requireNative = false,
   services,
   loadedConfig,
   inlineOverrides,
+  inlineSources,
   finalizer,
+  isAborted,
 }) {
   const profile = profiler();
   const {
@@ -365,43 +370,65 @@ export async function runHost({
     rules,
     knownRules,
     root,
+    lookupRule,
   } = loadedConfig ?? (await loadConfig(configPath));
+  const dynamic = nextBatch !== undefined;
   let configs = baseConfigs;
-  const files =
-    profile?.phase("File configuration", () => selectFiles(paths, configs)) ??
-    selectFiles(paths, configs);
-  const overrides =
-    inlineOverrides ??
-    profile?.phase("Inline configuration", () =>
-      inlineConfigs(files, configs, rules),
-    ) ??
-    inlineConfigs(files, configs, rules);
-  if (overrides.size > 0)
-    configs = {
-      getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
-    };
-  if (requireNative) {
-    const unsupported = new Set();
-    for (const file of files)
-      for (const [id, setting] of Object.entries(
-        configs.getConfig(file).rules ?? {},
-      )) {
-        const severity = setting[0] ?? 0;
-        if (severity === 0 || (quiet && severity === 1)) continue;
-        if (
-          file.endsWith(".graphql") ||
-          rules.get(id)?.meta?.lintrs?.native !== true
-        )
-          unsupported.add(id);
+  let files = [];
+  let inlineSourcesMap;
+  if (dynamic) {
+    inlineSourcesMap = new Map(
+      (inlineSources ?? []).map(source => [source.filePath, source]),
+    );
+    if (inlineSourcesMap.size > 0 && lookupRule !== undefined) {
+      for (const id of collectInlineRuleIds(inlineSources)) {
+        if (rules.has(id)) continue;
+        const rule = lookupRule(id);
+        if (rule !== undefined && typeof rule.create === "function")
+          rules.set(id, rule);
       }
-    if (unsupported.size > 0)
-      throw new Error(
-        `--require-native cannot run ${unsupported.size} rule(s):\n${[...unsupported].sort().join("\n")}`,
-      );
+    }
+  } else {
+    files =
+      profile?.phase("File configuration", () => selectFiles(paths, configs)) ??
+      selectFiles(paths, configs);
+    const overrides =
+      inlineOverrides ??
+      profile?.phase("Inline configuration", () =>
+        inlineConfigs(files, configs, rules),
+      ) ??
+      inlineConfigs(files, configs, rules);
+    if (overrides.size > 0)
+      configs = {
+        getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
+      };
+    if (requireNative) {
+      const unsupported = new Set();
+      for (const file of files)
+        for (const [id, setting] of Object.entries(
+          configs.getConfig(file).rules ?? {},
+        )) {
+          const severity = setting[0] ?? 0;
+          if (severity === 0 || (quiet && severity === 1)) continue;
+          if (
+            file.endsWith(".graphql") ||
+            rules.get(id)?.meta?.lintrs?.native !== true
+          )
+            unsupported.add(id);
+        }
+      if (unsupported.size > 0)
+        throw new Error(
+          `--require-native cannot run ${unsupported.size} rule(s):\n${[...unsupported].sort().join("\n")}`,
+        );
+    }
   }
   const directiveRules = new Set(knownRules);
-  const scriptFiles = files.filter(file => !file.endsWith(".graphql"));
-  const graphqlFiles = files.filter(file => file.endsWith(".graphql"));
+  const scriptFiles = dynamic
+    ? []
+    : files.filter(file => !file.endsWith(".graphql"));
+  const graphqlFiles = dynamic
+    ? []
+    : files.filter(file => file.endsWith(".graphql"));
   const registrationId = registrationFor(rules);
   const output = [];
   const failures = [];
@@ -726,52 +753,20 @@ export async function runHost({
   const fileConfigs = new Map();
   let jsFiles = [];
   let nativeOnlyFiles = [];
-  // Files whose enabled rules are all native skip the JS plugin runtime
-  // entirely; they are linted through the native session after it.
-  for (const file of scriptFiles) {
-    const config = configs.getConfig(file);
-    fileConfigs.set(file, config);
-    if (cachedConfig(config).hasJsRules) jsFiles.push(file);
-    else nativeOnlyFiles.push(file);
-  }
-  // Resolve every native rule library now, building local crates, before
-  // the parser allocates its raw-transfer buffers: a build forks cargo,
-  // which Linux refuses (ENOMEM) while the host holds those buffers.
-  // Resolution is cached, so the per-file lookups during linting reuse these
-  // results.
-  if (nativeRules.size > 0)
-    for (const file of scriptFiles) nativeSpecsFor(fileConfigs.get(file));
+  let binding;
+  let runtime;
+  let runtimeIds = [];
+  let runtimeReady = false;
+  let typedServicesReady = !dynamic || services !== undefined;
+  let selectedCount = dynamic ? 0 : files.length;
 
-  if (
-    jsFiles.length > 0 &&
-    registrations.size > 0 &&
-    !registrations.has(registrationId)
-  )
-    throw new HostWorkerRecycleRequired(
-      "A different rule registry requires a fresh worker",
-    );
-  services ??= await (profile?.phaseAsync("Type service initialization", () =>
-    createTypeServices({ configs, files: scriptFiles, root }),
-  ) ?? createTypeServices({ configs, files: scriptFiles, root }));
-  // Files the project service cannot find get ESLint's fatal parsing error
-  // and no rules, as typescript-eslint's parser fails on them.
-  const unparsed = new Set();
-  for (const filePath of scriptFiles) {
-    const message = services.projectServiceError?.(filePath);
-    if (message === undefined) continue;
-    unparsed.add(filePath);
-    // No line or column, as in ESLint.
-    emit(parseFailure(filePath, fileConfigs.get(filePath), rules, message));
-  }
-  if (unparsed.size > 0) {
-    jsFiles = jsFiles.filter(file => !unparsed.has(file));
-    nativeOnlyFiles = nativeOnlyFiles.filter(file => !unparsed.has(file));
-  }
-  // JavaScript rules run in oxlint's JS plugin runtime, on ASTs that lintrs's
-  // Rust parses into the runtime's raw-transfer buffers.
-  const { binding, runtime } =
-    jsFiles.length === 0 ? {} : await loadJsRuntime();
-  if (jsFiles.length > 0) {
+  const initJsRuntime = async () => {
+    if (runtimeReady) return;
+    if (registrations.size > 0 && !registrations.has(registrationId))
+      throw new HostWorkerRecycleRequired(
+        "A different rule registry requires a fresh worker",
+      );
+    ({ binding, runtime } = await loadJsRuntime());
     let registered = registrations.get(registrationId);
     if (registered === undefined) {
       const dispatchers = Object.fromEntries(
@@ -800,8 +795,57 @@ export async function runHost({
         workspaceUri: null,
       }),
     );
+    runtimeIds = [...registeredIds.keys()];
+    runtimeReady = true;
+  };
+
+  if (dynamic) {
+    if (services === undefined) {
+      // Lightweight untyped services until a claimed file actually needs TS.
+      services = await createTypeServices({
+        configs: baseConfigs,
+        files: [],
+        root,
+      });
+    }
+  } else {
+    // Files whose enabled rules are all native skip the JS plugin runtime
+    // entirely; they are linted through the native session after it.
+    for (const file of scriptFiles) {
+      const config = configs.getConfig(file);
+      fileConfigs.set(file, config);
+      if (cachedConfig(config).hasJsRules) jsFiles.push(file);
+      else nativeOnlyFiles.push(file);
+    }
+    // Resolve every native rule library now, building local crates, before
+    // the parser allocates its raw-transfer buffers: a build forks cargo,
+    // which Linux refuses (ENOMEM) while the host holds those buffers.
+    // Resolution is cached, so the per-file lookups during linting reuse these
+    // results.
+    if (nativeRules.size > 0)
+      for (const file of scriptFiles) nativeSpecsFor(fileConfigs.get(file));
+
+    services ??= await (profile?.phaseAsync("Type service initialization", () =>
+      createTypeServices({ configs, files: scriptFiles, root }),
+    ) ?? createTypeServices({ configs, files: scriptFiles, root }));
+    // Files the project service cannot find get ESLint's fatal parsing error
+    // and no rules, as typescript-eslint's parser fails on them.
+    const unparsed = new Set();
+    for (const filePath of scriptFiles) {
+      const message = services.projectServiceError?.(filePath);
+      if (message === undefined) continue;
+      unparsed.add(filePath);
+      // No line or column, as in ESLint.
+      emit(parseFailure(filePath, fileConfigs.get(filePath), rules, message));
+    }
+    if (unparsed.size > 0) {
+      jsFiles = jsFiles.filter(file => !unparsed.has(file));
+      nativeOnlyFiles = nativeOnlyFiles.filter(file => !unparsed.has(file));
+    }
+    // JavaScript rules run in oxlint's JS plugin runtime, on ASTs that lintrs's
+    // Rust parses into the runtime's raw-transfer buffers.
+    if (jsFiles.length > 0) await initJsRuntime();
   }
-  const runtimeIds = [...registeredIds.keys()];
   const finalizeConfigFor = config => {
     const entry = cachedConfig(config);
     if (entry.usedDeprecatedRules === undefined) {
@@ -1009,8 +1053,174 @@ export async function runHost({
     throw new Error("Concurrent host runs require separate workers");
   activeRules = wrappedRules;
   let parser;
+  let aborted = false;
+  let servicesClosed = false;
+  const closeServices = () => {
+    if (!servicesClosed) {
+      servicesClosed = true;
+      services?.close?.();
+    }
+  };
   try {
-    if (jsFiles.length > 0) {
+    if (dynamic) {
+      const ensureTypedServices = async () => {
+        if (typedServicesReady) return;
+        typedServicesReady = true;
+        services = await (profile?.phaseAsync(
+          "Type service initialization",
+          () =>
+            createTypeServices({
+              configs: baseConfigs,
+              root,
+              dynamic: true,
+            }),
+        ) ??
+          createTypeServices({
+            configs: baseConfigs,
+            root,
+            dynamic: true,
+          }));
+      };
+      const pendingJs = [];
+      let pendingHead = 0;
+      let streamingParser = false;
+      let exhausted = false;
+      const claimBatch = async () => {
+        const rawBatch = nextBatch();
+        if (rawBatch === undefined || rawBatch.length === 0) return false;
+        const selected = [];
+        const selectBatch = () => {
+          for (const file of rawBatch) {
+            const base = baseConfigs.getConfig(file);
+            if (base === undefined) continue;
+            selected.push([file, base]);
+          }
+        };
+        if (profile !== undefined)
+          profile.phase("File configuration", selectBatch);
+        else selectBatch();
+        if (selected.length === 0) return true;
+        selectedCount += selected.length;
+        const batchJs = [];
+        let needsTyped = false;
+        for (const [file, base] of selected) {
+          let config = base;
+          const inlineSource = inlineSourcesMap.get(file);
+          if (inlineSource !== undefined) {
+            const overridden = inlineConfigFromSource(
+              inlineSource,
+              base,
+              rules,
+            );
+            if (overridden !== undefined) config = overridden;
+          }
+          fileConfigs.set(file, config);
+          if (file.endsWith(".graphql")) {
+            graphqlFiles.push(file);
+            continue;
+          }
+          if (!typedServicesReady && isTypedConfig(config)) needsTyped = true;
+          batchJs.push([file, config]);
+        }
+        if (needsTyped) await ensureTypedServices();
+        const parseJobs = [];
+        for (const [file, config] of batchJs) {
+          const message = services.projectServiceError?.(file, config);
+          if (message !== undefined) {
+            emit(parseFailure(file, config, rules, message));
+            fileConfigs.delete(file);
+            continue;
+          }
+          const cached = cachedConfig(config);
+          if (cached.hasJsRules) {
+            parseJobs.push({
+              path: file,
+              sourceType: cached.sourceType,
+              earlyErrors: cached.earlyErrors,
+            });
+            pendingJs.push(file);
+          } else {
+            nativeOnlyFiles.push(file);
+          }
+        }
+        if (parseJobs.length > 0) {
+          if (!runtimeReady) await initJsRuntime();
+          if (parser === undefined) {
+            if (typeof binding.rawParseStream === "function") {
+              parser = binding.rawParseStream();
+              streamingParser = true;
+            }
+          }
+          if (streamingParser) {
+            parser.push(JSON.stringify(parseJobs));
+          } else {
+            // Fallback for older bindings without `rawParseStream`.
+            const chunkParser = binding.rawParse(JSON.stringify(parseJobs));
+            try {
+              while (pendingHead < pendingJs.length) {
+                const filePath = pendingJs[pendingHead++];
+                const parsed = chunkParser.next();
+                try {
+                  lintFile(filePath, parsed);
+                } catch (error) {
+                  failures.push(
+                    new Error(`${filePath}: ${String(error)}`, {
+                      cause: error,
+                    }),
+                  );
+                } finally {
+                  fileConfigs.delete(filePath);
+                }
+                if (failures.length > 0 || isAborted?.()) break;
+              }
+            } finally {
+              chunkParser.close();
+              pendingJs.length = 0;
+              pendingHead = 0;
+            }
+          }
+        }
+        return true;
+      };
+
+      for (;;) {
+        if (isAborted?.()) {
+          aborted = true;
+          break;
+        }
+        while (pendingJs.length - pendingHead <= 1 && !exhausted) {
+          const got = await claimBatch();
+          if (!got) {
+            exhausted = true;
+            if (streamingParser) parser?.end();
+            break;
+          }
+          if (failures.length > 0 || isAborted?.()) break;
+        }
+        if (failures.length > 0) break;
+        if (isAborted?.()) {
+          aborted = true;
+          break;
+        }
+        if (pendingHead >= pendingJs.length) break;
+        const filePath = pendingJs[pendingHead++];
+        if (pendingHead === pendingJs.length) {
+          pendingJs.length = 0;
+          pendingHead = 0;
+        }
+        const parsed = parser.next();
+        try {
+          lintFile(filePath, parsed);
+        } catch (error) {
+          failures.push(
+            new Error(`${filePath}: ${String(error)}`, { cause: error }),
+          );
+        } finally {
+          fileConfigs.delete(filePath);
+        }
+        if (failures.length > 0) break;
+      }
+    } else if (jsFiles.length > 0) {
       // Parsing starts at once, on a background thread, in this order; each
       // file's buffer is reused once the next one is taken.
       // Each file parses as a module or a script as its configured
@@ -1042,6 +1252,9 @@ export async function runHost({
         if (failures.length > 0) break;
       }
     }
+  } catch (error) {
+    closeServices();
+    throw error;
   } finally {
     activeRules = undefined;
     // Stops the parser threads and frees the buffers the runtime no longer
@@ -1050,36 +1263,54 @@ export async function runHost({
     parser?.close();
     if (runtime !== undefined) runtime.buffers.length = 0;
   }
-  if (failures.length > 0)
+  if (failures.length > 0) {
+    closeServices();
     throw new AggregateError(failures, "Compatibility host failed", {
       cause: failures[0],
     });
-  for (const filePath of nativeOnlyFiles) {
-    const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
-    const cached = finalizeConfigFor(config);
-    const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
-    const messages = nativeMessagesFor(
-      filePath,
-      config,
-      lazyPositions(text),
-      true,
-    );
-    messages.sort((a, b) => a.line - b.line || a.column - b.column);
-    emit({
-      filePath,
-      text: finalizeText(text, messages, cached.prefixes),
-      messages,
-      usedDeprecatedRules: cached.usedDeprecatedRules,
-      noInlineConfig: cached.noInlineConfig,
-      handledInlineGlobals: cached.handledInlineGlobals,
-      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-      skippedRules: cached.skippedRules,
-      directivePrefixes: cached.prefixes,
-    });
-    services?.finish?.(filePath);
   }
-  services?.close?.();
+  if (aborted) {
+    closeServices();
+    return {
+      finalized: finalizer !== undefined,
+      hasIllFormedFix,
+      count: lintedCount,
+      selectedCount,
+      files: [],
+      knownRules,
+      root,
+    };
+  }
+  try {
+    for (const filePath of nativeOnlyFiles) {
+      const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
+      const cached = finalizeConfigFor(config);
+      const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
+      const messages = nativeMessagesFor(
+        filePath,
+        config,
+        lazyPositions(text),
+        true,
+      );
+      messages.sort((a, b) => a.line - b.line || a.column - b.column);
+      emit({
+        filePath,
+        text: finalizeText(text, messages, cached.prefixes),
+        messages,
+        usedDeprecatedRules: cached.usedDeprecatedRules,
+        noInlineConfig: cached.noInlineConfig,
+        handledInlineGlobals: cached.handledInlineGlobals,
+        reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+        reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+        skippedRules: cached.skippedRules,
+        directivePrefixes: cached.prefixes,
+      });
+      services?.finish?.(filePath);
+      if (dynamic) fileConfigs.delete(filePath);
+    }
+  } finally {
+    closeServices();
+  }
   if (graphqlFiles.length > 0) {
     const lintGraphQL = createGraphQLHost(root);
     for (let start = 0; start < graphqlFiles.length; start += 32) {
@@ -1089,7 +1320,7 @@ export async function runHost({
       }));
       lintGraphQL.prepare(batch);
       for (const { filePath, text } of batch) {
-        const config = configs.getConfig(filePath);
+        const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
         if (config.processor !== undefined)
           throw new Error(`GraphQL processors are unsupported: ${filePath}`);
         const cached = finalizeConfigFor(config);
@@ -1103,14 +1334,15 @@ export async function runHost({
           reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
           skippedRules: cached.skippedRules,
         });
+        if (dynamic) fileConfigs.delete(filePath);
       }
     }
   }
-  if (lintedCount !== files.length)
+  if (lintedCount !== selectedCount)
     throw new Error(
-      `Incomplete host run: ${lintedCount} of ${files.length} files`,
+      `Incomplete host run: ${lintedCount} of ${selectedCount} files`,
     );
-  if (lintedCount === 0)
+  if (!dynamic && lintedCount === 0)
     throw new Error("The compatibility host did not lint any configured files");
   if (finalizer !== undefined) {
     flushFinalizer();
@@ -1118,6 +1350,7 @@ export async function runHost({
       finalized: true,
       hasIllFormedFix,
       count: lintedCount,
+      selectedCount,
       knownRules,
       root,
     };
@@ -1128,6 +1361,7 @@ export async function runHost({
       if (a.filePath > b.filePath) return 1;
       return 0;
     }),
+    selectedCount,
     knownRules,
     root,
   };

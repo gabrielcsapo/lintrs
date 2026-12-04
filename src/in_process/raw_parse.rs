@@ -142,6 +142,39 @@ unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) 
     });
 }
 
+fn wrap_driver(env: Env, driver: Arc<Driver>, streaming: bool) -> Result<Value, String> {
+    let mut object = ptr::null_mut();
+    // SAFETY: Node writes the new object handle to a live output slot.
+    checked(unsafe { super::napi_create_object(env, &mut object) })?;
+    method(env, object, c"next", next)?;
+    method(env, object, c"close", close)?;
+    if streaming {
+        method(env, object, c"push", push)?;
+        method(env, object, c"end", end)?;
+    }
+    // SAFETY: tagging precedes wrapping, and the object has not escaped to JavaScript.
+    checked(unsafe { super::napi_type_tag_object(env, object, &PARSER_TAG) })?;
+    let data = Box::into_raw(Box::new(Arc::clone(&driver)));
+    // SAFETY: on success ownership moves to `finalize`; on failure we take it back.
+    let status = unsafe {
+        super::napi_wrap(
+            env,
+            object,
+            data.cast(),
+            Some(finalize),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        // SAFETY: a failed napi_wrap did not take ownership.
+        drop(unsafe { Box::from_raw(data) });
+        driver.close();
+        checked(status)?;
+    }
+    Ok(object)
+}
+
 /// `rawParse(files)`: `files` a JSON array of `{ path, sourceType,
 /// earlyErrors }`, in the order to parse them: `sourceType` is the file's
 /// `languageOptions.sourceType` (or null), `earlyErrors` whether early
@@ -153,32 +186,39 @@ pub(super) unsafe extern "C" fn start(env: Env, info: CallbackInfo) -> Value {
         let jobs: Vec<Job> =
             serde_json::from_str(&string(env, files)?).map_err(|error| error.to_string())?;
         let driver = Driver::start(jobs)?;
-        let mut object = ptr::null_mut();
-        // SAFETY: Node writes the new object handle to a live output slot.
-        checked(unsafe { super::napi_create_object(env, &mut object) })?;
-        method(env, object, c"next", next)?;
-        method(env, object, c"close", close)?;
-        // SAFETY: tagging precedes wrapping, and the object has not escaped to JavaScript.
-        checked(unsafe { super::napi_type_tag_object(env, object, &PARSER_TAG) })?;
-        let data = Box::into_raw(Box::new(Arc::clone(&driver)));
-        // SAFETY: on success ownership moves to `finalize`; on failure we take it back.
-        let status = unsafe {
-            super::napi_wrap(
-                env,
-                object,
-                data.cast(),
-                Some(finalize),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        if status != 0 {
-            // SAFETY: a failed napi_wrap did not take ownership.
-            drop(unsafe { Box::from_raw(data) });
-            driver.close();
-            checked(status)?;
-        }
-        Ok(object)
+        wrap_driver(env, driver, false)
+    })
+}
+
+/// `rawParseStream()`: starts a reusable parser driver whose jobs are fed via
+/// `push(filesJson)` until `end()` is called, reusing one parser thread and
+/// fixed-size allocator pool across dynamically claimed batches.
+pub(super) unsafe extern "C" fn start_stream(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let (_, _) = arguments::<0>(env, info)?;
+        let driver = Driver::start_streaming()?;
+        wrap_driver(env, driver, true)
+    })
+}
+
+/// `push(files)`: appends another JSON array of `{ path, sourceType, earlyErrors }`
+/// jobs to a streaming parser.
+unsafe extern "C" fn push(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([files], this) = arguments(env, info)?;
+        let jobs: Vec<Job> =
+            serde_json::from_str(&string(env, files)?).map_err(|error| error.to_string())?;
+        driver(env, this)?.push(jobs)?;
+        undefined(env)
+    })
+}
+
+/// `end()`: marks a streaming parser's input complete.
+unsafe extern "C" fn end(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let (_, this) = arguments::<0>(env, info)?;
+        driver(env, this)?.finish_input();
+        undefined(env)
     })
 }
 

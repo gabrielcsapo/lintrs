@@ -89,12 +89,14 @@ export async function loadConfig(
     for (const name of Object.keys(plugin.rules ?? {}))
       knownRules.add(`${namespace}/${name}`);
   }
-  for (const id of [...ruleIds].sort()) {
+  const lookupRule = id => {
     const slash = id.lastIndexOf("/");
-    const rule =
-      slash === -1
-        ? builtinRules.get(id)
-        : plugins.get(id.slice(0, slash))?.rules?.[id.slice(slash + 1)];
+    return slash === -1
+      ? builtinRules.get(id)
+      : plugins.get(id.slice(0, slash))?.rules?.[id.slice(slash + 1)];
+  };
+  for (const id of [...ruleIds].sort()) {
+    const rule = lookupRule(id);
     if (rule === undefined)
       throw new Error(`Rule ${id} has no registered implementation`);
     if (typeof rule.create !== "function") {
@@ -104,5 +106,11 @@ export async function loadConfig(
     }
     rules.set(id, rule);
   }
-  return { configs, rules, knownRules: [...knownRules], root: dirname(entry) };
+  return {
+    configs,
+    rules,
+    knownRules: [...knownRules],
+    root: dirname(entry),
+    lookupRule,
+  };
 }

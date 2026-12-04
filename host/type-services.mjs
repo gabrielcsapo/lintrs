@@ -102,15 +102,37 @@ function fetchCompactTypes(api, snapshot, project) {
   }
 }
 
-export async function createTypeServices({ configs, files, root }) {
+export function isTypedConfig(config) {
+  const options = config?.languageOptions?.parserOptions;
+  return Boolean(
+    options?.projectService ||
+    options?.project ||
+    options?.programs ||
+    options?.lintrsProjects,
+  );
+}
+
+export async function createTypeServices({
+  configs,
+  files = [],
+  root,
+  dynamic = false,
+}) {
   const projects = new Map();
   const nativeProjects = new Map();
-  for (const file of files) {
-    const options = configs.getConfig(file).languageOptions.parserOptions ?? {};
-    projects.set(file, projectForFile(file, options, root, nativeProjects));
+  const resolveProject = (file, config = configs.getConfig(file)) => {
+    if (projects.has(file)) return projects.get(file);
+    const options = config.languageOptions.parserOptions ?? {};
+    const project = projectForFile(file, options, root, nativeProjects);
+    projects.set(file, project);
+    return project;
+  };
+  if (!dynamic) {
+    for (const file of files) resolveProject(file);
   }
-  const untyped = file => {
-    const options = configs.getConfig(file).languageOptions.parserOptions ?? {};
+  const untyped = (file, _sourceCode, config) => {
+    const options =
+      (config ?? configs.getConfig(file)).languageOptions.parserOptions ?? {};
     const unavailableMap = {
       get() {
         throw new Error(
@@ -137,7 +159,7 @@ export async function createTypeServices({ configs, files, root }) {
       `Native rules require ${file} to be included in a tsconfig project`,
     );
   };
-  if (![...projects.values()].some(Boolean)) return untyped;
+  if (!dynamic && ![...projects.values()].some(Boolean)) return untyped;
   // Load the consumer's TypeScript lazily: native-only and syntax-only runs
   // never touch the JS compatibility adapter or need the 10 MB compiler.
   let targetTypeScriptLoaded = false;
@@ -433,9 +455,29 @@ export async function createTypeServices({ configs, files, root }) {
     }
     return entry;
   };
-  const services = (file, sourceCode) => {
-    const projectPath = projects.get(file);
-    if (projectPath === undefined) return untyped(file);
+  const disposeProject = project => {
+    const entry = snapshots.get(project);
+    if (entry === undefined) return;
+    const stats = entry.hasAdapter() ? entry.adapter.lazyStats() : undefined;
+    if (stats !== undefined)
+      lazyStats.push({ path: projectName(project), ...stats });
+    const symbols = entry.hasAdapter()
+      ? entry.adapter.symbolStats()
+      : undefined;
+    if (symbols !== undefined)
+      symbolStats.push({ path: projectName(project), ...symbols });
+    const snapshot = entry.snapshot;
+    if (snapshot !== undefined) {
+      if (profile === undefined) snapshot.dispose();
+      else profile.phase("Project release", () => snapshot.dispose());
+    }
+    snapshots.delete(project);
+  };
+  const services = (file, sourceCode, config) => {
+    const projectPath = dynamic
+      ? resolveProject(file, config)
+      : projects.get(file);
+    if (projectPath === undefined) return untyped(file, sourceCode, config);
     const entry = ensureEntry(projectPath);
     entry.files ??= new Set(entry.project.program.getSourceFileNames());
     if (!entry.files.has(file))
@@ -504,6 +546,7 @@ export async function createTypeServices({ configs, files, root }) {
   services.finish = file => {
     plans?.finishFile();
     const project = projects.get(file);
+    if (dynamic) projects.delete(file);
     if (project === undefined) return;
     const finished = snapshots.get(project);
     const path = finished?.paths.get(file);
@@ -512,30 +555,15 @@ export async function createTypeServices({ configs, files, root }) {
       if (finished.hasAdapter()) finished.adapter.releaseFile(file, path);
       releaseSourceFile(api, finished.snapshot.id, finished.project.id, path);
     }
+    if (dynamic) return;
     const count = remaining.get(project) - 1;
     remaining.set(project, count);
-    if (count === 0) {
-      const closing = snapshots.get(project);
-      const stats = closing?.hasAdapter()
-        ? closing.adapter.lazyStats()
-        : undefined;
-      if (stats !== undefined)
-        lazyStats.push({ path: projectName(project), ...stats });
-      const symbols = closing?.hasAdapter()
-        ? closing.adapter.symbolStats()
-        : undefined;
-      if (symbols !== undefined)
-        symbolStats.push({ path: projectName(project), ...symbols });
-      const snapshot = closing?.snapshot;
-      if (snapshot !== undefined) {
-        if (profile === undefined) snapshot.dispose();
-        else profile.phase("Project release", () => snapshot.dispose());
-      }
-      snapshots.delete(project);
-    }
+    if (count === 0) disposeProject(project);
   };
-  services.runNative = (file, { libraries, rules, jsSkipped }) => {
-    const projectPath = projects.get(file);
+  services.runNative = (file, { libraries, rules, jsSkipped, config }) => {
+    const projectPath = dynamic
+      ? resolveProject(file, config)
+      : projects.get(file);
     if (projectPath === undefined)
       throw new Error(
         `Native rules require ${file} to be included in a tsconfig project`,
@@ -570,9 +598,12 @@ export async function createTypeServices({ configs, files, root }) {
   };
   // typescript-eslint fails to parse a project-service file that its tsconfig
   // does not include; ESLint reports that per file and lints the rest.
-  services.projectServiceError = file => {
-    const options = configs.getConfig(file).languageOptions.parserOptions ?? {};
-    const projectPath = projects.get(file);
+  services.projectServiceError = (file, config) => {
+    const resolvedConfig = config ?? configs.getConfig(file);
+    const options = resolvedConfig.languageOptions.parserOptions ?? {};
+    const projectPath = dynamic
+      ? resolveProject(file, resolvedConfig)
+      : projects.get(file);
     if (!options.projectService || typeof projectPath !== "string") return;
     if (options.projectService.allowDefaultProject !== undefined) return;
     const entry = ensureEntry(projectPath);
@@ -581,6 +612,9 @@ export async function createTypeServices({ configs, files, root }) {
     return `Parsing error: ${file} was not found by the project service. Consider either including it in the tsconfig.json or including it in allowDefaultProject.`;
   };
   services.close = () => {
+    if (dynamic) {
+      for (const project of [...snapshots.keys()]) disposeProject(project);
+    }
     if (
       profile !== undefined &&
       typeof session?.nativeRuleTiming === "function"
