@@ -81,6 +81,7 @@ export function compatibility(
   return {
     ts: ctx.ts,
     wrap,
+    unwrap: ctx.unwrap,
     checker,
     program,
     prepareFile,
