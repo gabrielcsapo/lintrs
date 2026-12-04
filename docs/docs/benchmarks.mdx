@@ -51,7 +51,7 @@ import MemoryTimeline from "../components/MemoryTimeline";
   benchmark-only: lintrs does not ship it. The rule keeps its ID, n8n's
   options and n8n's suppression comments, and its findings compare with
   ESLint's like the other scenarios. Its findings are identical to lintrs's
-  with the JavaScript rule, and it cuts lintrs's time on this suite by about a
+  with the JavaScript rule, and it cuts lintrs's time on this suite by over a
   quarter and its peak memory by over 40%.
 
 - **n8n's JS-plugin rules** is the comparison where all three tools run the
@@ -86,8 +86,8 @@ lintrs's checker resolved while building the program, so it has nothing to
 parse and almost nothing to keep.
 
 On that suite, swapping that one rule cuts lintrs's peak memory by 44%, from
-9.1 GB to 5.1 GB, and its peak JavaScript heap by 59%, from 5.9 GB to 2.4 GB.
-ESLint, running the same configuration, peaks at 14.7 GB, 13.1 GB of it
+9.0 GB to 5.1 GB, and its peak JavaScript heap by 61%, from 5.7 GB to 2.3 GB.
+ESLint, running the same configuration, peaks at 15.1 GB, 13.5 GB of it
 JavaScript heap. Both lintrs runs report identical findings, including every
 ESLint finding (see the suite notes above).
 

@@ -597,7 +597,13 @@ const out = {
     eslint: pkg("eslint"),
     "typescript-eslint": pkg("typescript-eslint"),
     typescript: pkg("typescript"),
-    oxlint: pkg("oxlint"),
+    // The oxlint JS plugin runtime lintrs vendors (vendor/oxlint-runtime).
+    "oxlint runtime": JSON.parse(
+      readFileSync(
+        join(repo, "vendor/oxlint-runtime/build/upstream.json"),
+        "utf8",
+      ),
+    ).tag,
     tsrs: "c21a36ef",
     // The oxlint compared against, separate from the one lintrs runs on.
     ...Object.fromEntries(
