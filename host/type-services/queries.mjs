@@ -106,6 +106,7 @@ export function createQueries(ctx) {
     }
   };
   let batches = new Map();
+  let indexBatches = new Map();
   let nodesByKind = new Map();
   // Adaptive prefetch: for these queries, the first questions about a node
   // kind in a file are answered one at a time; only once a file shows it is
@@ -128,6 +129,7 @@ export function createQueries(ctx) {
   const prepareFile = nodes => {
     nodesByKind = nodes;
     batches = new Map();
+    indexBatches = new Map();
     asked = new Map();
   };
   const batchedQueries = new Set([
@@ -244,6 +246,162 @@ export function createQueries(ctx) {
         : fn.apply(owner, args);
     const candidates = nodesByKind.get(node?.kind);
     if (candidates === undefined || !candidates.has(node)) return single();
+    if (
+      candidates._indices !== undefined &&
+      typeof owner.client?.apiRequest === "function" &&
+      owner.objectRegistry !== undefined &&
+      owner.project !== undefined
+    ) {
+      const rawFile = candidates._rawFile;
+      let indexResults = indexBatches.get(key);
+      if (indexResults === undefined) {
+        indexResults = new Array(rawFile.nodes.length);
+        indexBatches.set(key, indexResults);
+      }
+      const nodeIndex = node.index;
+      const hit = indexResults[nodeIndex];
+      if (hit !== undefined) return hit === MISSING ? undefined : hit;
+      if (adaptiveQueries.has(key)) {
+        let byKind = asked.get(key);
+        if (byKind === undefined) {
+          byKind = new Map();
+          asked.set(key, byKind);
+        }
+        const count = (byKind.get(node.kind) ?? 0) + 1;
+        byKind.set(node.kind, count);
+        if (count <= ADAPTIVE_THRESHOLD) {
+          const value = single();
+          indexResults[nodeIndex] = value === undefined ? MISSING : value;
+          return value;
+        }
+      }
+      const indices = candidates._indices;
+      const pending = [];
+      for (let i = 0; i < indices.length; i++) {
+        const idx = indices[i];
+        if (indexResults[idx] === undefined) pending.push(idx);
+      }
+      const rawNodes = rawFile.nodes;
+      const canFastIndices =
+        process.env.LINTRS_TYPED_NATIVE === "1" &&
+        typeof owner.client.fastNodeIndices === "function" &&
+        typeof owner.client.session?.fastNodeIndices === "function";
+      const suffix = canFastIndices
+        ? undefined
+        : `.${candidates._kind}.${rawFile.path}`;
+      const fastBuf = canFastIndices
+        ? new Uint32Array(Math.min(256, pending.length))
+        : undefined;
+      for (let start = 0; start < pending.length; start += 256) {
+        const end = Math.min(start + 256, pending.length);
+        const len = end - start;
+        let values;
+        if (key === "getContextualType") {
+          if (canFastIndices) {
+            for (let i = 0; i < len; i++) fastBuf[i] = pending[start + i];
+            const data = owner.client.fastNodeIndices(
+              "lintrsGetContextualTypes",
+              1,
+              owner.snapshotId,
+              owner.project.id,
+              rawFile.path,
+              fastBuf.subarray(0, len),
+            );
+            if (!Array.isArray(data) || data.length !== len)
+              throw new Error("Invalid batched checker response");
+            const registry = owner.objectRegistry;
+            for (let i = 0; i < len; i++)
+              data[i] =
+                data[i] == null ? undefined : registry.getOrCreateType(data[i]);
+            values = data;
+          } else {
+            const stubs = new Array(len);
+            for (let i = 0; i < len; i++)
+              stubs[i] = { id: `${pending[start + i]}${suffix}` };
+            values = contextualTypes(stubs);
+          }
+        } else if (symbolFacts !== undefined && key === "getSymbolAtLocation") {
+          const symSuffix = suffix ?? `.${candidates._kind}.${rawFile.path}`;
+          const stubs = new Array(len);
+          for (let i = 0; i < len; i++)
+            stubs[i] = { id: `${pending[start + i]}${symSuffix}` };
+          values = readSymbols(stubs);
+        } else if (key === "getTypeAtLocation") {
+          let data;
+          if (canFastIndices) {
+            for (let i = 0; i < len; i++) fastBuf[i] = pending[start + i];
+            data = owner.client.fastNodeIndices(
+              "getTypeAtLocations",
+              0,
+              owner.snapshotId,
+              owner.project.id,
+              rawFile.path,
+              fastBuf.subarray(0, len),
+            );
+          } else {
+            const locations = new Array(len);
+            for (let i = 0; i < len; i++)
+              locations[i] = `${pending[start + i]}${suffix}`;
+            data = owner.client.apiRequest("getTypeAtLocations", {
+              snapshot: owner.snapshotId,
+              project: owner.project.id,
+              locations,
+            });
+          }
+          if (!Array.isArray(data) || data.length !== len)
+            throw new Error("Invalid batched checker response");
+          const registry = owner.objectRegistry;
+          for (let i = 0; i < len; i++)
+            data[i] =
+              data[i] == null ? undefined : registry.getOrCreateType(data[i]);
+          values = data;
+        } else {
+          let data;
+          if (canFastIndices) {
+            for (let i = 0; i < len; i++) fastBuf[i] = pending[start + i];
+            data = owner.client.fastNodeIndices(
+              "getSymbolsAtLocations",
+              2,
+              owner.snapshotId,
+              owner.project.id,
+              rawFile.path,
+              fastBuf.subarray(0, len),
+            );
+          } else {
+            const locations = new Array(len);
+            for (let i = 0; i < len; i++)
+              locations[i] = `${pending[start + i]}${suffix}`;
+            data = owner.client.apiRequest("getSymbolsAtLocations", {
+              snapshot: owner.snapshotId,
+              project: owner.project.id,
+              locations,
+            });
+          }
+          if (!Array.isArray(data) || data.length !== len)
+            throw new Error("Invalid batched checker response");
+          const registry = owner.objectRegistry;
+          for (let i = 0; i < len; i++)
+            data[i] = data[i] ? registry.getOrCreateSymbol(data[i]) : undefined;
+          values = data;
+        }
+        if (!Array.isArray(values) || values.length !== len)
+          throw new Error("Invalid batched checker response");
+        for (let i = 0; i < len; i++) {
+          const idx = pending[start + i];
+          const value = values[i];
+          const stored = value === undefined ? MISSING : value;
+          indexResults[idx] = stored;
+          const existing = rawNodes[idx];
+          if (existing !== undefined) {
+            if (key === "getTypeAtLocation") existing[ctx.TYPE_SLOT] = value;
+            else if (key === "getContextualType")
+              existing[ctx.CTX_TYPE_SLOT] = stored;
+          }
+        }
+      }
+      const result = indexResults[nodeIndex];
+      return result === MISSING ? undefined : result;
+    }
     let results = batches.get(key);
     if (results === undefined) {
       results = new IdentityMap();

@@ -81,6 +81,10 @@ export function compatibility(
   return {
     ts: ctx.ts,
     wrap,
+    unwrap: ctx.unwrap,
+    // A compact declaration's `index.kind.path` id, read from its header;
+    // undefined for anything else. Reading RAW from one would load its node.
+    compactId: node => (ctx.compactOriginals.has(node) ? node.id : undefined),
     checker,
     program,
     prepareFile,
