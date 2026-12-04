@@ -142,7 +142,8 @@ impl TypedCache {
             node_api_create_property_key_utf8(env, name.as_ptr().cast(), name.len(), &mut handle)
         })?;
         let mut reference = ptr::null_mut();
-        // Node-API 10 (Node >= 22.9) allows references to strings; ignore failure defensively.
+        // References to strings need Node-API 10, which the module declares;
+        // without one the key is simply not cached.
         if unsafe { napi_create_reference(env, handle, 1, &mut reference) } == 0
             && !reference.is_null()
         {
@@ -190,6 +191,14 @@ fn utf8_fits(written: usize, capacity: usize) -> bool {
     written + 4 < capacity
 }
 
+/// Whether UTF-8 from `napi_get_value_string_utf8` may hide an unpaired
+/// surrogate, which it writes as U+FFFD. Such strings (and any real U+FFFD)
+/// take `strict_string`, which rejects unpaired surrogates as the generic
+/// `requestValue` path does.
+fn maybe_replaced(bytes: &[u8]) -> bool {
+    bytes.windows(3).any(|window| window == [0xEF, 0xBF, 0xBD])
+}
+
 fn fast_str<'a>(
     env: Env,
     value: Value,
@@ -200,11 +209,11 @@ fn fast_str<'a>(
     checked(unsafe {
         napi_get_value_string_utf8(env, value, buf.as_mut_ptr().cast(), buf.len(), &mut written)
     })?;
-    if utf8_fits(written, buf.len()) {
+    if utf8_fits(written, buf.len()) && !maybe_replaced(&buf[..written]) {
         return std::str::from_utf8(&buf[..written])
             .map_err(|_| "Invalid UTF-8 string argument".to_owned());
     }
-    *overflow = string(env, value)?;
+    *overflow = strict_string(env, value)?;
     Ok(overflow.as_str())
 }
 
@@ -752,10 +761,10 @@ unsafe extern "C" fn fast_locations(env: Env, info: CallbackInfo) -> Value {
                     &mut written,
                 )
             })?;
-            if utf8_fits(written, elem_buf.len()) {
+            if utf8_fits(written, elem_buf.len()) && !maybe_replaced(&elem_buf[..written]) {
                 storage.extend_from_slice(&elem_buf[..written]);
             } else {
-                let full = string(env, elem)?;
+                let full = strict_string(env, elem)?;
                 storage.extend_from_slice(full.as_bytes());
             }
             spans.push((start, storage.len()));
