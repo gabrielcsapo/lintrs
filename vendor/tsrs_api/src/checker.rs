@@ -113,7 +113,7 @@ impl CheckerHost for SessionHost<'_> {
         let snapshot = Arc::clone(&sd.snapshot);
         let registry = Arc::clone(&sd.checker_state.registry);
         // The scope pins `SnapshotData` (and with it the project snapshot) until the request ends.
-        Ok(SnapshotScope { handle, snapshot, registry, release: Some(Box::new(move || drop(sd))) })
+        Ok(SnapshotScope { handle, snapshot, registry, release: None, pin: Some(sd) })
     }
 
     fn lintrs_retain_snapshot(&self, snapshot: &Arc<Snapshot>) -> CheckerResult<Arc<Snapshot>> {
@@ -721,6 +721,10 @@ pub(crate) fn lintrs_fast_node(
                 .get_contextual_type_exported(node, tsrs_checker::ContextFlags::None);
             s.opt_type_response(t).map_err(to_api_error)
         }
+        5 => {
+            let t = s.c().get_type_from_type_node_exported(node);
+            s.type_response(t).map_err(to_api_error)
+        }
         _ => Err(ApiError::invalid_request("Unknown fast node op")),
     }
 }
@@ -735,6 +739,17 @@ pub(crate) fn lintrs_fast_type(
     extra_str: &str,
 ) -> ApiResult<Value> {
     let host = SessionHost { session };
+    if op == 12 {
+        // getSymbolOfType (no checker lock)
+        let sd = setup::SnapshotCtx::new(&host, snapshot, project).map_err(to_api_error)?;
+        let t = sd.resolve_type(type_id, None).map_err(to_api_error)?;
+        return match t.symbol() {
+            Some(symbol) => sd
+                .compact_symbol_response(sd.registered_checker_id(), symbol, &sd.project)
+                .map_err(to_api_error),
+            None => Ok(Value::Null),
+        };
+    }
     let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
     let t = s.resolve_type(type_id).map_err(to_api_error)?;
     match op {
@@ -821,6 +836,30 @@ pub(crate) fn lintrs_fast_type(
                 return Ok(Value::Array(Vec::new()));
             }
             s.types_response(types).map_err(to_api_error)
+        }
+        11 => {
+            // getTypesOfType
+            if !t.flags().intersects(
+                tsrs_checker::TypeFlags::UnionOrIntersection
+                    | tsrs_checker::TypeFlags::TemplateLiteral,
+            ) {
+                return Err(ApiError::internal("panic: Unhandled case in Type.Types"));
+            }
+            let types = t.types();
+            if types.is_empty() {
+                return Ok(Value::Array(Vec::new()));
+            }
+            s.types_response(types).map_err(to_api_error)
+        }
+        13 => Ok(Value::Bool(s.c().is_array_type_exported(t))),
+        14 => {
+            let res = s.c().get_base_type_of_literal_type_exported(t);
+            s.type_response(res).map_err(to_api_error)
+        }
+        15 => Ok(Value::Bool(s.c().is_array_like_type_exported(t))),
+        16 => {
+            let res = s.c().get_widened_type_exported(t);
+            s.type_response(res).map_err(to_api_error)
         }
         _ => Err(ApiError::invalid_request("Unknown fast type op")),
     }
@@ -965,4 +1004,27 @@ pub(crate) fn lintrs_fast_node_indices(
         }
         _ => Err(ApiError::invalid_request("Unknown fast node indices op")),
     }
+}
+
+pub(crate) fn lintrs_fast_contextual_type_for_argument(
+    session: &Session,
+    snapshot: u64,
+    project: &str,
+    file_path: &str,
+    node_index: u32,
+    arg_index: i32,
+) -> ApiResult<Value> {
+    let host = SessionHost { session };
+    let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+    let file = s
+        .program
+        .get_source_file_by_path(&tsrs_core::tspath::Path::new(file_path))
+        .ok_or_else(|| ApiError::client(format!("source file not found: {file_path}")))?;
+    let table = session.node_index_table(file);
+    let node = tsrs_api_codec::resolve_node_index(&table, node_index)
+        .ok_or_else(|| ApiError::client(format!("invalid node index {node_index}")))?;
+    let t = s
+        .c()
+        .get_contextual_type_for_argument_at_index_exported(node, arg_index);
+    s.opt_type_response(t).map_err(to_api_error)
 }

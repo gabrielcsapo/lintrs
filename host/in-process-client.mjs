@@ -185,12 +185,10 @@ export class Client {
             typeof params.type === "number" &&
             typeof params.name === "string"
           )
-            return session.fastType(
-              0,
+            return session.fastPropertyOfType(
               snapshot,
               project,
               params.type,
-              0,
               params.name,
             );
           break;
@@ -203,13 +201,11 @@ export class Client {
             typeof params.type === "number" &&
             typeof params.kind === "number"
           )
-            return session.fastType(
-              2,
+            return session.fastSignaturesOfType(
               snapshot,
               project,
               params.type,
               params.kind,
-              "",
             );
           break;
         case "getApparentType":
@@ -268,6 +264,44 @@ export class Client {
           if (typeof params.type === "number")
             return session.fastType(10, snapshot, project, params.type, 0, "");
           break;
+        case "getTypesOfType":
+          if (typeof params.objectId === "number")
+            return session.fastType(
+              11,
+              snapshot,
+              project,
+              params.objectId,
+              0,
+              "",
+            );
+          break;
+        case "getSymbolOfType":
+          if (typeof params.objectId === "number")
+            return session.fastType(
+              12,
+              snapshot,
+              project,
+              params.objectId,
+              0,
+              "",
+            );
+          break;
+        case "isArrayType":
+          if (typeof params.type === "number")
+            return session.fastType(13, snapshot, project, params.type, 0, "");
+          break;
+        case "getBaseTypeOfLiteralType":
+          if (typeof params.type === "number")
+            return session.fastType(14, snapshot, project, params.type, 0, "");
+          break;
+        case "isArrayLikeType":
+          if (typeof params.type === "number")
+            return session.fastType(15, snapshot, project, params.type, 0, "");
+          break;
+        case "getWidenedType":
+          if (typeof params.type === "number")
+            return session.fastType(16, snapshot, project, params.type, 0, "");
+          break;
         case "getTypeAtLocation":
           if (typeof params.location === "string")
             return session.fastNode(0, snapshot, project, params.location, 0);
@@ -296,6 +330,10 @@ export class Client {
         case "getContextualType":
           if (typeof params.location === "string")
             return session.fastNode(4, snapshot, project, params.location, 0);
+          break;
+        case "getTypeFromTypeNode":
+          if (typeof params.location === "string")
+            return session.fastNode(5, snapshot, project, params.location, 0);
           break;
         case "getParametersOfSignature":
           if (typeof params.objectId === "number")
@@ -370,6 +408,42 @@ export class Client {
       );
     return this.direct(method, () =>
       this.session.fastNodeIndices(op, snapshot, project, filePath, indices),
+    );
+  }
+
+  fastPropertyOfType(snapshot, project, typeId, name) {
+    if (this.timing === undefined && this.nativeStats === undefined)
+      return this.session.fastPropertyOfType(snapshot, project, typeId, name);
+    return this.direct("getPropertyOfType", () =>
+      this.session.fastPropertyOfType(snapshot, project, typeId, name),
+    );
+  }
+
+  fastContextualTypeForArgument(snapshot, project, filePath, nodeIndex, index) {
+    if (this.timing === undefined && this.nativeStats === undefined)
+      return this.session.fastContextualTypeForArgument(
+        snapshot,
+        project,
+        filePath,
+        nodeIndex,
+        index,
+      );
+    return this.direct("getContextualTypeForArgument", () =>
+      this.session.fastContextualTypeForArgument(
+        snapshot,
+        project,
+        filePath,
+        nodeIndex,
+        index,
+      ),
+    );
+  }
+
+  fastSignaturesOfType(snapshot, project, typeId, kind) {
+    if (this.timing === undefined && this.nativeStats === undefined)
+      return this.session.fastSignaturesOfType(snapshot, project, typeId, kind);
+    return this.direct("getSignaturesOfType", () =>
+      this.session.fastSignaturesOfType(snapshot, project, typeId, kind),
     );
   }
 

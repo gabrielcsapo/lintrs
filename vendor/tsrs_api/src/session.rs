@@ -66,6 +66,8 @@ pub struct SnapshotData {
     pub(crate) open_state: OpenState,
     /// Registries owned by the checker lane (symbols, types, signatures).
     pub checker_state: CheckerSnapshotState,
+    /// lintrs: true while registered in `Session::snapshots` (false once released or session closed).
+    pub(crate) active: AtomicBool,
 }
 
 impl Drop for SnapshotData {
@@ -98,6 +100,11 @@ pub struct CheckerSetup {
     pub checker: CheckerHandle,
 }
 
+const SNAPSHOT_CACHE_LANES: usize = 32;
+
+#[repr(align(128))]
+struct LaneSnapshotSlot(Mutex<Option<(SnapshotID, Weak<SnapshotData>)>>);
+
 pub struct Session {
     id: String,
     pub(crate) snapshot_host: Arc<SnapshotHost>,
@@ -110,8 +117,11 @@ pub struct Session {
     lintrs_compact_known_types: AtomicBool,
     /// Registered snapshots with their API reference count (Go `snapshotData.refCount`).
     snapshots: RwLock<FxHashMap<SnapshotID, (Arc<SnapshotData>, usize)>>,
+    /// lintrs: per-lane weak cache of the last looked-up snapshot, eliminating `snapshots` RwLock
+    /// cache-line contention on concurrent worker lanes without extending snapshot lifetimes.
+    lane_snapshots: [LaneSnapshotSlot; SNAPSHOT_CACHE_LANES],
     conn: Mutex<Option<Arc<dyn ClientConn>>>,
-    closed: Mutex<bool>,
+    closed: AtomicBool,
     pub(crate) batch_pages: Mutex<FxHashMap<String, Vec<String>>>,
     pub(crate) module_resolvers: crate::module_resolution::ModuleResolvers,
     /// The session's base filesystem (Go `Session.FS()`), shared with resolver hosts.
@@ -163,8 +173,9 @@ impl Session {
             lintrs_lazy_mapped_types: AtomicBool::new(false),
             lintrs_compact_known_types: AtomicBool::new(false),
             snapshots: RwLock::new(FxHashMap::default()),
+            lane_snapshots: std::array::from_fn(|_| LaneSnapshotSlot(Mutex::new(None))),
             conn: Mutex::new(None),
-            closed: Mutex::new(false),
+            closed: AtomicBool::new(false),
             batch_pages: Mutex::new(FxHashMap::default()),
             next_batch_page: AtomicU64::new(0),
             module_resolvers: Default::default(),
@@ -259,12 +270,16 @@ impl Session {
 
     /// Releases every registered snapshot (Go `Session.Close`). Idempotent; requests after close fail.
     pub fn close(&self) {
-        let mut closed = self.closed.lock().unwrap();
-        if *closed {
+        if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        *closed = true;
         let all: Vec<_> = self.snapshots.write().unwrap().drain().collect();
+        for (_, (sd, _)) in &all {
+            sd.active.store(false, Ordering::Release);
+        }
+        for slot in &self.lane_snapshots {
+            *slot.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
         drop(all);
         self.batch_pages.lock().unwrap().clear();
         self.source_files.release_all_leases();
@@ -272,7 +287,35 @@ impl Session {
 
     /// Go `getSnapshotData`: resolves a client snapshot handle, pinning it for the caller.
     pub fn snapshot_data(&self, handle: SnapshotID) -> ApiResult<Arc<SnapshotData>> {
-        self.snapshots.read().unwrap().get(&handle).map(|(sd, _)| Arc::clone(sd)).ok_or_else(|| ApiError::client(format!("snapshot {handle} not found")))
+        let lane = crate::checker::lane::current() as usize;
+        if lane < SNAPSHOT_CACHE_LANES {
+            let slot = self.lane_snapshots[lane]
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_id, weak)) = slot.as_ref()
+                && *cached_id == handle
+                && let Some(sd) = weak.upgrade()
+                && sd.active.load(Ordering::Acquire)
+            {
+                return Ok(sd);
+            }
+        }
+        let sd = self
+            .snapshots
+            .read()
+            .unwrap()
+            .get(&handle)
+            .map(|(sd, _)| Arc::clone(sd))
+            .ok_or_else(|| ApiError::client(format!("snapshot {handle} not found")))?;
+        if lane < SNAPSHOT_CACHE_LANES {
+            let mut slot = self.lane_snapshots[lane]
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *slot = Some((handle, Arc::downgrade(&sd)));
+        }
+        Ok(sd)
     }
 
     /// Go `setupChecker`: resolves snapshot -> project -> program and acquires the API-lifetime checker.
@@ -294,7 +337,7 @@ impl Session {
             snapshot.deref();
             entry.1 += 1;
         } else {
-            let sd = Arc::new(SnapshotData { handle, snapshot, file_system, open_state, checker_state: CheckerSnapshotState::default() });
+            let sd = Arc::new(SnapshotData { handle, snapshot, file_system, open_state, checker_state: CheckerSnapshotState::default(), active: AtomicBool::new(true) });
             snapshots.insert(handle, (sd, 1));
         }
         handle
@@ -309,6 +352,7 @@ impl Session {
             };
             entry.1 -= 1;
             if entry.1 == 0 {
+                entry.0.active.store(false, Ordering::Release);
                 snapshots.remove(&handle)
             } else {
                 None
@@ -381,7 +425,7 @@ impl Session {
         let params = params.clone();
         // Raw payload and exact number literals of this request, for the objects of this params tree (by address).
         let _request = crate::predecode::enter_request(raw, lexemes, &params);
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         if owner == Owner::Checker {
@@ -520,7 +564,7 @@ impl Session {
     }
 
     pub fn lintrs_typed_query(&self, method: &str, params: &Value) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -539,7 +583,7 @@ impl Session {
         indices: &[u32],
         mask: u32,
     ) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -559,7 +603,7 @@ impl Session {
         mask: u32,
         symbol_fields: &[String],
     ) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -586,7 +630,7 @@ impl Session {
         handle: &Value,
         property: &str,
     ) -> ApiResult<Option<Value>> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -604,7 +648,7 @@ impl Session {
         project: &str,
         locations: &[&str],
     ) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -623,7 +667,7 @@ impl Session {
         location: &str,
         index: i32,
     ) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -643,7 +687,7 @@ impl Session {
         extra_num: i64,
         extra_str: &str,
     ) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -661,7 +705,7 @@ impl Session {
         project: &str,
         sig_id: u64,
     ) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -689,7 +733,7 @@ impl Session {
         node_id: &str,
         location: &str,
     ) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -723,7 +767,7 @@ impl Session {
         file_path: &str,
         indices: &[u32],
     ) -> ApiResult<Value> {
-        if *self.closed.lock().unwrap() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(ApiError::client("session is closed"));
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -731,6 +775,29 @@ impl Session {
         })) {
             Ok(result) => result,
             Err(_) => Err(ApiError::internal("panic in fast node indices query")),
+        }
+    }
+
+    pub fn lintrs_fast_contextual_type_for_argument(
+        &self,
+        snapshot: u64,
+        project: &str,
+        file_path: &str,
+        node_index: u32,
+        arg_index: i32,
+    ) -> ApiResult<Value> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(ApiError::client("session is closed"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::checker::lintrs_fast_contextual_type_for_argument(
+                self, snapshot, project, file_path, node_index, arg_index,
+            )
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal(
+                "panic in fast contextual type for argument query",
+            )),
         }
     }
 }

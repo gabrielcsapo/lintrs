@@ -86,6 +86,31 @@ function getSdkMeta(sdk) {
   return meta;
 }
 
+function parentKindAt(view, offsetNodes, index) {
+  let parentIndex = view.getUint32(
+    offsetNodes + index * NODE_LEN + NODE_OFFSET_PARENT,
+    true,
+  );
+  if (parentIndex === 0 || parentIndex === index) return 0;
+  let parentKind = view.getUint32(
+    offsetNodes + parentIndex * NODE_LEN + NODE_OFFSET_KIND,
+    true,
+  );
+  while (parentKind === KIND_NODE_LIST) {
+    const nextParent = view.getUint32(
+      offsetNodes + parentIndex * NODE_LEN + NODE_OFFSET_PARENT,
+      true,
+    );
+    if (nextParent === 0 || nextParent === parentIndex) return 0;
+    parentIndex = nextParent;
+    parentKind = view.getUint32(
+      offsetNodes + parentIndex * NODE_LEN + NODE_OFFSET_KIND,
+      true,
+    );
+  }
+  return parentKind;
+}
+
 class LazyKindNodes {
   constructor(rawFile, kind, visitedBits) {
     this._rawFile = rawFile;
@@ -93,10 +118,38 @@ class LazyKindNodes {
     this._visitedBits = visitedBits;
     this._indices = [];
     this._nodes = undefined;
+    this._byParentKind = undefined;
   }
 
   get size() {
     return this._indices.length;
+  }
+
+  parentKindOfIndex(index) {
+    return parentKindAt(this._rawFile.view, this._rawFile._offsetNodes, index);
+  }
+
+  indicesForParentKind(parentKind) {
+    let map = this._byParentKind;
+    if (map === undefined) {
+      map = new Map();
+      const view = this._rawFile.view;
+      const offsetNodes = this._rawFile._offsetNodes;
+      const indices = this._indices;
+      for (let i = 0; i < indices.length; i++) {
+        const idx = indices[i];
+        const pKind = parentKindAt(view, offsetNodes, idx);
+        let bucket = map.get(pKind);
+        if (bucket === undefined) {
+          bucket = [idx];
+          map.set(pKind, bucket);
+        } else {
+          bucket.push(idx);
+        }
+      }
+      this._byParentKind = map;
+    }
+    return map.get(parentKind) ?? [];
   }
 
   has(node) {

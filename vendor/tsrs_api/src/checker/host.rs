@@ -80,6 +80,8 @@ pub struct SnapshotScope {
     /// per API snapshot handle and calls `CheckerRegistry::release` before dropping its last reference.
     pub registry: Arc<CheckerRegistry>,
     pub release: Option<Box<dyn FnOnce()>>,
+    /// lintrs: pins `SnapshotData` without boxing a `FnOnce` closure on every query.
+    pub(crate) pin: Option<Arc<crate::session::SnapshotData>>,
 }
 
 impl Drop for SnapshotScope {

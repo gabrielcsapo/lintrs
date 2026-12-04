@@ -10,7 +10,7 @@
 // table never outlives the nodes it points to; files outside any region live for the process.
 
 use rustc_hash::FxHashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use tsrs_api_codec::{self as codec, NodeIndexTable};
 use tsrs_ast::{Node, SourceFile, SourceFileParseOptions};
@@ -24,14 +24,39 @@ use crate::handler::{ApiError, ApiResult, Response};
 use crate::session::{json_response, Session};
 use crate::wire::{s, Obj, Params};
 
-#[derive(Default)]
+const TABLE_SHARDS: usize = 16;
+
+#[repr(align(128))]
+struct TableShard(RwLock<FxHashMap<usize, Arc<NodeIndexTable>>>);
+
+impl Default for TableShard {
+    fn default() -> Self {
+        Self(RwLock::new(FxHashMap::default()))
+    }
+}
+
 pub(crate) struct SourceFileState {
-    tables: Mutex<FxHashMap<usize, Arc<NodeIndexTable>>>,
+    tables: [TableShard; TABLE_SHARDS],
     leases: Mutex<FxHashMap<u64, Arc<SourceFileLease>>>,
     next_lease: std::sync::atomic::AtomicU64,
 }
 
+impl Default for SourceFileState {
+    fn default() -> Self {
+        Self {
+            tables: std::array::from_fn(|_| TableShard::default()),
+            leases: Mutex::new(FxHashMap::default()),
+            next_lease: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
+
 impl SourceFileState {
+    #[inline]
+    fn shard(&self, addr: usize) -> &RwLock<FxHashMap<usize, Arc<NodeIndexTable>>> {
+        &self.tables[((addr >> 6) ^ (addr >> 12)) & (TABLE_SHARDS - 1)].0
+    }
+
     pub(crate) fn release_all_leases(&self) {
         let leases: Vec<_> = self.leases.lock().unwrap().drain().map(|(_, l)| l).collect();
         for l in leases {
@@ -103,7 +128,7 @@ impl Session {
     /// Go `encoder.GetNodeIndexTable` (cached per live file; see the module comment).
     pub(crate) fn node_index_table(&self, file: P<SourceFile>) -> Arc<NodeIndexTable> {
         let addr = file.as_node().addr();
-        if let Some(t) = self.source_files.tables.lock().unwrap().get(&addr) {
+        if let Some(t) = self.source_files.shard(addr).read().unwrap().get(&addr) {
             return Arc::clone(t);
         }
         // SAFETY: `file` is reachable from a live snapshot or lease for the whole request, and the cached table built
@@ -114,7 +139,7 @@ impl Session {
 
     /// Go `GetOrComputeData`: keeps an existing table for the file, else stores `table`.
     fn store_table(&self, addr: usize, table: Arc<NodeIndexTable>) -> Arc<NodeIndexTable> {
-        let mut tables = self.source_files.tables.lock().unwrap();
+        let mut tables = self.source_files.shard(addr).write().unwrap();
         if let Some(t) = tables.get(&addr) {
             return Arc::clone(t);
         }
@@ -124,7 +149,7 @@ impl Session {
             let weak = self.weak_self();
             region.on_free(Box::new(move || {
                 if let Some(s) = weak.upgrade() {
-                    s.source_files.tables.lock().unwrap().remove(&addr);
+                    s.source_files.shard(addr).write().unwrap().remove(&addr);
                 }
             }));
         }

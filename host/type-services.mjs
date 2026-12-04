@@ -266,6 +266,11 @@ export async function createTypeServices({
     // Every checker round trip goes through these client methods, for both
     // the in-process binding and the child-process transport. Wrapping the
     // instance bills each call to the rule (or phase) that made it.
+    const fastLabels = {
+      fastPropertyOfType: "getPropertyOfType",
+      fastContextualTypeForArgument: "getContextualTypeForArgument",
+      fastSignaturesOfType: "getSignaturesOfType",
+    };
     for (const name of [
       "request",
       "apiRequest",
@@ -275,12 +280,17 @@ export async function createTypeServices({
       "nodeFacts",
       "objectProperty",
       "fastNodeIndices",
+      "fastPropertyOfType",
+      "fastContextualTypeForArgument",
+      "fastSignaturesOfType",
     ]) {
       const method = api.client[name];
       if (typeof method !== "function") continue;
+      const fixedLabel = fastLabels[name];
       api.client[name] = function (first, ...rest) {
         const label =
-          typeof first === "string" && name !== "nodeFacts" ? first : name;
+          fixedLabel ??
+          (typeof first === "string" && name !== "nodeFacts" ? first : name);
         return profile.charge("checker", label, () =>
           method.call(this, first, ...rest),
         );
