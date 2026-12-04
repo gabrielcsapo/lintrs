@@ -153,6 +153,8 @@ struct Queue {
     consumed: usize,
     /// The allocator of the file JS is linting.
     current: Option<AllocatorGuard<'static>>,
+    /// True once no further jobs will be pushed into `jobs`.
+    input_closed: bool,
     closed: bool,
     /// Parser threads that have not exited. Once none is left, a result
     /// still missing will never come.
@@ -194,6 +196,24 @@ impl Driver {
             .min(MAX_THREADS)
             .min(jobs.len())
             .max(1);
+        Self::start_inner(jobs, threads, true)
+    }
+
+    /// Starts a parser driver whose jobs are fed dynamically via [`Self::push`]
+    /// until [`Self::finish_input`] is called, reusing one allocator pool and
+    /// background parser thread across all dynamically claimed batches.
+    pub(crate) fn start_streaming() -> Result<Arc<Self>, String> {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .clamp(1, MAX_THREADS);
+        Self::start_inner(Vec::new(), threads, false)
+    }
+
+    fn start_inner(
+        jobs: Vec<Job>,
+        threads: usize,
+        input_closed: bool,
+    ) -> Result<Arc<Self>, String> {
         let buffers = threads + SPARE_BUFFERS;
         let pool = Box::new(AllocatorPool::new_fixed_size(buffers));
         // SAFETY: the pool is boxed and only freed by `close` (or dropped
@@ -207,6 +227,7 @@ impl Driver {
                 results: VecDeque::new(),
                 consumed: 0,
                 current: None,
+                input_closed,
                 closed: false,
                 running: threads,
             }),
@@ -235,15 +256,39 @@ impl Driver {
         Ok(driver)
     }
 
+    /// Appends another batch of files to parse on a streaming driver.
+    pub(crate) fn push(&self, mut new_jobs: Vec<Job>) -> Result<(), String> {
+        let mut queue = lock(&self.queue);
+        if queue.closed || queue.input_closed {
+            return Err("the parser input is closed".to_owned());
+        }
+        if new_jobs.is_empty() {
+            return Ok(());
+        }
+        queue.jobs.append(&mut new_jobs);
+        drop(queue);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// Marks the streaming driver's input complete so `next()` returns `None`
+    /// after all pushed files are consumed.
+    pub(crate) fn finish_input(&self) {
+        let mut queue = lock(&self.queue);
+        queue.input_closed = true;
+        drop(queue);
+        self.changed.notify_all();
+    }
+
     fn parse_files(&self, pool: &'static AllocatorPool) {
         loop {
             {
                 let mut queue = lock(&self.queue);
                 loop {
-                    if queue.closed || queue.next >= queue.jobs.len() {
+                    if queue.closed || (queue.input_closed && queue.next >= queue.jobs.len()) {
                         return;
                     }
-                    if queue.available > 0 {
+                    if queue.available > 0 && queue.next < queue.jobs.len() {
                         break;
                     }
                     queue = self.changed.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -258,11 +303,15 @@ impl Driver {
             let (index, path, module_type, early_errors) = {
                 let mut queue = lock(&self.queue);
                 if queue.closed || queue.next >= queue.jobs.len() {
+                    let done = queue.closed || queue.input_closed;
                     queue.available += 1;
                     drop(queue);
                     drop(guard);
                     self.changed.notify_all();
-                    return;
+                    if done {
+                        return;
+                    }
+                    continue;
                 }
                 let index = queue.next;
                 queue.next += 1;
@@ -320,22 +369,25 @@ impl Driver {
             queue.available += 1;
             self.changed.notify_all();
         }
-        if queue.closed {
-            return Err("the parser is closed".to_owned());
-        }
-        if queue.consumed >= queue.jobs.len() {
-            return Ok(None);
-        }
         loop {
+            if queue.closed {
+                return Err("the parser is closed".to_owned());
+            }
             if let Some(Some(_)) = queue.results.front() {
                 let parsed = queue.results.pop_front().flatten();
                 queue.consumed += 1;
                 return Ok(parsed);
             }
+            if queue.consumed >= queue.jobs.len() && queue.input_closed {
+                return Ok(None);
+            }
             // Every parser thread exited, and this file has no result: it
             // never will (a thread panicked outside `parse_into`).
             if queue.running == 0 {
-                let path = queue.jobs[queue.consumed].path.display().to_string();
+                let path = queue.jobs.get(queue.consumed).map_or_else(
+                    || "<stream>".to_owned(),
+                    |job| job.path.display().to_string(),
+                );
                 return Err(format!("{path}: the parser thread stopped"));
             }
             queue = self.changed.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -782,6 +834,51 @@ mod tests {
         // Closing again is harmless.
         driver.close();
         // Only this handle is left: the threads let go of theirs.
+        assert_eq!(Arc::strong_count(&driver), 1);
+    }
+
+    #[test]
+    fn streaming_driver_parses_pushed_batches_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = jobs(dir.path(), 12);
+        let driver = Driver::start_streaming().unwrap();
+        let mut iter = all.into_iter();
+        let first_batch: Vec<Job> = iter.by_ref().take(5).collect();
+        let second_batch: Vec<Job> = iter.collect();
+        driver.push(first_batch).unwrap();
+        for index in 0..5 {
+            match driver.next().unwrap() {
+                Some(Ok(guard)) => {
+                    assert_eq!(index % 2, 0, "file {index}");
+                    driver.hold(guard);
+                }
+                Some(Err(Failure::Syntax(error))) => {
+                    assert_eq!(index % 2, 1, "file {index}");
+                    assert_eq!(error.line as usize, index, "file {index}");
+                }
+                Some(Err(Failure::Read(message))) => panic!("{message}"),
+                None => panic!("missing file {index}"),
+            }
+        }
+        driver.push(second_batch).unwrap();
+        driver.finish_input();
+        for index in 5..12 {
+            match driver.next().unwrap() {
+                Some(Ok(guard)) => {
+                    assert_eq!(index % 2, 0, "file {index}");
+                    driver.hold(guard);
+                }
+                Some(Err(Failure::Syntax(error))) => {
+                    assert_eq!(index % 2, 1, "file {index}");
+                    assert_eq!(error.line as usize, index, "file {index}");
+                }
+                Some(Err(Failure::Read(message))) => panic!("{message}"),
+                None => panic!("missing file {index}"),
+            }
+        }
+        assert!(driver.next().unwrap().is_none());
+        assert!(driver.push(Vec::new()).is_err());
+        driver.close();
         assert_eq!(Arc::strong_count(&driver), 1);
     }
 }

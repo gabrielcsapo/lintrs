@@ -54,59 +54,111 @@ function normalizeGlobal(value) {
   return value === "off" ? "off" : "readonly";
 }
 
-export function inlineConfigs(files, configs, rules) {
-  const overrides = new Map();
-  const candidates = files.filter(
-    filePath => !configs.getConfig(filePath).linterOptions?.noInlineConfig,
+const levels = { off: 0, warn: 1, error: 2 };
+let commentParser;
+function getCommentParser() {
+  return (commentParser ??= new ConfigCommentParser());
+}
+
+/** Scans `files` in Rust across all cores and returns only those containing
+ * inline configuration comments (`[{ filePath, comments }, ...]`). */
+export function scanInlineComments(files) {
+  if (files.length === 0) return [];
+  return JSON.parse(
+    hostCommand("inline-comments", JSON.stringify(files), 64 * 1024 * 1024),
   );
-  if (candidates.length === 0) return overrides;
-  // Rust reads the files on all cores and returns comments only for those
-  // with an inline configuration comment, usually a few.
-  const sources = JSON.parse(
-    hostCommand(
-      "inline-comments",
-      JSON.stringify(candidates),
-      64 * 1024 * 1024,
-    ),
-  );
-  if (sources.length === 0) return overrides;
-  const parser = new ConfigCommentParser();
-  const levels = { off: 0, warn: 1, error: 2 };
+}
+
+/** Collects rule IDs mentioned in pre-scanned `/* eslint ... *\/` comments so
+ * dynamic workers can pre-register inline-enabled rules before starting the
+ * runtime; syntax or unknown-rule errors are still validated per selected file
+ * in `inlineConfigFromSource`. */
+export function collectInlineRuleIds(sources) {
+  const ids = new Set();
+  if (sources === undefined || sources.length === 0) return ids;
+  const parser = getCommentParser();
   for (const source of sources) {
-    const base = configs.getConfig(source.filePath);
-    const merged = { ...base.rules };
-    let globals;
     for (const comment of source.comments) {
       if (comment.type !== "Block") continue;
       const directive = parser.parseDirective(comment.value);
-      if (directive?.label === "global" || directive?.label === "globals") {
-        globals ??= Object.create(null);
-        for (const [id, value] of Object.entries(
-          parser.parseStringConfig(directive.value),
-        ))
-          globals[id] = normalizeGlobal(value);
-        continue;
-      }
       if (directive?.label !== "eslint") continue;
       const parsed = parser.parseJSONLikeConfig(directive.value);
-      if (!parsed.ok)
-        throw new Error(`${source.filePath}: ${parsed.error.message}`);
-      for (const [id, value] of Object.entries(parsed.config)) {
-        const rule = base.getRuleDefinition(id);
-        if (rule === undefined)
-          throw new Error(`Inline configuration refers to unknown rule ${id}`);
-        rules.set(id, rule);
-        const setting = Array.isArray(value) ? [...value] : [value];
-        setting[0] =
-          typeof setting[0] === "number" ? setting[0] : levels[setting[0]];
-        if (setting.length === 1)
-          setting.push(...(base.rules[id]?.slice(1) ?? []));
-        merged[id] = setting;
-      }
+      if (!parsed.ok) continue;
+      for (const id of Object.keys(parsed.config)) ids.add(id);
     }
-    const normalized = new Config({ ...base, language: "@/js", rules: merged });
-    if (globals !== undefined) globalConfigs.set(normalized, globals);
-    overrides.set(source.filePath, normalized);
+  }
+  return ids;
+}
+
+/** Applies one pre-scanned inline comment record to `base` (updating `rules`
+ * with any inline-enabled rules). Returns `undefined` if `noInlineConfig` is
+ * set on `base`. */
+export function inlineConfigFromSource(source, base, rules) {
+  if (base.linterOptions?.noInlineConfig) return undefined;
+  const parser = getCommentParser();
+  const merged = { ...base.rules };
+  let globals;
+  for (const comment of source.comments) {
+    if (comment.type !== "Block") continue;
+    const directive = parser.parseDirective(comment.value);
+    if (directive?.label === "global" || directive?.label === "globals") {
+      globals ??= Object.create(null);
+      for (const [id, value] of Object.entries(
+        parser.parseStringConfig(directive.value),
+      ))
+        globals[id] = normalizeGlobal(value);
+      continue;
+    }
+    if (directive?.label !== "eslint") continue;
+    const parsed = parser.parseJSONLikeConfig(directive.value);
+    if (!parsed.ok)
+      throw new Error(`${source.filePath}: ${parsed.error.message}`);
+    for (const [id, value] of Object.entries(parsed.config)) {
+      const rule = base.getRuleDefinition(id);
+      if (rule === undefined)
+        throw new Error(`Inline configuration refers to unknown rule ${id}`);
+      rules.set(id, rule);
+      const setting = Array.isArray(value) ? [...value] : [value];
+      setting[0] =
+        typeof setting[0] === "number" ? setting[0] : levels[setting[0]];
+      if (setting.length === 1)
+        setting.push(...(base.rules[id]?.slice(1) ?? []));
+      merged[id] = setting;
+    }
+  }
+  const normalized = new Config({ ...base, language: "@/js", rules: merged });
+  if (globals !== undefined) globalConfigs.set(normalized, globals);
+  return normalized;
+}
+
+export function inlineConfigs(files, configs, rules, preScanned) {
+  const overrides = new Map();
+  let sources;
+  if (preScanned !== undefined) {
+    if (preScanned.size === 0) return overrides;
+    sources = [];
+    for (const filePath of files) {
+      const source = preScanned.get(filePath);
+      if (
+        source !== undefined &&
+        !configs.getConfig(filePath).linterOptions?.noInlineConfig
+      )
+        sources.push(source);
+    }
+  } else {
+    const candidates = files.filter(
+      filePath => !configs.getConfig(filePath).linterOptions?.noInlineConfig,
+    );
+    if (candidates.length === 0) return overrides;
+    // Rust reads the files on all cores and returns comments only for those
+    // with an inline configuration comment, usually a few.
+    sources = scanInlineComments(candidates);
+  }
+  if (sources.length === 0) return overrides;
+  for (const source of sources) {
+    const base = configs.getConfig(source.filePath);
+    const normalized = inlineConfigFromSource(source, base, rules);
+    if (normalized !== undefined) overrides.set(source.filePath, normalized);
   }
   return overrides;
 }

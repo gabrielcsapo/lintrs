@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::time::Instant;
 
 use tsrs_api::{Session, SessionOptions};
@@ -120,10 +120,132 @@ unsafe extern "C" {
 static SHARED_SESSIONS: Mutex<Option<HashMap<String, Weak<SharedSession>>>> = Mutex::new(None);
 static NEXT_SHARED_SESSION: AtomicU64 = AtomicU64::new(1);
 
+static SHARED_FINALIZERS: Mutex<Option<HashMap<String, Weak<crate::host::StreamingFinalizer>>>> =
+    Mutex::new(None);
+static NEXT_SHARED_FINALIZER: AtomicU64 = AtomicU64::new(1);
+
+type WaitSlot = Arc<(Mutex<Option<Result<String, String>>>, Condvar)>;
+
+enum CacheEntry {
+    InFlight(WaitSlot),
+    Ready(String),
+}
+
+/// Concurrent read-optimized cache with per-key single-flight deduplication so
+/// worker threads never hold a map lock across expensive `createSnapshot` or
+/// tsconfig-parsing RPCs, and cache hits take only a shared read lock.
+struct SingleFlightCache {
+    entries: RwLock<HashMap<String, CacheEntry>>,
+}
+
+impl SingleFlightCache {
+    fn new() -> Self {
+        Self {
+            entries: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn get_or_try_insert(
+        &self,
+        key: &str,
+        compute: impl FnOnce() -> Result<String, String>,
+    ) -> Result<String, String> {
+        {
+            let guard = self.entries.read().map_err(|_| "Shared cache poisoned")?;
+            if let Some(CacheEntry::Ready(value)) = guard.get(key) {
+                return Ok(value.clone());
+            }
+        }
+        let existing_waiter = {
+            let mut guard = self.entries.write().map_err(|_| "Shared cache poisoned")?;
+            match guard.get(key) {
+                Some(CacheEntry::Ready(value)) => return Ok(value.clone()),
+                Some(CacheEntry::InFlight(slot)) => Some(Arc::clone(slot)),
+                None => {
+                    let slot: WaitSlot = Arc::new((Mutex::new(None), Condvar::new()));
+                    guard.insert(key.to_owned(), CacheEntry::InFlight(slot));
+                    None
+                }
+            }
+        };
+        if let Some(slot) = existing_waiter {
+            let (lock, signal) = &*slot;
+            let mut outcome = lock.lock().map_err(|_| "Shared cache waiter poisoned")?;
+            loop {
+                if let Some(result) = outcome.as_ref() {
+                    return result.clone();
+                }
+                outcome = signal
+                    .wait(outcome)
+                    .map_err(|_| "Shared cache waiter poisoned")?;
+            }
+        }
+        // We own the single-flight slot for `key`. Ensure waiters are always
+        // notified even if `compute()` unwinds.
+        struct Cleanup<'a> {
+            cache: &'a SingleFlightCache,
+            key: String,
+            armed: bool,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                if let Ok(mut guard) = self.cache.entries.write()
+                    && let Some(CacheEntry::InFlight(slot)) = guard.remove(&self.key)
+                    && let Ok(mut outcome) = slot.0.lock()
+                {
+                    *outcome = Some(Err("Shared cache computation panicked".to_owned()));
+                    slot.1.notify_all();
+                }
+            }
+        }
+        let mut cleanup = Cleanup {
+            cache: self,
+            key: key.to_owned(),
+            armed: true,
+        };
+        let result = compute();
+        let slot = {
+            let mut guard = self.entries.write().map_err(|_| "Shared cache poisoned")?;
+            match &result {
+                Ok(value) => guard.insert(key.to_owned(), CacheEntry::Ready(value.clone())),
+                Err(_) => guard.remove(key),
+            }
+        };
+        cleanup.armed = false;
+        if let Some(CacheEntry::InFlight(slot)) = slot
+            && let Ok(mut outcome) = slot.0.lock()
+        {
+            *outcome = Some(result.clone());
+            slot.1.notify_all();
+        }
+        result
+    }
+
+    fn ready_len(&self) -> Result<usize, String> {
+        let guard = self.entries.read().map_err(|_| "Shared cache poisoned")?;
+        Ok(guard
+            .values()
+            .filter(|entry| matches!(entry, CacheEntry::Ready(_)))
+            .count())
+    }
+
+    fn any_ready(&self, predicate: impl Fn(&str) -> bool) -> Result<bool, String> {
+        let guard = self.entries.read().map_err(|_| "Shared cache poisoned")?;
+        Ok(guard.values().any(|entry| match entry {
+            CacheEntry::Ready(value) => predicate(value),
+            CacheEntry::InFlight(_) => false,
+        }))
+    }
+}
+
 struct SharedSession {
     session: Arc<Session>,
     open: AtomicBool,
-    snapshots: Mutex<HashMap<String, String>>,
+    snapshots: SingleFlightCache,
+    config_cache: SingleFlightCache,
     /// The next attached session's checker lane (see `NativeSession::lane`).
     next_lane: std::sync::atomic::AtomicU32,
 }
@@ -434,7 +556,8 @@ unsafe extern "C" fn create_session(env: Env, info: CallbackInfo) -> Value {
         let shared = Arc::new(SharedSession {
             session: Arc::clone(&session),
             open: AtomicBool::new(true),
-            snapshots: Mutex::new(HashMap::new()),
+            snapshots: SingleFlightCache::new(),
+            config_cache: SingleFlightCache::new(),
             next_lane: std::sync::atomic::AtomicU32::new(1),
         });
         wrap_session(env, shared, false)
@@ -580,34 +703,40 @@ fn shared_request(
         return Err("Shared session owner is closed".to_owned());
     }
     if state.attached && method == "createSnapshot" {
-        let mut snapshots = state
-            .shared
-            .snapshots
-            .lock()
-            .map_err(|_| "Shared snapshot registry poisoned")?;
-        if let Some(response) = snapshots.get(params) {
-            return Ok(tsrs_api::Response::Json(response.clone()));
-        }
-        let response = crate::type_api::dispatch_in_process(session, method, params.as_bytes())
-            .map_err(|error| error.to_string())?;
-        if let tsrs_api::Response::Json(value) = &response {
-            snapshots.insert(params.to_owned(), value.clone());
-        }
-        return Ok(response);
+        let json = state.shared.snapshots.get_or_try_insert(params, || {
+            match crate::type_api::dispatch_in_process(session, method, params.as_bytes())
+                .map_err(|error| error.to_string())?
+            {
+                tsrs_api::Response::Json(value) => Ok(value),
+                tsrs_api::Response::Binary(_) => {
+                    Err("Unexpected binary response for createSnapshot".to_owned())
+                }
+            }
+        })?;
+        return Ok(tsrs_api::Response::Json(json));
+    }
+    if state.attached && matches!(method, "readConfigFile" | "parseJsonConfigFileContent") {
+        let key = format!("{method}\0{params}");
+        let json = state.shared.config_cache.get_or_try_insert(&key, || {
+            match crate::type_api::dispatch_in_process(session, method, params.as_bytes())
+                .map_err(|error| error.to_string())?
+            {
+                tsrs_api::Response::Json(value) => Ok(value),
+                tsrs_api::Response::Binary(_) => {
+                    Err(format!("Unexpected binary response for {method}"))
+                }
+            }
+        })?;
+        return Ok(tsrs_api::Response::Json(json));
     }
     if state.attached && method == "release" {
         let released: serde_json::Value =
             serde_json::from_str(params).map_err(|error| error.to_string())?;
-        let snapshots = state
-            .shared
-            .snapshots
-            .lock()
-            .map_err(|_| "Shared snapshot registry poisoned")?;
-        let known = snapshots.values().any(|response| {
+        let known = state.shared.snapshots.any_ready(|response| {
             serde_json::from_str::<serde_json::Value>(response).is_ok_and(|value| {
                 value["snapshot"] == released["snapshot"] && !released["snapshot"].is_null()
             })
-        });
+        })?;
         if !known {
             return Err("Unknown shared snapshot release".to_owned());
         }
@@ -680,7 +809,7 @@ unsafe extern "C" fn timing(env: Env, info: CallbackInfo) -> Value {
         let state = unsafe { &*pointer };
         let value = serde_json::json!({
             "shared": {
-                "snapshotCount": state.shared.snapshots.lock().map_err(|_| "Shared snapshot registry poisoned")?.len(),
+                "snapshotCount": state.shared.snapshots.ready_len()?,
                 "ownerOpen": state.shared.open.load(Ordering::Acquire),
             },
             "checkerLane": state.lane,
@@ -719,10 +848,35 @@ unsafe extern "C" fn host_command(env: Env, info: CallbackInfo) -> Value {
     })
 }
 
-fn finalizer_pointer(
-    env: Env,
-    value: Value,
-) -> Result<*const crate::host::StreamingFinalizer, String> {
+struct NativeFinalizer {
+    finalizer: RefCell<Option<Arc<crate::host::StreamingFinalizer>>>,
+    attached: bool,
+}
+
+impl NativeFinalizer {
+    fn close(&self) {
+        if let Some(finalizer) = self.finalizer.borrow_mut().take()
+            && !self.attached
+        {
+            finalizer.close();
+        }
+    }
+
+    fn active(&self) -> Result<Arc<crate::host::StreamingFinalizer>, String> {
+        self.finalizer
+            .borrow()
+            .clone()
+            .ok_or_else(|| "The streaming finalizer is closed".to_owned())
+    }
+}
+
+impl Drop for NativeFinalizer {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn finalizer_pointer(env: Env, value: Value) -> Result<*const NativeFinalizer, String> {
     let mut matches = false;
     // SAFETY: The tag is a static ABI-compatible 128-bit value.
     checked(unsafe { napi_check_object_type_tag(env, value, &FINALIZER_TAG, &mut matches) })?;
@@ -730,7 +884,7 @@ fn finalizer_pointer(
         return Err("Invalid streaming finalizer receiver".to_owned());
     }
     let mut data = ptr::null_mut();
-    // SAFETY: The verified tag is only assigned to objects wrapped with StreamingFinalizer below.
+    // SAFETY: The verified tag is only assigned to objects wrapped with NativeFinalizer below.
     checked(unsafe { napi_unwrap(env, value, &mut data) })?;
     if data.is_null() {
         return Err("The streaming finalizer has been finalized".to_owned());
@@ -742,9 +896,51 @@ unsafe extern "C" fn drop_finalizer(_env: Env, data: *mut c_void, _hint: *mut c_
     let _ = std::panic::catch_unwind(|| {
         if !data.is_null() {
             // SAFETY: napi_wrap transfers this unique Box to the finalizer exactly once.
-            drop(unsafe { Box::from_raw(data.cast::<crate::host::StreamingFinalizer>()) });
+            drop(unsafe { Box::from_raw(data.cast::<NativeFinalizer>()) });
         }
     });
+}
+
+fn wrap_finalizer(
+    env: Env,
+    finalizer: Arc<crate::host::StreamingFinalizer>,
+    attached: bool,
+) -> Result<Value, String> {
+    let state = Box::into_raw(Box::new(NativeFinalizer {
+        finalizer: RefCell::new(Some(finalizer)),
+        attached,
+    }));
+    let mut object = ptr::null_mut();
+    // SAFETY: Output points at a live stack slot.
+    if let Err(error) = checked(unsafe { napi_create_object(env, &mut object) }) {
+        // SAFETY: Object creation failed before napi_wrap took ownership.
+        drop(unsafe { Box::from_raw(state) });
+        return Err(error);
+    }
+    // SAFETY: Object belongs to this environment and receives unique ownership of state.
+    if let Err(error) = checked(unsafe {
+        napi_wrap(
+            env,
+            object,
+            state.cast(),
+            Some(drop_finalizer),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    }) {
+        // SAFETY: napi_wrap failed, so ownership was not transferred.
+        drop(unsafe { Box::from_raw(state) });
+        return Err(error);
+    }
+    // SAFETY: Tagging this freshly wrapped object lets methods verify the receiver type.
+    checked(unsafe { napi_type_tag_object(env, object, &FINALIZER_TAG) })?;
+    method(env, object, c"push", finalizer_push)?;
+    method(env, object, c"pushBatch", finalizer_push_batch)?;
+    method(env, object, c"share", finalizer_share)?;
+    method(env, object, c"finishJson", finalizer_finish_json)?;
+    method(env, object, c"finishToOutput", finalizer_finish_to_output)?;
+    method(env, object, c"close", finalizer_close)?;
+    Ok(object)
 }
 
 /// `createFinalizer(knownRulesJson, keepSource)` starts a background finalizer
@@ -760,40 +956,49 @@ unsafe extern "C" fn create_finalizer(env: Env, info: CallbackInfo) -> Value {
         // SAFETY: Node writes into a live bool slot; non-booleans return an error status.
         checked(unsafe { napi_get_value_bool(env, keep_source_arg, &mut keep_source) })?;
 
-        let state = Box::into_raw(Box::new(crate::host::StreamingFinalizer::new(
+        let finalizer = Arc::new(crate::host::StreamingFinalizer::new(
             known_rules,
             keep_source,
-        )));
-        let mut object = ptr::null_mut();
-        // SAFETY: Output points at a live stack slot.
-        if let Err(error) = checked(unsafe { napi_create_object(env, &mut object) }) {
-            // SAFETY: Object creation failed before napi_wrap took ownership.
-            drop(unsafe { Box::from_raw(state) });
-            return Err(error);
+        ));
+        wrap_finalizer(env, finalizer, false)
+    })
+}
+
+unsafe extern "C" fn finalizer_share(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let (_, this) = arguments::<0>(env, info)?;
+        let pointer = finalizer_pointer(env, this)?;
+        // SAFETY: Node roots the receiver for the entire callback.
+        let state = unsafe { &*pointer };
+        if state.attached {
+            return Err("Only an owning streaming finalizer can be shared".to_owned());
         }
-        // SAFETY: Object belongs to this environment and receives unique ownership of state.
-        if let Err(error) = checked(unsafe {
-            napi_wrap(
-                env,
-                object,
-                state.cast(),
-                Some(drop_finalizer),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        }) {
-            // SAFETY: napi_wrap failed, so ownership was not transferred.
-            drop(unsafe { Box::from_raw(state) });
-            return Err(error);
-        }
-        // SAFETY: Tagging this freshly wrapped object lets methods verify the receiver type.
-        checked(unsafe { napi_type_tag_object(env, object, &FINALIZER_TAG) })?;
-        method(env, object, c"push", finalizer_push)?;
-        method(env, object, c"pushBatch", finalizer_push_batch)?;
-        method(env, object, c"finishJson", finalizer_finish_json)?;
-        method(env, object, c"finishToOutput", finalizer_finish_to_output)?;
-        method(env, object, c"close", finalizer_close)?;
-        Ok(object)
+        let finalizer = state.active()?;
+        let token = NEXT_SHARED_FINALIZER
+            .fetch_add(1, Ordering::Relaxed)
+            .to_string();
+        let mut registry = SHARED_FINALIZERS
+            .lock()
+            .map_err(|_| "Shared finalizer registry poisoned")?;
+        let finalizers = registry.get_or_insert_with(HashMap::new);
+        finalizers.retain(|_, entry| entry.strong_count() > 0);
+        finalizers.insert(token.clone(), Arc::downgrade(&finalizer));
+        js_string(env, &token)
+    })
+}
+
+unsafe extern "C" fn attach_finalizer(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([token], _) = arguments(env, info)?;
+        let token = string(env, token)?;
+        let finalizer = SHARED_FINALIZERS
+            .lock()
+            .map_err(|_| "Shared finalizer registry poisoned")?
+            .as_ref()
+            .and_then(|finalizers| finalizers.get(&token))
+            .and_then(Weak::upgrade)
+            .ok_or("Unknown or expired shared streaming finalizer")?;
+        wrap_finalizer(env, finalizer, true)
     })
 }
 
@@ -803,7 +1008,8 @@ unsafe extern "C" fn finalizer_push(env: Env, info: CallbackInfo) -> Value {
         let pointer = finalizer_pointer(env, this)?;
         let file_json = string(env, file_json)?;
         // SAFETY: Node roots the receiver for the entire callback.
-        unsafe { &*pointer }
+        let finalizer = unsafe { &*pointer }.active()?;
+        finalizer
             .push_json(file_json)
             .map_err(|error| format!("lintrs: {error:#}"))?;
         undefined(env)
@@ -816,7 +1022,8 @@ unsafe extern "C" fn finalizer_push_batch(env: Env, info: CallbackInfo) -> Value
         let pointer = finalizer_pointer(env, this)?;
         let files_json = string(env, files_json)?;
         // SAFETY: Node roots the receiver for the entire callback.
-        unsafe { &*pointer }
+        let finalizer = unsafe { &*pointer }.active()?;
+        finalizer
             .push_batch_json(files_json)
             .map_err(|error| format!("lintrs: {error:#}"))?;
         undefined(env)
@@ -828,7 +1035,12 @@ unsafe extern "C" fn finalizer_finish_json(env: Env, info: CallbackInfo) -> Valu
         let (_, this) = arguments::<0>(env, info)?;
         let pointer = finalizer_pointer(env, this)?;
         // SAFETY: Node roots the receiver for the entire callback.
-        let json = unsafe { &*pointer }
+        let state = unsafe { &*pointer };
+        if state.attached {
+            return Err("Only an owning streaming finalizer can finish".to_owned());
+        }
+        let finalizer = state.active()?;
+        let json = finalizer
             .finish_json()
             .map_err(|error| format!("lintrs: {error:#}"))?;
         js_string(env, &json)
@@ -852,7 +1064,12 @@ unsafe extern "C" fn finalizer_finish_to_output(env: Env, info: CallbackInfo) ->
             _ => return Err("Expected filesReport to be a string, null, or undefined".to_owned()),
         };
         // SAFETY: Node roots the receiver for the entire callback.
-        let has_errors = unsafe { &*pointer }
+        let state = unsafe { &*pointer };
+        if state.attached {
+            return Err("Only an owning streaming finalizer can finish".to_owned());
+        }
+        let finalizer = state.active()?;
+        let has_errors = finalizer
             .finish_to_output(&format, quiet, files_report.as_deref())
             .map_err(|error| format!("lintrs: {error:#}"))?;
         let mut result = ptr::null_mut();
@@ -907,7 +1124,9 @@ pub unsafe extern "C" fn lintrs_napi_register_module_v1(env: Env, exports: Value
         method(env, exports, c"nativeAbi", native_abi)?;
         method(env, exports, c"hostCommand", host_command)?;
         method(env, exports, c"createFinalizer", create_finalizer)?;
+        method(env, exports, c"attachFinalizer", attach_finalizer)?;
         method(env, exports, c"rawParse", raw_parse::start)?;
+        method(env, exports, c"rawParseStream", raw_parse::start_stream)?;
         method(env, exports, c"rawTransferLayout", raw_parse::layout_json)?;
         Ok(exports)
     })

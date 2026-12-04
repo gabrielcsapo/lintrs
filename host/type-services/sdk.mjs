@@ -195,8 +195,21 @@ export function ensureCompiledSdk(sdkRoot) {
   throw lastError;
 }
 
-export async function loadSdk(root) {
+const loadedSdks = new Map();
+
+export function loadSdk(root) {
   const dist = join(ensureCompiledSdk(tsrsSdkRoot(root)), "dist");
+  const key = `${dist}\0${process.env.LINTRS_IN_PROCESS_BINDING ?? ""}`;
+  let pending = loadedSdks.get(key);
+  if (pending === undefined) {
+    pending = loadSdkUncached(dist);
+    loadedSdks.set(key, pending);
+    pending.catch(() => loadedSdks.delete(key));
+  }
+  return pending;
+}
+
+async function loadSdkUncached(dist) {
   if (process.env.LINTRS_IN_PROCESS_BINDING !== undefined) {
     const { installInProcessClient } = await import("../in-process.mjs");
     installInProcessClient(dist);

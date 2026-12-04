@@ -88,6 +88,13 @@ export function createStreamingFinalizer(knownRules, keepSource = true) {
   return binding.createFinalizer(JSON.stringify(knownRules), keepSource);
 }
 
+export function attachStreamingFinalizer(token) {
+  if (token === undefined) return undefined;
+  const binding = inProcessBinding();
+  if (typeof binding?.attachFinalizer !== "function") return undefined;
+  return binding.attachFinalizer(token);
+}
+
 export function finalizeHost(output) {
   const illFormed = hasIllFormedFixesInOutput(output);
   const encoded = illFormed

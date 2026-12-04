@@ -126,3 +126,108 @@ test(
     assert.throws(() => shared.setCompactKnownTypes(true), /checker lane/u);
   },
 );
+
+test(
+  "shared finalizers accept concurrent pushes from worker threads and sort deterministically",
+  { skip: binding === undefined },
+  async t => {
+    const owner = binding.createFinalizer(
+      JSON.stringify(["no-debugger"]),
+      true,
+    );
+    t.after(() => owner.close());
+    const token = owner.share();
+    const pushFromWorker = (filePath, text) =>
+      new Promise((resolve, reject) => {
+        const worker = new Worker(
+          `
+          const { workerData, parentPort } = require('node:worker_threads');
+          const fin = require(workerData.binding).attachFinalizer(workerData.token);
+          fin.push(JSON.stringify({
+            filePath: workerData.filePath,
+            text: workerData.text,
+            usedDeprecatedRules: [],
+            skippedRules: [],
+            noInlineConfig: false,
+            reportUnusedDisableDirectives: 0,
+            reportUnusedInlineConfigs: 0,
+            messages: [{
+              ruleId: 'no-debugger',
+              severity: 2,
+              message: "Unexpected 'debugger' statement.",
+              line: 1,
+              column: 1,
+              endLine: 1,
+              endColumn: 10,
+            }],
+          }));
+          fin.close();
+          parentPort.postMessage('ok');
+        `,
+          {
+            eval: true,
+            workerData: { binding: bindingPath, token, filePath, text },
+          },
+        );
+        worker.on("message", resolve);
+        worker.on("error", reject);
+        worker.on("exit", code => {
+          if (code !== 0) reject(new Error(`Worker exited ${code}`));
+        });
+      });
+
+    await Promise.all([
+      pushFromWorker("/tmp/z.js", "debugger;"),
+      pushFromWorker("/tmp/a.js", "debugger;"),
+      pushFromWorker("/tmp/m.js", "debugger;"),
+    ]);
+
+    const attached = binding.attachFinalizer(token);
+    assert.throws(() => attached.share(), /owning/u);
+    assert.throws(() => attached.finishJson(), /owning/u);
+    attached.close();
+
+    const parsed = JSON.parse(owner.finishJson());
+    assert.deepEqual(
+      parsed.map(file => file.filePath),
+      ["/tmp/a.js", "/tmp/m.js", "/tmp/z.js"],
+    );
+    for (const file of parsed) {
+      assert.equal(file.errorCount, 1);
+      assert.equal(file.source, "debugger;");
+    }
+    owner.close();
+    assert.throws(() => binding.attachFinalizer(token), /Unknown|closed/u);
+  },
+);
+
+test(
+  "rawParseStream parses pushed batches incrementally in order",
+  { skip: binding === undefined },
+  t => {
+    const directory = mkdtempSync(join(tmpdir(), "lintrs-stream-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const a = join(directory, "a.ts");
+    const b = join(directory, "b.ts");
+    writeFileSync(a, "export const a = 1;\n");
+    writeFileSync(b, "export const b = 2;\n");
+
+    const parser = binding.rawParseStream();
+    t.after(() => parser.close());
+    parser.push(
+      JSON.stringify([{ path: a, sourceType: "module", earlyErrors: false }]),
+    );
+    const first = parser.next();
+    assert.ok(Array.isArray(first));
+    assert.equal(typeof first[0], "number");
+
+    parser.push(
+      JSON.stringify([{ path: b, sourceType: "module", earlyErrors: false }]),
+    );
+    parser.end();
+    const second = parser.next();
+    assert.ok(Array.isArray(second));
+    assert.equal(typeof second[0], "number");
+    assert.equal(parser.next(), null);
+  },
+);
