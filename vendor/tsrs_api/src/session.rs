@@ -800,4 +800,22 @@ impl Session {
             )),
         }
     }
+
+    pub fn lintrs_fast_run_native_rules(
+        &self,
+        snapshot: u64,
+        project: &str,
+        file: &str,
+        rule_set_id: u32,
+    ) -> ApiResult<Value> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(ApiError::client("session is closed"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::checker::lintrs_fast_run_native_rules(self, snapshot, project, file, rule_set_id)
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal("panic in fast native rules runner")),
+        }
+    }
 }

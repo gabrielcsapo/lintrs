@@ -15,7 +15,7 @@ use std::ffi::{c_char, c_void};
 #[cfg(feature = "typed-native")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(feature = "typed-native")]
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(feature = "typed-native")]
 use std::time::Instant;
 
@@ -410,16 +410,78 @@ unsafe fn load_library(path: &str) -> Result<&'static RulesBundle, String> {
     Ok(bundle)
 }
 
-/// The runner installed into the tsrs dispatch. Builds a checker-bound
-/// context per rule and walks the file once, dispatching on `listens_to`.
-/// `tsrs_api::native_rules` is lintrs' addition to the vendored tsrs_api
-/// (vendor/tsrs_api); the runner is only built with `typed-native`.
 #[cfg(feature = "typed-native")]
-unsafe fn run(
-    call: &mut tsrs_api::native_rules::LintrsNativeCall<'_>,
+struct PreparedRule {
+    create: RuleFactory,
+    id: String,
+    options: Value,
+    cache_key: String,
+}
+
+#[cfg(feature = "typed-native")]
+struct PreparedRuleSet {
+    rules: Vec<PreparedRule>,
+}
+
+#[cfg(feature = "typed-native")]
+static PREPARED_RULE_SETS: OnceLock<Mutex<Vec<Arc<PreparedRuleSet>>>> = OnceLock::new();
+
+#[cfg(feature = "typed-native")]
+const KIND_COUNT: usize = Kind::Count as usize + 1;
+#[cfg(feature = "typed-native")]
+const UNINIT_RANGE: u32 = u32::MAX;
+
+#[cfg(feature = "typed-native")]
+struct ListenerTable {
+    /// Indexed by `kind as usize`: `(start, len)` into `indices`, or
+    /// `(UNINIT_RANGE, 0)` before `listens_to(kind)` has been queried.
+    ranges: [(u32, u32); KIND_COUNT],
+    indices: Vec<u32>,
+}
+
+#[cfg(feature = "typed-native")]
+impl ListenerTable {
+    fn new() -> Self {
+        Self {
+            ranges: [(UNINIT_RANGE, 0); KIND_COUNT],
+            indices: Vec::with_capacity(64),
+        }
+    }
+
+    #[inline]
+    fn get_or_init(&mut self, kind: Kind, rules: &[Box<dyn Rule>]) -> (usize, usize) {
+        let k = kind as usize;
+        if k < KIND_COUNT {
+            let slot = self.ranges[k];
+            if slot.0 != UNINIT_RANGE {
+                return (slot.0 as usize, slot.1 as usize);
+            }
+            let start = self.indices.len() as u32;
+            for (index, rule) in rules.iter().enumerate() {
+                if rule.listens_to(kind) {
+                    self.indices.push(index as u32);
+                }
+            }
+            let len = self.indices.len() as u32 - start;
+            self.ranges[k] = (start, len);
+            (start as usize, len as usize)
+        } else {
+            let start = self.indices.len();
+            for (index, rule) in rules.iter().enumerate() {
+                if rule.listens_to(kind) {
+                    self.indices.push(index as u32);
+                }
+            }
+            (start, self.indices.len() - start)
+        }
+    }
+}
+
+#[cfg(feature = "typed-native")]
+unsafe fn prepare_rule_set(
     specs: &[tsrs_api::native_rules::LintrsNativeRuleSpec],
     libraries: &[String],
-) -> Result<Vec<tsrs_api::native_rules::LintrsNativeDiagnostic>, String> {
+) -> Result<PreparedRuleSet, String> {
     let cache = BUNDLES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut cache = cache.lock().unwrap();
     let mut bundles = Vec::with_capacity(libraries.len());
@@ -435,9 +497,7 @@ unsafe fn run(
         bundles.push(bundle);
     }
     drop(cache);
-    let mut rules: Vec<Box<dyn Rule>> = Vec::with_capacity(specs.len());
-    let mut options: Vec<Value> = Vec::with_capacity(specs.len());
-    let mut cache_keys = Vec::with_capacity(specs.len());
+    let mut rules = Vec::with_capacity(specs.len());
     for spec in specs {
         let parsed = tsrs_core::json::marshal(&spec.options)
             .ok()
@@ -466,88 +526,100 @@ unsafe fn run(
                 spec.name
             ));
         };
-        rules.push(unsafe { (entry.create)(&parsed) }?);
-        cache_keys.push(serde_json::to_string(&(library, &spec.name, &spec.id, &parsed)).unwrap());
-        options.push(parsed);
+        let cache_key = serde_json::to_string(&(library, &spec.name, &spec.id, &parsed)).unwrap();
+        rules.push(PreparedRule {
+            create: entry.create,
+            id: spec.id.clone(),
+            options: parsed,
+            cache_key,
+        });
+    }
+    Ok(PreparedRuleSet { rules })
+}
+
+#[cfg(feature = "typed-native")]
+pub(crate) fn register_rule_set(
+    libraries: &[String],
+    specs: &[tsrs_api::native_rules::LintrsNativeRuleSpec],
+) -> Result<u32, String> {
+    let prepared = unsafe { prepare_rule_set(specs, libraries)? };
+    let sets = PREPARED_RULE_SETS.get_or_init(|| Mutex::new(Vec::new()));
+    let mut sets = sets.lock().unwrap();
+    let id = u32::try_from(sets.len()).map_err(|_| "too many native rule sets".to_string())?;
+    sets.push(Arc::new(prepared));
+    Ok(id)
+}
+
+#[cfg(feature = "typed-native")]
+unsafe fn execute_prepared(
+    call: &mut tsrs_api::native_rules::LintrsNativeCall<'_>,
+    prepared: &PreparedRuleSet,
+) -> Result<Vec<tsrs_api::native_rules::LintrsNativeDiagnostic>, String> {
+    let mut rules: Vec<Box<dyn Rule>> = Vec::with_capacity(prepared.rules.len());
+    for entry in &prepared.rules {
+        rules.push(unsafe { (entry.create)(&entry.options) }?);
     }
     let mut diagnostics = Vec::new();
-    let mut listeners: HashMap<Kind, Vec<usize>> = HashMap::new();
+    let mut listeners = ListenerTable::new();
     let mut times = (PROFILERS.load(Ordering::Acquire) > 0).then(|| vec![(0.0, 0); rules.len()]);
     #[allow(clippy::too_many_arguments)]
     fn visit(
         node: P<Node>,
         rules: &[Box<dyn Rule>],
-        listeners: &mut HashMap<Kind, Vec<usize>>,
+        listeners: &mut ListenerTable,
         call: &mut tsrs_api::native_rules::LintrsNativeCall<'_>,
-        specs: &[tsrs_api::native_rules::LintrsNativeRuleSpec],
-        options: &[Value],
-        cache_keys: &[String],
+        prepared: &[PreparedRule],
         diagnostics: &mut Vec<Diagnostic>,
         times: &mut Option<Vec<(f64, u64)>>,
     ) {
-        let kind = node.kind();
-        let active = listeners
-            .entry(kind)
-            .or_insert_with(|| {
-                rules
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, rule)| rule.listens_to(kind).then_some(index))
-                    .collect()
-            })
-            .clone();
-        for &index in &active {
-            let rule = &rules[index];
+        let (start, len) = listeners.get_or_init(node.kind(), rules);
+        let end = start + len;
+        for pos in start..end {
+            let index = listeners.indices[pos] as usize;
+            let entry = &prepared[index];
             let mut context = RuleContext {
                 source_file: call.source_file,
                 program: call.program,
                 checker: call.checker,
-                options: &options[index],
-                rule_id: &specs[index].id,
+                options: &entry.options,
+                rule_id: &entry.id,
                 diagnostics,
                 state: &call.state,
-                cache_key: &cache_keys[index],
+                cache_key: &entry.cache_key,
             };
-            timed(times, index, || rule.visit(node, &mut context));
+            timed(times, index, || rules[index].visit(node, &mut context));
         }
         node.for_each_child(&mut |child| {
-            visit(
-                child,
-                rules,
-                listeners,
-                call,
-                specs,
-                options,
-                cache_keys,
-                diagnostics,
-                times,
-            );
+            visit(child, rules, listeners, call, prepared, diagnostics, times);
             false
         });
-        for &index in &active {
+        for pos in start..end {
+            let index = listeners.indices[pos] as usize;
+            let entry = &prepared[index];
             let mut context = RuleContext {
                 source_file: call.source_file,
                 program: call.program,
                 checker: call.checker,
-                options: &options[index],
-                rule_id: &specs[index].id,
+                options: &entry.options,
+                rule_id: &entry.id,
                 diagnostics,
                 state: &call.state,
-                cache_key: &cache_keys[index],
+                cache_key: &entry.cache_key,
             };
             timed(times, index, || rules[index].exit(node, &mut context));
         }
     }
     for (index, rule) in rules.iter().enumerate() {
+        let entry = &prepared.rules[index];
         let mut context = RuleContext {
             source_file: call.source_file,
             program: call.program,
             checker: call.checker,
-            options: &options[index],
-            rule_id: &specs[index].id,
+            options: &entry.options,
+            rule_id: &entry.id,
             diagnostics: &mut diagnostics,
             state: &call.state,
-            cache_key: &cache_keys[index],
+            cache_key: &entry.cache_key,
         };
         timed(&mut times, index, || rule.initialize(&mut context));
     }
@@ -557,9 +629,7 @@ unsafe fn run(
             &rules,
             &mut listeners,
             call,
-            specs,
-            &options,
-            &cache_keys,
+            &prepared.rules,
             &mut diagnostics,
             &mut times,
         );
@@ -569,16 +639,23 @@ unsafe fn run(
         && let Ok(mut totals) = RULE_TIMES.lock()
     {
         let totals = totals.get_or_insert_with(HashMap::new);
-        for (spec, (ms, calls)) in specs.iter().zip(times) {
-            let entry = totals.entry(spec.id.clone()).or_insert((0.0, 0));
-            entry.0 += ms;
-            entry.1 += calls;
+        for (entry, (ms, calls)) in prepared.rules.iter().zip(times) {
+            let total = totals.entry(entry.id.clone()).or_insert((0.0, 0));
+            total.0 += ms;
+            total.1 += calls;
         }
+    }
+    if diagnostics.is_empty() {
+        return Ok(Vec::new());
     }
     // tsrs positions are UTF-8 byte offsets; everything past this boundary
     // (and every other lintrs path) uses UTF-16 code units, so convert here.
     let text = call.source_file.text();
+    let ascii = text.is_ascii();
     let utf16 = |offset: u32| -> u32 {
+        if ascii {
+            return offset;
+        }
         text.get(..offset as usize)
             .map(|prefix| prefix.chars().map(char::len_utf16).sum::<usize>() as u32)
             .unwrap_or(offset)
@@ -636,9 +713,42 @@ unsafe fn run(
         .collect())
 }
 
+/// The runner installed into the tsrs dispatch. Builds a checker-bound
+/// context per rule and walks the file once, dispatching on `listens_to`.
+/// `tsrs_api::native_rules` is lintrs' addition to the vendored tsrs_api
+/// (vendor/tsrs_api); the runner is only built with `typed-native`.
+#[cfg(feature = "typed-native")]
+unsafe fn run(
+    call: &mut tsrs_api::native_rules::LintrsNativeCall<'_>,
+    specs: &[tsrs_api::native_rules::LintrsNativeRuleSpec],
+    libraries: &[String],
+) -> Result<Vec<tsrs_api::native_rules::LintrsNativeDiagnostic>, String> {
+    let prepared = unsafe { prepare_rule_set(specs, libraries)? };
+    unsafe { execute_prepared(call, &prepared) }
+}
+
+#[cfg(feature = "typed-native")]
+unsafe fn run_prepared(
+    call: &mut tsrs_api::native_rules::LintrsNativeCall<'_>,
+    rule_set_id: u32,
+) -> Result<Vec<tsrs_api::native_rules::LintrsNativeDiagnostic>, String> {
+    let prepared = {
+        let sets = PREPARED_RULE_SETS
+            .get()
+            .ok_or_else(|| format!("unknown native rule set {rule_set_id}"))?;
+        let sets = sets.lock().unwrap();
+        Arc::clone(
+            sets.get(rule_set_id as usize)
+                .ok_or_else(|| format!("unknown native rule set {rule_set_id}"))?,
+        )
+    };
+    unsafe { execute_prepared(call, &prepared) }
+}
+
 #[cfg(feature = "typed-native")]
 pub fn install_runner() {
     tsrs_api::native_rules::set_native_rules_runner(run);
+    tsrs_api::native_rules::set_prepared_native_rules_runner(run_prepared);
 }
 
 /// Single-copy proof hook for tests: a rule library may export `lintrs_probe`

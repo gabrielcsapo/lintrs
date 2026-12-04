@@ -100,7 +100,13 @@ pub type LintrsNativeRunner = for<'a> unsafe fn(
     &[String],
 ) -> Result<Vec<LintrsNativeDiagnostic>, String>;
 
+pub type LintrsPreparedNativeRunner =
+    for<'a> unsafe fn(&mut LintrsNativeCall<'a>, u32) -> Result<Vec<LintrsNativeDiagnostic>, String>;
+
 static NATIVE_RULES_RUNNER: std::sync::RwLock<Option<LintrsNativeRunner>> =
+    std::sync::RwLock::new(None);
+
+static PREPARED_NATIVE_RULES_RUNNER: std::sync::RwLock<Option<LintrsPreparedNativeRunner>> =
     std::sync::RwLock::new(None);
 
 pub fn set_native_rules_runner(runner: LintrsNativeRunner) {
@@ -109,4 +115,12 @@ pub fn set_native_rules_runner(runner: LintrsNativeRunner) {
 
 pub(crate) fn native_rules_runner() -> Option<LintrsNativeRunner> {
     *NATIVE_RULES_RUNNER.read().unwrap()
+}
+
+pub fn set_prepared_native_rules_runner(runner: LintrsPreparedNativeRunner) {
+    *PREPARED_NATIVE_RULES_RUNNER.write().unwrap() = Some(runner);
+}
+
+pub(crate) fn prepared_native_rules_runner() -> Option<LintrsPreparedNativeRunner> {
+    *PREPARED_NATIVE_RULES_RUNNER.read().unwrap()
 }

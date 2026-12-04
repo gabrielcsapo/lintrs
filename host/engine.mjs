@@ -764,6 +764,7 @@ export async function runHost({
     };
   }
   const nativeSpecsFor = createNativeRulePreparer(nativeRules);
+  const nativePayloads = new WeakMap();
   const nativeMessagesFor = (filePath, config, position, jsSkipped) => {
     const { specs, libraries } = nativeSpecsFor(config);
     if (specs.length === 0) return [];
@@ -772,26 +773,36 @@ export async function runHost({
         `Native rules are enabled for ${filePath} but no type-service ` +
           "session can run them (the in-process binding is required)",
       );
+    let payload = nativePayloads.get(specs);
+    if (payload === undefined) {
+      const severityById = new Map();
+      const rules = specs.map(({ name, id, library, options, severity }) => {
+        severityById.set(id, severity);
+        return { name, id, library, options };
+      });
+      payload = { rules, severityById };
+      nativePayloads.set(specs, payload);
+    }
     const runNative = () =>
       services.runNative(filePath, {
         libraries,
-        rules: specs.map(({ name, id, library, options }) => ({
-          name,
-          id,
-          library,
-          options,
-        })),
+        rules: payload.rules,
         jsSkipped,
       });
     const diagnostics = profile
       ? profile.phase("Native rules (Rust)", runNative)
       : runNative();
-    return (diagnostics ?? []).map(diagnostic => {
-      const spec = specs.find(item => item.id === diagnostic.ruleId);
+    if (
+      diagnostics === undefined ||
+      diagnostics === null ||
+      diagnostics.length === 0
+    )
+      return [];
+    return diagnostics.map(diagnostic => {
       const location = nativeDiagnosticLocation(diagnostic, position);
       return {
         ruleId: diagnostic.ruleId,
-        severity: spec?.severity ?? 2,
+        severity: payload.severityById.get(diagnostic.ruleId) ?? 2,
         message: diagnostic.message,
         ...location,
         nodeType: diagnostic.nodeType ?? null,

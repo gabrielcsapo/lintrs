@@ -37,6 +37,7 @@ unsafe extern "C" {
     fn napi_get_null(env: Env, result: *mut Value) -> i32;
     fn napi_get_boolean(env: Env, value: bool, result: *mut Value) -> i32;
     fn napi_create_int32(env: Env, value: i32, result: *mut Value) -> i32;
+    fn napi_create_uint32(env: Env, value: u32, result: *mut Value) -> i32;
     fn napi_create_double(env: Env, value: f64, result: *mut Value) -> i32;
     fn napi_create_array_with_length(env: Env, size: usize, result: *mut Value) -> i32;
     fn napi_set_element(env: Env, value: Value, index: u32, element: Value) -> i32;
@@ -1037,6 +1038,78 @@ unsafe extern "C" fn fast_signatures_of_type(env: Env, info: CallbackInfo) -> Va
     })
 }
 
+#[cfg(feature = "typed-native")]
+unsafe extern "C" fn register_native_rule_set(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([libraries_js, rules_js], this) = arguments(env, info)?;
+        let pointer = session_pointer(env, this)?;
+        // SAFETY: The receiver is rooted by Node for this callback and has the validated session tag.
+        let state = unsafe { &*pointer };
+        let plain = state.typed_cache.borrow_mut().object_proto(env)?;
+        let Json::Array(lib_values) = decode(env, libraries_js, Some(plain))? else {
+            return Err("libraries must be an array".to_owned());
+        };
+        let mut libraries = Vec::with_capacity(lib_values.len());
+        for value in lib_values {
+            let Json::String(library) = value else {
+                return Err("library path must be a string".to_owned());
+            };
+            libraries.push(library);
+        }
+        let Json::Array(rule_values) = decode(env, rules_js, Some(plain))? else {
+            return Err("rules must be an array".to_owned());
+        };
+        let mut specs = Vec::with_capacity(rule_values.len());
+        for value in rule_values {
+            let Json::Object(mut fields) = value else {
+                return Err("rule spec must be an object".to_owned());
+            };
+            let Some(Json::String(name)) = fields.swap_remove("name") else {
+                return Err("rule name must be a string".to_owned());
+            };
+            let Some(Json::String(id)) = fields.swap_remove("id") else {
+                return Err("rule id must be a string".to_owned());
+            };
+            let library = match fields.swap_remove("library") {
+                None | Some(Json::Null) => None,
+                Some(Json::String(library)) => Some(library),
+                _ => return Err("rule library must be a string".to_owned()),
+            };
+            let options = fields.swap_remove("options").unwrap_or(Json::Null);
+            specs.push(tsrs_api::native_rules::LintrsNativeRuleSpec {
+                name,
+                id,
+                library,
+                options,
+            });
+        }
+        let id = crate::native::register_rule_set(&libraries, &specs)?;
+        let mut result = ptr::null_mut();
+        checked(unsafe { napi_create_uint32(env, id, &mut result) })?;
+        Ok(result)
+    })
+}
+
+#[cfg(feature = "typed-native")]
+unsafe extern "C" fn fast_run_native_rules(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([snapshot, project, file, rule_set_id], this) = arguments(env, info)?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let mut file_buf = [0u8; 256];
+        let mut file_overflow = String::new();
+        let file = fast_str(env, file, &mut file_buf, &mut file_overflow)?;
+        let rule_set_id = u32::try_from(unsigned(env, rule_set_id, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_run_native_rules(snapshot, project, file, rule_set_id)
+        })
+    })
+}
+
 pub(super) fn install(env: Env, object: Value) -> Result<(), String> {
     method(env, object, c"typedMethods", typed_methods)?;
     method(env, object, c"requestValue", request_value)?;
@@ -1066,5 +1139,16 @@ pub(super) fn install(env: Env, object: Value) -> Result<(), String> {
         object,
         c"fastSignaturesOfType",
         fast_signatures_of_type,
-    )
+    )?;
+    #[cfg(feature = "typed-native")]
+    {
+        method(
+            env,
+            object,
+            c"registerNativeRuleSet",
+            register_native_rule_set,
+        )?;
+        method(env, object, c"fastRunNativeRules", fast_run_native_rules)?;
+    }
+    Ok(())
 }

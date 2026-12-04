@@ -1328,3 +1328,96 @@ export default [{files:["*.ts"],plugins:{demo},languageOptions:{parserOptions:{p
     assert.equal(reports[0].messages[0].fix.text.charCodeAt(1), 0xd800);
   },
 );
+
+test(
+  "registerNativeRuleSet and fastRunNativeRules match lintrsRunNativeRules and return null on clean files",
+  { skip: skipNative },
+  t => {
+    const { dir, cache } = project(t, {
+      files: {
+        "hit.ts": "export const oldName = 1;\n",
+        "clean.ts": "export const other = 1;\n",
+      },
+      config:
+        () => `import {nativePlugin} from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
+const demo=nativePlugin({name:"demo",rules:["rename-value"],crate:${JSON.stringify(fixtureCrate)}});
+export default [{files:["*.ts"],plugins:{demo},languageOptions:{parserOptions:{projectService:true}},rules:{"demo/rename-value":["error",{match:"oldName",replacement:"newName"}]}}];`,
+    });
+    // Ensure the fixture native library is built in `cache`.
+    const warmup = run(dir, cache, [
+      "--require-native",
+      "-f",
+      "json",
+      "hit.ts",
+    ]);
+    assert.equal(warmup.status, 1, warmup.stderr);
+    const nativeDir = join(cache, "native-rules");
+    const libName = readdirSync(nativeDir)
+      .flatMap(entry =>
+        readdirSync(join(nativeDir, entry))
+          .filter(name => /\.(dylib|so|dll)$/u.test(name))
+          .map(name => join(nativeDir, entry, name)),
+      )
+      .find(Boolean);
+    assert.ok(libName, "Expected built native rule library in cache");
+
+    const require = createRequire(import.meta.url);
+    const binding = require(nativeBinding);
+    const session = binding.createSession(dir);
+    try {
+      const hitFile = realpathSync(join(dir, "hit.ts"));
+      const cleanFile = realpathSync(join(dir, "clean.ts"));
+      const created = JSON.parse(
+        session.request(
+          "createSnapshot",
+          JSON.stringify({
+            createPrograms: [
+              {
+                rootFiles: [hitFile, cleanFile],
+                compilerOptions: { strict: true, target: 9 },
+              },
+            ],
+          }),
+        ),
+      );
+      const snapshot = created.snapshot;
+      const projectId = created.operation.createdPrograms[0];
+      const libraries = [libName];
+      const rules = [
+        {
+          name: "rename-value",
+          id: "demo/rename-value",
+          library: libName,
+          options: { match: "oldName", replacement: "newName" },
+        },
+      ];
+      const ruleSetId = session.registerNativeRuleSet(libraries, rules);
+      assert.equal(typeof ruleSetId, "number");
+      const fastHit = session.fastRunNativeRules(
+        snapshot,
+        projectId,
+        hitFile,
+        ruleSetId,
+      );
+      const slowHit = session.requestValue("lintrsRunNativeRules", {
+        snapshot,
+        project: projectId,
+        file: hitFile,
+        libraries,
+        rules,
+      });
+      assert.deepEqual(fastHit, slowHit);
+      assert.equal(
+        session.fastRunNativeRules(snapshot, projectId, cleanFile, ruleSetId),
+        null,
+      );
+      assert.throws(
+        () =>
+          session.fastRunNativeRules(snapshot, projectId, cleanFile, 999_999),
+        /unknown native rule set/u,
+      );
+    } finally {
+      session.close();
+    }
+  },
+);
