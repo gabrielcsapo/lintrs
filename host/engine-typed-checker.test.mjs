@@ -602,6 +602,34 @@ test("this in a type query maps to the checker node ESLint uses", async t => {
   );
 });
 
+test("the reverse node map keeps its answer after forward lookups", async t => {
+  // A JSXElement and its opening element both map to one tsrs node. Asking
+  // for the element's tsrs node after the reverse map was built must not
+  // change which ESTree node the reverse map returns for it.
+  const f = fixture(t, {
+    typed: true,
+    tsx: true,
+    rules: {},
+    source: "declare const Foo: any;\nexport const element = <Foo />;\n",
+    extraConfig: `{plugins: {probe: {rules: {reverse: {meta: {schema: []}, create(context) {
+      const services = context.sourceCode.parserServices;
+      return {JSXElement(node) {
+        const declaration = services.esTreeNodeToTSNodeMap.get(node.parent);
+        const jsx = declaration.initializer;
+        const before = services.tsNodeToESTreeNodeMap.get(jsx).type;
+        services.esTreeNodeToTSNodeMap.get(node);
+        const after = services.tsNodeToESTreeNodeMap.get(jsx).type;
+        context.report({node, message: String(before === after)});
+      }};
+    }}}}}, rules: {'probe/reverse': 'warn'}}`,
+  });
+  const expected = await oracle(f);
+  assert.equal(expected.messages.length, 1);
+  const actual = run(f);
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
+});
+
 test("typeof import types map to the checker node ESLint uses", async t => {
   const f = fixture(t, {
     typed: true,

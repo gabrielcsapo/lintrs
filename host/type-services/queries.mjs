@@ -352,7 +352,8 @@ export function createQueries(ctx) {
             throw new Error("Invalid batched checker response");
           const registry = owner.objectRegistry;
           for (let i = 0; i < len; i++)
-            data[i] = registry.getOrCreateType(data[i]);
+            data[i] =
+              data[i] == null ? undefined : registry.getOrCreateType(data[i]);
           values = data;
         } else {
           let data;

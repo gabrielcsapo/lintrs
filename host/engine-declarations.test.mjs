@@ -45,6 +45,37 @@ test("declaration headers preserve alias identity and UTF-16 ranges without fetc
   }
 });
 
+test("the reverse node map tells declarations of other files apart without loading them", async t => {
+  const f = fixture(t, {
+    typed: true,
+    rules: {},
+    source: 'import { Imported } from "./dependency";\n',
+    extraConfig: `{plugins: {probe: {rules: {reverse: {
+      meta: {schema: []},
+      create(context) {
+        const services = context.sourceCode.parserServices;
+        const checker = services.program.getTypeChecker();
+        return {ImportSpecifier(node) {
+          const tsNode = services.esTreeNodeToTSNodeMap.get(node.local);
+          services.tsNodeToESTreeNodeMap.get(tsNode.parent);
+          const symbol = checker.getAliasedSymbol(checker.getSymbolAtLocation(tsNode));
+          const declaration = symbol.getDeclarations()[0];
+          context.report({node, message: String(services.tsNodeToESTreeNodeMap.has(declaration))});
+        }};
+      }
+    }}}}, rules: {'probe/reverse': 'error'}}`,
+  });
+  writeFileSync(join(f.dir, "dependency.ts"), "export class Imported {}\n");
+  const profile = join(f.dir, "reverse-profile.json");
+  const actual = run(f, [], { LINTRS_TYPE_PROFILE: profile });
+  assert.equal(actual.status, 1, actual.stderr);
+  assert.deepEqual(JSON.parse(actual.stdout)[0], await oracle(f));
+  if (process.env.LINTRS_COMPACT_DECLARATIONS === "1") {
+    const timing = JSON.parse(readFileSync(profile, "utf8"));
+    assert.equal(timing.api.totals.sourceFilesFetched, 1);
+  }
+});
+
 test("compact declarations retain identity after AST fallback and accept checker queries", async t => {
   const f = fixture(t, {
     typed: true,

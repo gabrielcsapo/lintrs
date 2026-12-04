@@ -101,8 +101,8 @@ class LazyKindNodes {
 
   has(node) {
     if (node == null || typeof node !== "object") return false;
-    if (node._sourceFile !== this._rawFile) return false;
-    const index = node.index;
+    const index = node === this._rawFile ? 1 : node.index;
+    if (index !== 1 && node._sourceFile !== this._rawFile) return false;
     if (
       index === undefined ||
       this._rawFile.nodes[index] !== node ||
@@ -685,7 +685,7 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
       const mapped = get(node.parent, required)?.getFirstToken();
       if (mapped !== undefined) {
         forward.set(node, mapped);
-        reverse.set(mapped, node);
+        if (!reverseIndexed) reverse.set(mapped, node);
       }
       return mapped;
     }
@@ -742,9 +742,11 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
     }
     const mapped = adapter.wrap(match);
     forward.set(node, mapped);
-    reverse.set(mapped, node);
-    if (reverseByIndex !== undefined && matchIndex !== -1)
-      reverseByIndex.set(matchIndex, node);
+    // Once the reverse index is built it keeps its answers, as when indexing
+    // filled `forward` for every node: a later forward lookup of another
+    // ESTree node on the same tsrs node (JSXElement and its opening element)
+    // must not change what the reverse map returns.
+    if (!reverseIndexed) reverse.set(mapped, node);
     return mapped;
   };
 
@@ -757,6 +759,14 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
       typeof node.fileName === "string"
     ) {
       return node.fileName === rawFile.fileName ? 1 : -1;
+    }
+    const compactId = adapter.compactId?.(node);
+    if (compactId !== undefined) {
+      const kind = compactId.indexOf(".");
+      const path = compactId.indexOf(".", kind + 1);
+      return compactId.slice(path + 1) === rawFile.path
+        ? Number(compactId.slice(0, kind))
+        : -1;
     }
     const raw = node[RAW] ?? adapter.unwrap?.(node) ?? node;
     if (raw?._sourceFile !== rawFile) return -1;
