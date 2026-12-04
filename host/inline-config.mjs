@@ -131,16 +131,6 @@ export function inlineConfigFromSource(source, base, rules) {
   return normalized;
 }
 
-/** The files whose inline configuration comments count: configured (not
- * ignored) files without `noInlineConfig`. Only these are read, as in ESLint,
- * which never opens ignored files. */
-export function inlineScanCandidates(files, configs) {
-  return files.filter(filePath => {
-    const config = configs.getConfig(filePath);
-    return config !== undefined && !config.linterOptions?.noInlineConfig;
-  });
-}
-
 export function inlineConfigs(files, configs, rules, preScanned) {
   const overrides = new Map();
   let sources;
@@ -156,7 +146,9 @@ export function inlineConfigs(files, configs, rules, preScanned) {
         sources.push(source);
     }
   } else {
-    const candidates = inlineScanCandidates(files, configs);
+    const candidates = files.filter(
+      filePath => !configs.getConfig(filePath).linterOptions?.noInlineConfig,
+    );
     if (candidates.length === 0) return overrides;
     // Rust reads the files on all cores and returns comments only for those
     // with an inline configuration comment, usually a few.

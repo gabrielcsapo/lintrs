@@ -49,11 +49,7 @@ function warmRuntime(configs) {
       .catch(() => {});
   }
 }
-import {
-  inlineConfigs,
-  inlineScanCandidates,
-  scanInlineComments,
-} from "./inline-config.mjs";
+import { inlineConfigs, scanInlineComments } from "./inline-config.mjs";
 import { scopeConfig } from "./config-scope.mjs";
 import {
   attachStreamingFinalizer,
@@ -650,10 +646,10 @@ export async function lint({
       for (const item of running) item.setOnAbort(abortAll);
 
       const { files: orderedFiles, sizes } = orderBySizeDescending(files);
-      const scanInline = () =>
-        scanInlineComments(inlineScanCandidates(orderedFiles, configs));
       const inlineSources =
-        profile?.phase("Inline configuration", scanInline) ?? scanInline();
+        profile?.phase("Inline configuration", () =>
+          scanInlineComments(orderedFiles),
+        ) ?? scanInlineComments(orderedFiles);
       // Each thread opens the projects of the files it claims. Shared counts
       // of every project's files left let a thread release a project once no
       // thread has any of its files left, as single-thread runs do.
@@ -743,10 +739,9 @@ export async function lint({
     // the main thread, prepare slices to discover enabled native crates, build
     // them before any worker allocates raw-transfer buffers, then lint into
     // the shared streaming finalizer.
-    const scanInline = () =>
-      scanInlineComments(inlineScanCandidates(files, configs));
     const inlineSources =
-      profile?.phase("Inline configuration", scanInline) ?? scanInline();
+      profile?.phase("Inline configuration", () => scanInlineComments(files)) ??
+      scanInlineComments(files);
     const preScanned = new Map(
       inlineSources.map(source => [source.filePath, source]),
     );

@@ -210,7 +210,6 @@ export function createWrappers(ctx) {
       if (raw.isThisType !== undefined) this.isThisType = raw.isThisType;
       if (raw.texts !== undefined) this.texts = raw.texts;
 
-      this._symbol = UNSET;
       this._types = UNSET;
       this._callSigs = UNSET;
       this._constructSigs = UNSET;
@@ -221,10 +220,12 @@ export function createWrappers(ctx) {
 
     // ── Properties ──
 
+    // Not cached: types live for the whole snapshot, and a cached symbol
+    // (or declaration, parameter) of a linted file would keep that file
+    // alive after releaseSourceFile and differ from later lookups' objects.
+    // The SDK answers these from its registry.
     get symbol() {
-      let v = this._symbol;
-      if (v === UNSET) this._symbol = v = ctx.wrap(this[RAW].getSymbol());
-      return v;
+      return ctx.wrap(this[RAW].getSymbol());
     }
 
     get aliasSymbol() {
@@ -918,27 +919,19 @@ export function createWrappers(ctx) {
     constructor(raw) {
       this[RAW] = raw;
       this.id = raw.id;
-      this._decl = UNSET;
-      this._params = UNSET;
       this._typeParams = UNSET;
-      this._thisParam = UNSET;
       this._target = UNSET;
       this._returnType = UNSET;
     }
 
+    // Not cached, as TypeWrapper.symbol: signatures live for the snapshot.
     get declaration() {
-      let v = this._decl;
-      if (v === UNSET) this._decl = v = ctx.wrap(this[RAW].declaration);
-      return v;
+      return ctx.wrap(this[RAW].declaration);
     }
 
     get parameters() {
-      let v = this._params;
-      if (v === UNSET) {
-        const raw = this[RAW].getParameters();
-        this._params = v = wrapArray(raw) ?? ctx.wrap(raw);
-      }
-      return v;
+      const raw = this[RAW].getParameters();
+      return wrapArray(raw) ?? ctx.wrap(raw);
     }
 
     get typeParameters() {
@@ -951,10 +944,7 @@ export function createWrappers(ctx) {
     }
 
     get thisParameter() {
-      let v = this._thisParam;
-      if (v === UNSET)
-        this._thisParam = v = ctx.wrap(this[RAW].getThisParameter());
-      return v;
+      return ctx.wrap(this[RAW].getThisParameter());
     }
 
     get target() {

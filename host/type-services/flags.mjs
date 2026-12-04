@@ -50,8 +50,11 @@ export function createFlags(sdk, ts = require("typescript")) {
       // tsrs-only memo bits 30-31 (IsWeakType*, ShouldNormalize*), unnamed in the SDK.
       0xc0000000,
     ),
+    // ReplaceableByMethod: tsrs's binder marks every JS `this.x = …`
+    // property with it; TypeScript has no such flag.
     symbol: translateFlags(sdk.api.SymbolFlags, ts.SymbolFlags, "SymbolFlags", [
       "ConstEnumOnlyModule",
+      "ReplaceableByMethod",
     ]),
     node: translateFlags(sdk.ast.NodeFlags, ts.NodeFlags, "NodeFlags", [
       "HasJSDoc",

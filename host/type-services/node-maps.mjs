@@ -806,13 +806,6 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
   const rawIndexOf = node => {
     if (node == null || typeof node !== "object") return -1;
     if (node === rawFile) return 1;
-    if (
-      ts.SyntaxKind !== undefined &&
-      node.kind === ts.SyntaxKind.SourceFile &&
-      typeof node.fileName === "string"
-    ) {
-      return node.fileName === rawFile.fileName ? 1 : -1;
-    }
     const compactId = adapter.compactId?.(node);
     if (compactId !== undefined) {
       const kind = compactId.indexOf(".");
@@ -820,6 +813,15 @@ export function nodeMaps(sourceCode, rawFile, adapter, sdk) {
       return compactId.slice(path + 1) === rawFile.path
         ? Number(compactId.slice(0, kind))
         : -1;
+    }
+    // fileName first: reading `kind` translates it, which throws for kinds
+    // TypeScript lacks (e.g. JSDocUnknownTag), where `has` must answer false.
+    if (
+      typeof node.fileName === "string" &&
+      ts.SyntaxKind !== undefined &&
+      node.kind === ts.SyntaxKind.SourceFile
+    ) {
+      return node.fileName === rawFile.fileName ? 1 : -1;
     }
     const raw = node[RAW] ?? adapter.unwrap?.(node) ?? node;
     if (raw?._sourceFile !== rawFile) return -1;
