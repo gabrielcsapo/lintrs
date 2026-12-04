@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,6 +14,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { binary, root } from "./test-support/fixture.mjs";
+import { ensureCompiledSdk, sdkFingerprint } from "./type-services/sdk.mjs";
 
 // The dev-layout SDK fallback resolves tsrs through `cargo metadata`, which
 // must run in lintrs's checkout — not in the linted project's directory.
@@ -82,6 +84,7 @@ export default [{ files: ['**/*.ts'], plugins: { '@typescript-eslint': ts.plugin
       env,
     });
     assert.equal(result.status, 1, result.stderr);
+    assert.doesNotMatch(result.stderr, /ExperimentalWarning/u);
     const [linted] = JSON.parse(result.stdout);
     assert.deepEqual(
       linted.messages.map(message => message.ruleId),
@@ -89,3 +92,61 @@ export default [{ files: ['**/*.ts'], plugins: { '@typescript-eslint': ts.plugin
     );
   },
 );
+
+test("loadSdk loads pre-emitted plain ESM without Node type-stripping flags", () => {
+  const sdkModule = new URL("./type-services/sdk.mjs", import.meta.url);
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      const { loadSdk } = await import(process.argv[1]);
+      const sdk = await loadSdk(process.cwd());
+      assert.equal(typeof sdk.api.API, "function");
+      assert.equal(typeof sdk.ast.SyntaxKind.SourceFile, "number");
+    `,
+      sdkModule.href,
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /ExperimentalWarning/u);
+});
+
+test("the emitted SDK cache follows every source file", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lintrs-sdk-cache-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "src/api/sync"), { recursive: true });
+  writeFileSync(join(dir, "package.json"), "{}");
+  writeFileSync(join(dir, "src/api/sync/api.ts"), "export const api = 1;\n");
+  const client = join(dir, "src/api/sync/client.ts");
+  writeFileSync(client, "export const client = 1;\n");
+  const before = sdkFingerprint(dir);
+  writeFileSync(client, "export const client = 22;\n");
+  assert.notEqual(sdkFingerprint(dir), before);
+});
+
+test("a checkout's sources are emitted even when it holds an older dist", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lintrs-sdk-stale-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "src/api/sync"), { recursive: true });
+  mkdirSync(join(dir, "dist/api/sync"), { recursive: true });
+  writeFileSync(join(dir, "package.json"), "{}");
+  writeFileSync(
+    join(dir, "src/api/sync/api.ts"),
+    "export const value: number = 2;\n",
+  );
+  writeFileSync(join(dir, "dist/api/sync/api.js"), "export const value = 1;\n");
+  const compiled = ensureCompiledSdk(dir);
+  t.after(() => rmSync(compiled, { recursive: true, force: true }));
+  assert.notEqual(compiled, resolve(dir));
+  assert.match(
+    readFileSync(join(compiled, "dist/api/sync/api.js"), "utf8"),
+    /value\s*=\s*2/u,
+  );
+  // A package that ships only dist/ is used as it is.
+  rmSync(join(dir, "src"), { recursive: true });
+  assert.equal(ensureCompiledSdk(dir), resolve(dir));
+});

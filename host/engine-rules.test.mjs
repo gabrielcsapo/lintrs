@@ -192,6 +192,37 @@ test("file reports include clean files hidden by quiet output", t => {
   assert.deepEqual(JSON.parse(readFileSync(report, "utf8")), [f.file]);
 });
 
+test("local TypeScript plugins may use syntax that needs transforming", t => {
+  // An enum is not erasable: Node runs it only with
+  // --experimental-transform-types, which the host keeps for user code.
+  const f = fixture(t, {
+    rules: {},
+    source: "const value = 1;\n",
+    extraConfig: `{ plugins: { local: (await import('./plugin.mts')).default },
+      rules: { 'local/report': 'error' } }`,
+  });
+  writeFileSync(
+    join(f.dir, "plugin.mts"),
+    `enum Message { Found = "found a program" }
+export default {
+  rules: {
+    report: {
+      create(context: { report(descriptor: object): void }) {
+        return { Program(node: object) { context.report({ node, message: Message.Found }); } };
+      },
+    },
+  },
+};
+`,
+  );
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  assert.deepEqual(
+    JSON.parse(actual.stdout)[0].messages.map(message => message.message),
+    ["found a program"],
+  );
+});
+
 test("text a plugin prints while linting comes before the report", t => {
   // Large enough that an asynchronous stdout (a pipe on macOS) still holds
   // part of it when linting ends.

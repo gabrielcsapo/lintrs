@@ -678,6 +678,10 @@ fn host_dir() -> anyhow::Result<PathBuf> {
 fn host_command(config: &Path) -> anyhow::Result<Command> {
     let script = host_dir()?.join("cli.mjs");
     let mut command = Command::new("node");
+    // The SDK no longer needs these (it is pre-emitted to plain ESM), but user
+    // code does: a TypeScript `--config` or local plugin may use enums,
+    // namespaces or parameter properties, and workspace packages may export
+    // their sources through the `@typescript/source` condition.
     command
         .args([
             "--conditions=@typescript/source",

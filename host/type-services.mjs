@@ -138,17 +138,26 @@ export async function createTypeServices({ configs, files, root }) {
     );
   };
   if (![...projects.values()].some(Boolean)) return untyped;
-  const consumerRequire = createRequire(join(root, "package.json"));
-  let targetTypeScriptPath;
-  try {
-    targetTypeScriptPath = consumerRequire.resolve("typescript");
-  } catch (error) {
-    if (error.code !== "MODULE_NOT_FOUND") throw error;
-  }
-  const targetTypeScript =
-    targetTypeScriptPath === undefined
-      ? undefined
-      : consumerRequire(targetTypeScriptPath);
+  // Load the consumer's TypeScript lazily: native-only and syntax-only runs
+  // never touch the JS compatibility adapter or need the 10 MB compiler.
+  let targetTypeScriptLoaded = false;
+  let targetTypeScript;
+  const loadTargetTypeScript = () => {
+    if (targetTypeScriptLoaded) return targetTypeScript;
+    const consumerRequire = createRequire(join(root, "package.json"));
+    let targetTypeScriptPath;
+    try {
+      targetTypeScriptPath = consumerRequire.resolve("typescript");
+    } catch (error) {
+      if (error.code !== "MODULE_NOT_FOUND") throw error;
+    }
+    // A failed load throws here, and again on the next call: no adapter is
+    // built without the consumer's TypeScript once loading it has failed.
+    if (targetTypeScriptPath !== undefined)
+      targetTypeScript = consumerRequire(targetTypeScriptPath);
+    targetTypeScriptLoaded = true;
+    return targetTypeScript;
+  };
   if (process.env.LINTRS_BINARY === undefined)
     throw new Error("The Rust type server binary is missing");
   const sdk = await loadSdk(root);
@@ -313,13 +322,9 @@ export async function createTypeServices({ configs, files, root }) {
         }
         return raw;
       };
-      entry = {
-        project,
-        snapshot,
-        // SDK paths of linted files whose syntax tree was materialized.
-        paths: new Map(),
-        // The pinned SDK client can call the compact extension without generic per-item envelopes.
-        adapter: compatibility(
+      let adapter;
+      const getAdapter = () =>
+        (adapter ??= compatibility(
           sdk,
           project,
           (source, targets) =>
@@ -406,12 +411,23 @@ export async function createTypeServices({ configs, files, root }) {
                   }),
               }
             : undefined,
-          targetTypeScript,
+          loadTargetTypeScript(),
           typeof projectPath === "string" ? undefined : parsed.options,
           canFastIndices
             ? nodes => runFastTypeBatch("getTypeAtLocations", 0, nodes)
             : undefined,
-        ),
+        ));
+      entry = {
+        project,
+        snapshot,
+        // SDK paths of linted files whose syntax tree was materialized.
+        paths: new Map(),
+        // Lazily created on first JS type-service access so native-only runs
+        // skip adapter setup and loading TypeScript.
+        get adapter() {
+          return getAdapter();
+        },
+        hasAdapter: () => adapter !== undefined,
       };
       snapshots.set(projectPath, entry);
     }
@@ -448,7 +464,9 @@ export async function createTypeServices({ configs, files, root }) {
     };
     return {
       ...maps,
-      program: entry.adapter.program,
+      get program() {
+        return entry.adapter.program;
+      },
       emitDecoratorMetadata:
         !!entry.project.parsedCommandLine.options.emitDecoratorMetadata,
       experimentalDecorators:
@@ -491,19 +509,24 @@ export async function createTypeServices({ configs, files, root }) {
     const path = finished?.paths.get(file);
     if (path !== undefined) {
       finished.paths.delete(file);
-      finished.adapter.releaseFile(file, path);
+      if (finished.hasAdapter()) finished.adapter.releaseFile(file, path);
       releaseSourceFile(api, finished.snapshot.id, finished.project.id, path);
     }
     const count = remaining.get(project) - 1;
     remaining.set(project, count);
     if (count === 0) {
-      const stats = snapshots.get(project)?.adapter.lazyStats();
+      const closing = snapshots.get(project);
+      const stats = closing?.hasAdapter()
+        ? closing.adapter.lazyStats()
+        : undefined;
       if (stats !== undefined)
         lazyStats.push({ path: projectName(project), ...stats });
-      const symbols = snapshots.get(project)?.adapter.symbolStats();
+      const symbols = closing?.hasAdapter()
+        ? closing.adapter.symbolStats()
+        : undefined;
       if (symbols !== undefined)
         symbolStats.push({ path: projectName(project), ...symbols });
-      const snapshot = snapshots.get(project)?.snapshot;
+      const snapshot = closing?.snapshot;
       if (snapshot !== undefined) {
         if (profile === undefined) snapshot.dispose();
         else profile.phase("Project release", () => snapshot.dispose());

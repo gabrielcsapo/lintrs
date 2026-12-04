@@ -6,7 +6,7 @@ const source = new URL(import.meta.url).searchParams.get("sdk");
 if (source === null)
   throw new Error("The in-process client requires the pinned SDK path");
 const { combineTimingInfo, disabledTimingInfo, TimingCollector } = await import(
-  pathToFileURL(join(source, "api/timing.ts")).href
+  pathToFileURL(join(source, "api/timing.js")).href
 );
 const bindingPath = process.env.LINTRS_IN_PROCESS_BINDING;
 if (bindingPath === undefined || !isAbsolute(bindingPath))

@@ -20,6 +20,8 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { ensureCompiledSdk, tsrsSdkRoot } from "../host/type-services/sdk.mjs";
+
 const root = resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
 const option = name => {
@@ -192,6 +194,10 @@ for (const entry of readdirSync(deps)) {
   cpSync(join(deps, entry), join(outDir, "sdk/deps", entry));
   copied += 1;
 }
+
+// Pre-emit the pinned tsrs SDK into cache so local native runs load plain ESM
+// immediately without cold-start emission.
+ensureCompiledSdk(tsrsSdkRoot(root));
 
 const size = path => statSync(path).size;
 const dirSize = path =>

@@ -45,12 +45,7 @@ test("reusable workers preserve per-project types, options, and fixes", async t 
   });
   const result = spawnSync(
     process.execPath,
-    [
-      "--conditions=@typescript/source",
-      "--experimental-transform-types",
-      "--expose-gc",
-      join(import.meta.dirname, "worker.mjs"),
-    ],
+    ["--expose-gc", join(import.meta.dirname, "worker.mjs")],
     {
       cwd: root,
       input: tasks.map(task => JSON.stringify(task)).join("\n") + "\n",
