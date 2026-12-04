@@ -74,50 +74,59 @@ pub fn finalize(output: HostOutput) -> anyhow::Result<Vec<LintResult>> {
     Ok(results.concat())
 }
 
-fn source_comments(file_path: &Path, text: &str) -> anyhow::Result<Vec<Comment>> {
+/// A file's comments, or `None` if oxc rejects it: such a file gets ESLint's
+/// fatal parsing error, and none of its comments apply.
+fn source_comments(file_path: &Path, text: &str) -> anyhow::Result<Option<Vec<Comment>>> {
     let allocator = Allocator::default();
     if file_path
         .extension()
         .is_some_and(|extension| extension == "graphql")
     {
-        crate::languages::graphql::bridge::comments(text)
+        crate::languages::graphql::bridge::comments(text).map(Some)
     } else {
-        let parsed = Parser::new(&allocator, text, SourceType::from_path(file_path)?)
+        let mut source_type = SourceType::from_path(file_path)?;
+        // JS files parse with JSX enabled, as for the rules.
+        if source_type.is_javascript() {
+            source_type = source_type.with_jsx(true);
+        }
+        let parsed = Parser::new(&allocator, text, source_type)
             .with_options(ParseOptions {
                 allow_return_outside_function: true,
                 ..ParseOptions::default()
             })
             .parse();
         if !parsed.diagnostics.is_empty() {
-            bail!(
-                "cannot finalize {}: Oxc rejected the source",
-                file_path.display()
-            );
+            return Ok(None);
         }
-        Ok(parsed
-            .program
-            .comments
-            .iter()
-            .map(|comment| Comment {
-                value: text
-                    [comment.content_span().start as usize..comment.content_span().end as usize]
-                    .to_owned(),
-                kind: if comment.is_line() {
-                    CommentKind::Line
-                } else {
-                    CommentKind::Block
-                },
-                start: comment.span.start as usize,
-                end: comment.span.end as usize,
-            })
-            .collect())
+        Ok(Some(
+            parsed
+                .program
+                .comments
+                .iter()
+                .map(|comment| Comment {
+                    value: text[comment.content_span().start as usize
+                        ..comment.content_span().end as usize]
+                        .to_owned(),
+                    kind: if comment.is_line() {
+                        CommentKind::Line
+                    } else {
+                        CommentKind::Block
+                    },
+                    start: comment.span.start as usize,
+                    end: comment.span.end as usize,
+                })
+                .collect(),
+        ))
     }
 }
 
-/// A file's comments as ESLint `Comment` objects.
-fn comments_json(file_path: &Path, text: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+/// A file's comments as ESLint `Comment` objects; `None` if it does not parse.
+fn comments_json(file_path: &Path, text: &str) -> anyhow::Result<Option<Vec<serde_json::Value>>> {
     let index = LineIndex::with_js_line_terminators(text, true);
-    Ok(source_comments(file_path, text)?.into_iter().map(|comment| {
+    let Some(comments) = source_comments(file_path, text)? else {
+        return Ok(None);
+    };
+    Ok(Some(comments.into_iter().map(|comment| {
         let start = index.position(comment.start);
         let end = index.position(comment.end);
         serde_json::json!({
@@ -126,7 +135,7 @@ fn comments_json(file_path: &Path, text: &str) -> anyhow::Result<Vec<serde_json:
             "range": [index.utf16_offset(comment.start), index.utf16_offset(comment.end)],
             "loc": { "start": { "line": start.line, "column": start.column }, "end": { "line": end.line, "column": end.column } },
         })
-    }).collect())
+    }).collect()))
 }
 
 /// `--inline-comments`: file paths on stdin; for each file whose text has an
@@ -157,10 +166,13 @@ pub fn inline_comments_json(input: &str) -> anyhow::Result<String> {
                         let text = std::fs::read_to_string(path)
                             .with_context(|| format!("reading {}", path.display()))?;
                         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-                        if pattern.is_match(text) {
+                        // A file that does not parse has no inline configuration.
+                        if pattern.is_match(text)
+                            && let Some(comments) = comments_json(path, text)?
+                        {
                             found.push(serde_json::json!({
                                 "filePath": path,
-                                "comments": comments_json(path, text)?,
+                                "comments": comments,
                             }));
                         }
                     }
@@ -214,7 +226,10 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         &file.directive_prefixes
     };
     let comments = if may_have_directives(&file.text, extra_prefixes) {
-        source_comments(&file.file_path, &file.text)?
+        // Only files no JavaScript rule ran on can fail here (the others got
+        // their parsing error before): their native results stand, and
+        // without comments no directive applies to them.
+        source_comments(&file.file_path, &file.text)?.unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -444,12 +459,63 @@ mod tests {
         }
     }
 
+    /// A file only native rules ran on is not parsed by oxc before finalize;
+    /// if it does not parse, its results stand without directives.
+    #[test]
+    fn finalize_keeps_results_of_a_file_whose_comments_do_not_parse() {
+        let input = serde_json::json!({
+            "files": [{
+                "filePath": "native.ts",
+                "text": "// eslint-disable-next-line\nconst = ;\nvalue;\n",
+                "messages": [{
+                    "ruleId": "demo/rule",
+                    "severity": 2,
+                    "message": "native finding",
+                    "line": 3,
+                    "column": 1,
+                    "nodeType": null,
+                }],
+                "usedDeprecatedRules": [],
+                "skippedRules": [],
+                "noInlineConfig": false,
+                "reportUnusedDisableDirectives": 2,
+                "reportUnusedInlineConfigs": 0,
+            }],
+            "knownRules": ["demo/rule"],
+        });
+        let results = super::finalize(serde_json::from_value(input).unwrap()).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0]
+                .messages
+                .iter()
+                .map(|message| message.message.as_str())
+                .collect::<Vec<_>>(),
+            ["native finding"]
+        );
+    }
+
+    #[test]
+    fn inline_comments_skip_files_that_do_not_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken.js");
+        let jsx = dir.path().join("jsx.js");
+        fs::write(&broken, "/* eslint no-debugger: off */\nconst = ;\n").unwrap();
+        fs::write(&jsx, "/* eslint no-debugger: off */\nconst a = <div />;\n").unwrap();
+        let output =
+            super::inline_comments_json(&serde_json::to_string(&[&broken, &jsx]).unwrap()).unwrap();
+        let found: Vec<serde_json::Value> = serde_json::from_str(&output).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["filePath"], jsx.to_str().unwrap());
+    }
+
     #[test]
     fn comments_accept_top_level_returns_from_typescript_parser() {
         let comments = super::source_comments(
             std::path::Path::new("query.ts"),
             "if (!inputs.length) return; // guarded\nrun(inputs);",
         )
+        .unwrap()
         .unwrap();
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].value, " guarded");

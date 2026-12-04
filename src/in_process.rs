@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use tsrs_api::{Session, SessionOptions};
 
+mod raw_parse;
 #[cfg(feature = "typed-native")]
 mod typed;
 
@@ -740,6 +741,8 @@ pub unsafe extern "C" fn lintrs_napi_register_module_v1(env: Env, exports: Value
         method(env, exports, c"attachSession", attach_session)?;
         method(env, exports, c"nativeAbi", native_abi)?;
         method(env, exports, c"hostCommand", host_command)?;
+        method(env, exports, c"rawParse", raw_parse::start)?;
+        method(env, exports, c"rawTransferLayout", raw_parse::layout_json)?;
         Ok(exports)
     })
 }

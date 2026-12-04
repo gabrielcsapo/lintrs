@@ -402,55 +402,24 @@ test("oxlint-disable comments are ignored like ESLint", async t => {
   assert.equal(result.suppressedMessages.length, 0);
 });
 
-// oxlint picks its own output format from the environment (an AI agent,
-// GITHUB_ACTIONS, else its default), and its default and GitHub formats print
-// a "Found … / Finished in …" summary even with --silent. Run as a plain
-// terminal and as GitHub Actions: stdout must still be exactly lintrs' JSON.
-// Agent detection is switched off with empty values, which oxlint treats as
-// unset, so this does not pass vacuously when the tests run under an agent.
-test("oxlint's own output never reaches stdout, whatever environment it detects", t => {
-  const f = fixture(t, {
-    rules: { "no-debugger": "error" },
-    source: "debugger;\n",
-  });
-  const noAgent = Object.fromEntries(
-    [
-      "AI_AGENT",
-      "CLAUDECODE",
-      "CLAUDE_CODE",
-      "REPL_ID",
-      "GEMINI_CLI",
-      "CODEX_SANDBOX",
-      "CODEX_THREAD_ID",
-      "COPILOT_CLI",
-      "OPENCODE",
-      "JUNIE_DATA",
-      "JUNIE_SHIM_PATH",
-      "CURSOR_AGENT",
-    ].map(name => [name, ""]),
-  );
-  for (const environment of [
-    { ...noAgent, GITHUB_ACTIONS: "" },
-    { ...noAgent, GITHUB_ACTIONS: "true" },
-  ]) {
-    const actual = run(f, [], environment);
-    assert.equal(actual.status, 1, actual.stderr);
-    assert.doesNotMatch(actual.stdout, /Finished in|warnings and/u);
-    assert.equal(
-      JSON.parse(actual.stdout)[0].messages[0].ruleId,
-      "no-debugger",
-    );
-  }
-});
-
-test("invalid syntax fails the run rather than returning a partial result", t => {
+test("invalid syntax is the file's fatal parsing error, as in ESLint", t => {
   const f = fixture(t, {
     rules: { "no-debugger": "error" },
     source: "const = ;",
   });
   const result = run(f);
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /incomplete/u);
+  assert.equal(result.status, 1, result.stderr);
+  const [file] = JSON.parse(result.stdout);
+  assert.equal(file.fatalErrorCount, 1);
+  assert.deepEqual(
+    file.messages.map(({ ruleId, fatal, line, column }) => ({
+      ruleId,
+      fatal,
+      line,
+      column,
+    })),
+    [{ ruleId: null, fatal: true, line: 1, column: 7 }],
+  );
 });
 
 test("a run leaves nothing in the temporary directory, whether it succeeds or fails", t => {
@@ -461,8 +430,11 @@ test("a run leaves nothing in the temporary directory, whether it succeeds or fa
     source: "const clean = 1;\n",
   });
   const broken = fixture(t, {
-    rules: { "no-debugger": "error" },
-    source: "const = ;",
+    rules: {},
+    source: "const broken = 1;\n",
+    extraConfig: `{plugins: {broken: {rules: {fail: {meta: {schema: []},
+      create() { return {Program() { throw new Error('rule failed'); }}; }}}}},
+      rules: {'broken/fail': 'error'}}`,
   });
   const environment = { TMPDIR: temporary, TMP: temporary, TEMP: temporary };
   const passed = run(clean, [], environment);
@@ -475,7 +447,7 @@ test("a run leaves nothing in the temporary directory, whether it succeeds or fa
 test("each file gets a new rule context that keeps answering for its own file", async t => {
   // A context kept past its file still reports that file's options and id,
   // and report works when destructured, as in ESLint. (Its sourceCode is
-  // oxlint's, which always describes the file being linted, so a context
+  // the runtime's, which always describes the file being linted, so a context
   // kept past its file does not keep its file's source.)
   const f = fixture(t, {
     rules: {},

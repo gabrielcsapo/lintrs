@@ -84,7 +84,7 @@ test(
     );
 
     // Install the tarballs. Prefer `npm install --offline` so the eslint /
-    // oxlint / typescript dependencies resolve from the npm cache; when the
+    // eslint / typescript dependencies resolve from the npm cache; when the
     // cache cannot satisfy them (e.g. an older lockfile version range), fall
     // back to symlinking this checkout's node_modules.
     let installed = command(

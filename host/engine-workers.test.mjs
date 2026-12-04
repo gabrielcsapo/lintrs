@@ -94,26 +94,6 @@ test("missing typed services fail explicitly without an ESLint fallback", t => {
   assert.equal(result.stdout, "");
 });
 
-test("parser thread overrides preserve diagnostics and reject invalid budgets", t => {
-  const f = fixture(t, {
-    rules: { "no-debugger": "error" },
-    source: "debugger;\n",
-  });
-  const baseline = run(f, [], { LINTRS_OXLINT_THREADS: undefined });
-  assert.equal(baseline.status, 1, baseline.stderr);
-  const override = run(f, [], { LINTRS_OXLINT_THREADS: "2" });
-  assert.equal(override.status, 1, override.stderr);
-  assert.deepEqual(JSON.parse(override.stdout), JSON.parse(baseline.stdout));
-  for (const value of ["0", "-1", "1.5", "fast"]) {
-    const invalid = run(f, [], { LINTRS_OXLINT_THREADS: value });
-    assert.equal(invalid.status, 2, invalid.stderr);
-    assert.match(
-      invalid.stderr,
-      /LINTRS_OXLINT_THREADS must be a positive integer/u,
-    );
-  }
-});
-
 test("a failed callback stops later files without publishing partial results", t => {
   const f = fixture(t, {
     rules: {},

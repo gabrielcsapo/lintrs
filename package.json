@@ -27,7 +27,6 @@
   },
   "dependencies": {
     "eslint": "^9.39.5",
-    "oxlint": "1.96.0",
     "typescript": "~5.9.3"
   },
   "devDependencies": {

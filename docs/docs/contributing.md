@@ -2,7 +2,7 @@
 
 ## Build from source
 
-Needs Node ≥ 24 and Rust 1.96 (pinned by `rust-toolchain.toml`; `rustup`
+Needs Node ≥ 24 and Rust 1.99 (pinned by `rust-toolchain.toml`; `rustup`
 picks it up).
 
 ```sh
@@ -44,6 +44,7 @@ npm run dist
 ```sh
 cargo test --locked -p lintrs
 cargo test --locked -p tsrs_api           # vendored tsrs_api, including lintrs' extensions
+npm run build:native                      # JavaScript rules need lib/liblintrs.node
 npm run test:host   # `pretest:host` runs `cargo build --locked` first
 ```
 
@@ -52,6 +53,14 @@ suggestions, suppressions and UTF-16 locations. Guards keep ESLint's lint
 engine and the JS TypeScript checker out of the native host. The `lintrs_`
 tests in `vendor/tsrs_api` cover the query, symbol-index and
 checker-lifecycle extensions.
+
+## The vendored oxlint runtime
+
+`vendor/oxlint-runtime` is oxlint's JS plugin runtime (the code that runs
+ESLint rules over oxc's AST), bundled from oxc's sources at the release the
+oxc crates in `Cargo.toml` come from. lintrs's Rust parses each file into the
+memory the runtime reads (`src/raw_transfer.rs`), so the two must stay on the
+same oxc release. Its README covers how to update both together.
 
 ## The vendored tsrs_api
 
@@ -75,14 +84,6 @@ LINTRS_TYPED_NATIVE=1 LINTRS_IN_PROCESS_BINDING="$PWD/target/lintrs-native/lib/l
 LINTRS_BINARY="$PWD/target/lintrs-native/bin/lintrs" LINTRS_TEST_BINARY="$PWD/target/lintrs-native/bin/lintrs" \
 LINTRS_LAZY_OBJECTS=1 LINTRS_LAZY_PREFETCH=1 LINTRS_ADAPTIVE_FACTS=1 \
 npm run test:host
-```
-
-Running the tests from an AI coding agent? oxlint changes its own output
-when it detects one (`CLAUDECODE`, `AI_AGENT` and similar), which can hide
-failures CI sees. Clear those variables to test as CI and users run lintrs:
-
-```sh
-AI_AGENT= CLAUDECODE= CLAUDE_CODE= npm run test:host
 ```
 
 ## Docs

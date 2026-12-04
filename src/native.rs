@@ -343,7 +343,7 @@ pub(crate) fn profiler_registered(registered: bool) {
     if registered {
         PROFILERS.fetch_add(1, Ordering::AcqRel);
     } else {
-        let _ = PROFILERS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        let _ = PROFILERS.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
             count.checked_sub(1)
         });
     }

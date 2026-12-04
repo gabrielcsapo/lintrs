@@ -1,18 +1,10 @@
-import {
-  lstatSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
+import { nativeBinding } from "./native/home.mjs";
 import { loadConfig } from "./config.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
 import { createGraphQLHost } from "./graphql.mjs";
@@ -35,6 +27,7 @@ const eslintRequire = createRequire(require.resolve("eslint"));
 const standardGlobals = eslintRequire("../conf/globals.js");
 const configuredGlobals = new WeakMap();
 const { SourceCode } = require("eslint");
+// One registration of each rule registry with the runtime, per thread.
 const registrations = new Map();
 const ruleIdentities = new WeakMap();
 let nextRuleIdentity = 0;
@@ -211,9 +204,9 @@ function deprecatedRules(config, rules) {
 }
 
 // Where oxlint's AST differs from what ESLint's rules and code-path analysis
-// expect. Only two places, both checked against oxlint's deserializer
-// (dist/lint.js), so most files need no walk, which would also make oxlint
-// deserialize every node:
+// expect. Only two places, both checked against the runtime's deserializer
+// (vendor/oxlint-runtime/runtime.js), so most files need no walk, which would
+// also make the runtime deserialize every node:
 // - `declare module "x";` has no `body` key; the code-path traverser needs
 //   absent children to be null. TypeScript only allows these at the top level.
 // - typescript-eslint's rules read an enum's `members`, an alias of
@@ -242,6 +235,88 @@ function normalizeVisitorFields(sourceCode, text) {
     }
   };
   visit(sourceCode.ast);
+}
+
+// oxlint's JS plugin runtime (vendor/oxlint-runtime) and lintrs's binding,
+// whose Rust parses files into the raw-transfer buffers the runtime reads
+// (src/raw_transfer.rs). Loaded on first use, once per thread, and checked to
+// agree on the memory layout: the runtime is built for one oxc release, and
+// the binding must lay the AST out as that release does.
+let jsRuntime;
+async function loadJsRuntime() {
+  if (jsRuntime !== undefined) return jsRuntime;
+  const missing = reason =>
+    new Error(
+      `JavaScript rules need lintrs's native binding (lib/liblintrs.node), ` +
+        `which npm installs and release archives include; in a checkout, ` +
+        `run npm run build:native. ${reason}`,
+    );
+  let path = process.env.LINTRS_IN_PROCESS_BINDING;
+  if (path === undefined)
+    try {
+      path = nativeBinding();
+    } catch (cause) {
+      throw missing(cause.message);
+    }
+  if (!isAbsolute(path))
+    throw new Error(
+      "LINTRS_IN_PROCESS_BINDING must name an absolute .node file",
+    );
+  if (!existsSync(path)) throw missing(`${path} does not exist.`);
+  const binding = require(path);
+  if (typeof binding.rawParse !== "function")
+    throw new Error(
+      `${path} cannot parse for JavaScript rules; rebuild it with npm run build:native`,
+    );
+  const runtime = await import("../vendor/oxlint-runtime/runtime.js");
+  const { oxc, constants } = JSON.parse(binding.rawTransferLayout());
+  const mismatched = Object.entries(constants)
+    .filter(([name, value]) => runtime[name] !== value)
+    .map(([name, value]) => `${name} ${value} != ${runtime[name]}`);
+  if (mismatched.length > 0)
+    throw new Error(
+      `${path} (oxc ${oxc}) lays out ASTs differently than the vendored ` +
+        `oxlint runtime reads them: ${mismatched.join(", ")}`,
+    );
+  jsRuntime = { binding, runtime };
+  return jsRuntime;
+}
+
+// JavaScript parsers (espree, ESLint's default, and the parsers built on it
+// or on Babel's) reject a file with an early error, such as a redeclared
+// `let` or `break` outside a loop, so ESLint reports a parsing error for it.
+// typescript-eslint's parser leaves them to TypeScript's checker and to
+// rules, so ESLint lints such a file.
+function reportsEarlyErrors(config) {
+  const name = config.languageOptions?.parser?.meta?.name;
+  return (
+    name !== "typescript-eslint/parser" && name !== "@typescript-eslint/parser"
+  );
+}
+
+// ESLint's result for a file its parser rejects: the fatal parsing error and
+// nothing else, since no rule or directive applies.
+function parseFailure(filePath, config, rules, message, location = {}) {
+  return {
+    filePath,
+    text: readFileSync(filePath, "utf8").replace(/^\uFEFF/u, ""),
+    messages: [
+      {
+        ruleId: null,
+        severity: 2,
+        message,
+        ...location,
+        nodeType: null,
+        fatal: true,
+      },
+    ],
+    usedDeprecatedRules: deprecatedRules(config, rules),
+    noInlineConfig: false,
+    reportUnusedDisableDirectives: 0,
+    reportUnusedInlineConfigs: 0,
+    skippedRules: [],
+    parseFailed: true,
+  };
 }
 
 export function discoverFiles(paths, configs) {
@@ -277,35 +352,15 @@ export function selectFiles(paths, configs, { allowEmpty = false } = {}) {
   return files;
 }
 
-export async function runHost(options) {
-  // oxlint reads its configuration from a file; it lives in a directory of
-  // its own for the run and is removed when the run ends, failed or not.
-  const directory = mkdtempSync(join(tmpdir(), "lintrs-host-"));
-  try {
-    return await lint(directory, options);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
-async function lint(
-  directory,
-  {
-    configPath,
-    paths,
-    quiet = false,
-    requireNative = false,
-    services,
-    loadedConfig,
-    inlineOverrides,
-  },
-) {
-  const version = require("oxlint/package.json").version;
-  if (version !== "1.96.0") {
-    throw new Error(
-      `The compatibility adapter supports Oxlint 1.96.0; found ${version}`,
-    );
-  }
+export async function runHost({
+  configPath,
+  paths,
+  quiet = false,
+  requireNative = false,
+  services,
+  loadedConfig,
+  inlineOverrides,
+}) {
   const profile = profiler();
   const {
     configs: baseConfigs,
@@ -352,7 +407,6 @@ async function lint(
   const scriptFiles = files.filter(file => !file.endsWith(".graphql"));
   const graphqlFiles = files.filter(file => file.endsWith(".graphql"));
   const registrationId = registrationFor(rules);
-  const configFile = join(directory, "oxlint.json");
   const output = [];
   const failures = [];
   let current;
@@ -370,8 +424,8 @@ async function lint(
     const name = `r${index}`;
     ruleNames.set(name, id);
     // ESLint gives each rule a new context for every file. Its constant part
-    // lives on a prototype built once per oxlint context (oxlint keeps one per
-    // rule for the run); each file's context is a bare object over it, with
+    // lives on a prototype built once per runtime context (the runtime keeps
+    // one per rule); each file's context is a bare object over it, with
     // the file's and the rule's values in one slot the getters read, so a
     // context kept past its file still answers for that file.
     let prototype;
@@ -383,8 +437,8 @@ async function lint(
         const severity = setting?.[0] ?? 0;
         if (severity === 0 || (quiet && severity === 1)) return {};
         if (!current.normalized) {
-          // oxlint releases the file's buffer once its rules ran; keep the
-          // text it decodes from it rather than reading the file again.
+          // The file's buffer is reused once its rules ran; keep the text
+          // the runtime decodes from it rather than reading the file again.
           current.text = context.sourceCode.text;
           normalizeVisitorFields(context.sourceCode, current.text);
           applyInlineGlobals(context.sourceCode, current.config);
@@ -510,20 +564,6 @@ async function lint(
       },
     };
   }
-  const pluginName =
-    registrations.get(registrationId)?.name ??
-    `lintrs_rules_${registrations.size}`;
-  writeFileSync(
-    configFile,
-    JSON.stringify({
-      plugins: [],
-      categories: { correctness: "off" },
-      jsPlugins: [{ name: pluginName, specifier: import.meta.filename }],
-      rules: Object.fromEntries(
-        [...ruleNames.keys()].map(name => [`${pluginName}/${name}`, "error"]),
-      ),
-    }),
-  );
   const nativeSpecsFor = createNativeRulePreparer(nativeRules, { quiet });
   const nativeMessagesFor = (filePath, config, position, jsSkipped) => {
     const { specs, libraries } = nativeSpecsFor(config);
@@ -593,7 +633,7 @@ async function lint(
       const severity = setting[0] ?? 0;
       return severity > 0 && (!quiet || severity === 2);
     });
-  // Files whose enabled rules are all native skip the oxlint runtime
+  // Files whose enabled rules are all native skip the JS plugin runtime
   // entirely; they are linted through the native session after it.
   let jsFiles = scriptFiles.filter(file =>
     hasEnabledJsRules(configs.getConfig(file)),
@@ -602,9 +642,10 @@ async function lint(
     file => !hasEnabledJsRules(configs.getConfig(file)),
   );
   // Resolve every native rule library now, building local crates, before
-  // oxlint allocates its raw-transfer buffers: a build forks cargo, which
-  // Linux refuses (ENOMEM) once the host holds those buffers. Resolution is
-  // cached, so the per-file lookups during linting reuse these results.
+  // the parser allocates its raw-transfer buffers: a build forks cargo,
+  // which Linux refuses (ENOMEM) while the host holds those buffers.
+  // Resolution is cached, so the per-file lookups during linting reuse these
+  // results.
   if (nativeRules.size > 0)
     for (const file of scriptFiles) nativeSpecsFor(configs.getConfig(file));
 
@@ -626,116 +667,97 @@ async function lint(
     const message = services.projectServiceError?.(filePath);
     if (message === undefined) continue;
     unparsed.add(filePath);
-    const config = configs.getConfig(filePath);
-    output.push({
-      filePath,
-      text: readFileSync(filePath, "utf8").replace(/^\uFEFF/u, ""),
-      messages: [
-        {
-          ruleId: null,
-          severity: 2,
-          // No line or column, as in ESLint.
-          message,
-          nodeType: null,
-          fatal: true,
-        },
-      ],
-      usedDeprecatedRules: deprecatedRules(config, rules),
-      noInlineConfig: false,
-      reportUnusedDisableDirectives: 0,
-      reportUnusedInlineConfigs: 0,
-      skippedRules: [],
-      parseFailed: true,
-    });
+    // No line or column, as in ESLint.
+    output.push(
+      parseFailure(filePath, configs.getConfig(filePath), rules, message),
+    );
   }
   if (unparsed.size > 0) {
     jsFiles = jsFiles.filter(file => !unparsed.has(file));
     nativeOnlyFiles = nativeOnlyFiles.filter(file => !unparsed.has(file));
   }
-  const oxlintRoot = dirname(require.resolve("oxlint/package.json"));
-  const bindings = await import(
-    pathToFileURL(join(oxlintRoot, "dist/bindings.js")).href
-  );
-  const host = await import(
-    pathToFileURL(join(oxlintRoot, "dist/lint.js")).href
-  );
-  const workspaces = await import(
-    pathToFileURL(join(oxlintRoot, "dist/workspace.js")).href
-  );
-  const loadPlugin = async (_url, _name, _alias, workspace) => {
-    try {
-      let registered = registrations.get(registrationId);
-      if (registered === undefined) {
-        const dispatchers = Object.fromEntries(
-          Object.entries(wrappedRules).map(([name, rule]) => [
-            name,
-            dispatcherFor(name, rule.meta),
-          ]),
-        );
-        registered = host.o(
-          { rules: dispatchers },
-          pluginName,
-          true,
-          workspace,
-        );
-        registrations.set(registrationId, registered);
-      }
-      for (const [index, name] of registered.ruleNames.entries())
-        registeredIds.set(registered.offset + index, ruleNames.get(name));
-      return JSON.stringify({ Success: registered });
-    } catch (error) {
-      failures.push(error);
-      return JSON.stringify({ Failure: String(error) });
+  // JavaScript rules run in oxlint's JS plugin runtime, on ASTs that lintrs's
+  // Rust parses into the runtime's raw-transfer buffers.
+  const { binding, runtime } =
+    jsFiles.length === 0 ? {} : await loadJsRuntime();
+  if (jsFiles.length > 0) {
+    let registered = registrations.get(registrationId);
+    if (registered === undefined) {
+      const dispatchers = Object.fromEntries(
+        Object.entries(wrappedRules).map(([name, rule]) => [
+          name,
+          dispatcherFor(name, rule.meta),
+        ]),
+      );
+      registered = runtime.registerPlugin(
+        { rules: dispatchers },
+        `lintrs_rules_${registrations.size}`,
+        true,
+        null,
+      );
+      registrations.set(registrationId, registered);
     }
-  };
-  const lintFileBody = (
-    filePath,
-    bufferId,
-    buffer,
-    ids,
-    options,
-    settings,
-    _globals,
-    // lintrs times rules itself (TIMING); oxlint's own timings stay off.
-    _collectTimings,
-    workspace,
-  ) => {
-    if (failures.length > 0)
-      return JSON.stringify({
-        Failure: { message: "Compatibility host already failed" },
-      });
+    for (const [index, name] of registered.ruleNames.entries())
+      registeredIds.set(registered.offset + index, ruleNames.get(name));
+    // Rules read their options from lintrs's context (`setting.slice(1)`),
+    // so the runtime's options table holds only its default entry.
+    runtime.setOptions(
+      JSON.stringify({
+        options: [[]],
+        ruleIds: [0],
+        cwd: process.cwd(),
+        workspaceUri: null,
+      }),
+    );
+  }
+  const runtimeIds = [...registeredIds.keys()];
+  // `parsed` is `[bufferId, buffer]`, or the file's parsing error as JSON.
+  const lintFileBody = (filePath, parsed) => {
     const config = configs.getConfig(filePath);
-    if (config === undefined) return null;
-    if (config.processor !== undefined) {
-      const message = `Processors are not implemented by the compatibility host: ${filePath}`;
-      failures.push(new Error(message));
-      return JSON.stringify({ Failure: { message } });
+    if (config.processor !== undefined)
+      throw new Error(
+        `Processors are not implemented by the compatibility host: ${filePath}`,
+      );
+    if (typeof parsed === "string") {
+      // ESLint reports a file its parser rejects and lints the rest.
+      const { message, line, column } = JSON.parse(parsed);
+      const failure = parseFailure(
+        filePath,
+        config,
+        rules,
+        `Parsing error: ${message}`,
+        { line, column },
+      );
+      lastFileBytes = failure.text.length;
+      output.push(failure);
+      services?.finish?.(filePath);
+      return;
     }
+    const [bufferId, buffer] = parsed;
     current = { config, filePath, reports: [] };
     const order = new Map(
       Object.keys(config.rules ?? {}).map((id, index) => [id, index]),
     );
-    const ordered = [...ids]
-      .map((id, index) => ({
-        id,
-        options: options[index],
-        original: registeredIds.get(id),
-      }))
-      .filter(rule => {
-        const severity = config.rules?.[rule.original]?.[0] ?? 0;
+    const enabled = runtimeIds
+      .filter(id => {
+        const severity = config.rules?.[registeredIds.get(id)]?.[0] ?? 0;
         return severity > 0 && (!quiet || severity === 2);
       })
-      .sort((a, b) => order.get(a.original) - order.get(b.original));
-    const result = host.n(
+      .sort(
+        (a, b) =>
+          order.get(registeredIds.get(a)) - order.get(registeredIds.get(b)),
+      );
+    const result = runtime.lintFile(
       filePath,
       bufferId,
       buffer,
-      ordered.map(rule => rule.id),
-      ordered.map(rule => rule.options),
+      enabled,
+      enabled.map(() => 0),
       JSON.stringify(config.settings ?? {}),
       globalsForConfig(config),
+      // lintrs times rules itself (TIMING); the runtime's timings stay off.
       false,
-      workspace,
+      null,
     );
     if (result !== null) {
       const response = JSON.parse(result);
@@ -749,7 +771,7 @@ async function lint(
         current.diagnostics = diagnostics;
       }
     }
-    // The text oxlint decoded for the file's rules, if any ran.
+    // The text the runtime decoded for the file's rules, if any ran.
     const text = (current.text ?? readFileSync(filePath, "utf8")).replace(
       /^\uFEFF/u,
       "",
@@ -823,9 +845,6 @@ async function lint(
     });
     services?.finish?.(filePath);
     current = undefined;
-    return result !== null && JSON.parse(result).Failure !== undefined
-      ? result
-      : null;
   };
   // LINTRS_TRACE: one span per file, with each rule's time on it and the
   // process's memory once the file finished.
@@ -862,55 +881,48 @@ async function lint(
             trace.end(span, attributes);
           }
         };
-  const parserThreads = process.env.LINTRS_OXLINT_THREADS ?? "1";
-  if (!Number.isSafeInteger(Number(parserThreads)) || Number(parserThreads) < 1)
-    throw new Error("LINTRS_OXLINT_THREADS must be a positive integer");
-  const args = [
-    "--threads",
-    parserThreads,
-    "-c",
-    configFile,
-    "--silent",
-    // stdout carries lintrs' results, so oxlint must print nothing. --silent
-    // only drops diagnostics: oxlint's default and GitHub formats still print
-    // "Found … / Finished in …", and it picks its format from the
-    // environment (agent, GITHUB_ACTIONS, else default). The unix format
-    // prints neither a summary nor, with --silent, a problem count.
-    "--format",
-    "unix",
-    "--disable-nested-config",
-    "--no-ignore",
-    ...jsFiles,
-  ];
-  let success;
   if (activeRules !== undefined)
     throw new Error("Concurrent host runs require separate workers");
   activeRules = wrappedRules;
+  let parser;
   try {
-    success =
-      jsFiles.length === 0 ||
-      (await bindings.r(
-        args,
-        loadPlugin,
-        options => {
-          host.u(options);
-          return null;
-        },
-        (...args) => {
-          try {
-            return lintFile(...args);
-          } catch (error) {
-            const message = `${args[0]}: ${String(error)}`;
-            failures.push(new Error(message, { cause: error }));
-            return JSON.stringify({ Failure: { message } });
-          }
-        },
-        async workspace => workspaces.createWorkspace(workspace),
-        workspace => workspaces.destroyWorkspace(workspace),
-        () => undefined,
-      ));
+    if (jsFiles.length > 0) {
+      // Parsing starts at once, on a background thread, in this order; each
+      // file's buffer is reused once the next one is taken.
+      // Each file parses as a module or a script as its configured
+      // `sourceType` says, as in ESLint.
+      parser = binding.rawParse(
+        JSON.stringify(
+          jsFiles.map(path => {
+            const config = configs.getConfig(path);
+            return {
+              path,
+              sourceType: config.languageOptions?.sourceType ?? null,
+              earlyErrors: reportsEarlyErrors(config),
+            };
+          }),
+        ),
+      );
+      for (const filePath of jsFiles) {
+        const parsed = parser.next();
+        try {
+          lintFile(filePath, parsed);
+        } catch (error) {
+          failures.push(
+            new Error(`${filePath}: ${String(error)}`, { cause: error }),
+          );
+        }
+        // A failed file fails the run: lint no further.
+        if (failures.length > 0) break;
+      }
+    }
   } finally {
     activeRules = undefined;
+    // Stops the parser threads and frees the buffers the runtime no longer
+    // holds, failed run or not; it holds every buffer it was sent until
+    // told otherwise.
+    parser?.close();
+    if (runtime !== undefined) runtime.buffers.length = 0;
   }
   if (failures.length > 0)
     throw new AggregateError(failures, "Compatibility host failed", {
@@ -971,10 +983,6 @@ async function lint(
       }
     }
   }
-  if (!success)
-    throw new Error(
-      "The Rust parser or host rejected an input; the lint run is incomplete",
-    );
   if (output.length !== files.length)
     throw new Error(
       `Incomplete host run: ${output.length} of ${files.length} files`,
@@ -988,8 +996,6 @@ async function lint(
       return 0;
     }),
     knownRules,
-    engine: "oxlint-js-compat",
-    oxlintVersion: version,
     root,
   };
 }

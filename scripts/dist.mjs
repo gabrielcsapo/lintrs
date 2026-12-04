@@ -92,6 +92,18 @@ cpSync(join(root, "host"), join(staging, "host"), {
     !source.includes(`${join("host", ".fixture")}`) &&
     !source.includes(`${join("host", ".workspace")}`),
 });
+// oxlint's JS plugin runtime, which host/engine.mjs imports from
+// ../vendor/oxlint-runtime; the build inputs stay in the repository.
+for (const file of [
+  "runtime.js",
+  "LICENSE",
+  "THIRD-PARTY-LICENSES.md",
+  "README.md",
+])
+  cpSync(
+    join(root, "vendor/oxlint-runtime", file),
+    join(staging, "vendor/oxlint-runtime", file),
+  );
 cpSync(sdk, join(staging, "tsrs-sdk"), {
   recursive: true,
   filter: source =>
@@ -101,16 +113,6 @@ cpSync(sdk, join(staging, "tsrs-sdk"), {
 cpSync(join(tsrs, "LICENSE"), join(staging, "tsrs-sdk/LICENSE"));
 
 command("npm", ["ci", "--omit=dev", "--ignore-scripts"], { cwd: staging });
-const binding = join(
-  staging,
-  "node_modules",
-  `@oxlint/binding-${process.platform}-${process.arch}${process.platform === "linux" ? "-gnu" : process.platform === "win32" ? "-msvc" : ""}`,
-);
-if (!existsSync(join(binding, "package.json")))
-  throw new Error(
-    `The oxlint platform binding is missing at ${binding}; ` +
-      "re-run without --ignore-scripts if optional dependencies were skipped",
-  );
 
 const tarball = join(root, "dist", `${name}.tar.gz`);
 rmSync(tarball, { force: true });

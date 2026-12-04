@@ -117,10 +117,9 @@ direct interleaved comparison with byte-identical diagnostics.
 
 A separate [parser-thread comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/parser-threads/README.md)
 found that the single JavaScript worker also paid for excess parser threads.
-The default is now one parser thread per worker; an explicit
-`LINTRS_OXLINT_THREADS` override remains available for parser-heavy workloads.
-This reduces CPU and parser-buffer costs without changing the type-answer
-conversion described above.
+The default became one parser thread per worker. lintrs has since replaced
+oxlint's lint loop with a parser thread of its own, which parses ahead of
+the rules (see [How it works](/guide/architecture)).
 
 A [response-ordering comparison](https://github.com/gabrielcsapo/lintrs/blob/main/docs/bench/response-order/README.md)
 addresses repeated map rebuilding inside checker responses. Already ordered

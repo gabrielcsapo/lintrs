@@ -1,5 +1,6 @@
 // Stages and packs the lintrs npm packages for the CURRENT platform:
-//   dist/npm/lintrs/            the JS host + tsrs SDK + bin/lintrs.js launcher
+//   dist/npm/lintrs/            the JS host + oxlint's JS plugin runtime +
+//                               tsrs SDK + bin/lintrs.js launcher
 //   dist/npm/@lintrs/<target>/  the Rust binary, dylibs and .node binding
 //   dist/npm/@lintrs/sdk-<target>/  the rule-crate SDK (sdk/deps) for this target
 //   dist/npm/@lintrs/sdk/       opt-in SDK installer (optional platform deps)
@@ -96,6 +97,18 @@ cpSync(join(root, "host"), join(main, "host"), {
     !source.includes(`${join("host", ".fixture")}`) &&
     !source.includes(`${join("host", ".workspace")}`),
 });
+// oxlint's JS plugin runtime, which host/engine.mjs imports from
+// ../vendor/oxlint-runtime; the build inputs stay in the repository.
+for (const file of [
+  "runtime.js",
+  "LICENSE",
+  "THIRD-PARTY-LICENSES.md",
+  "README.md",
+])
+  cpSync(
+    join(root, "vendor/oxlint-runtime", file),
+    join(main, "vendor/oxlint-runtime", file),
+  );
 cpSync(sdk, join(main, "tsrs-sdk"), {
   recursive: true,
   filter: source =>
@@ -125,10 +138,17 @@ writeFileSync(
         "./native": "./host/native/index.mjs",
         "./package.json": "./package.json",
       },
-      files: ["bin", "host", "tsrs-sdk", "LICENSE", "NOTICE", "README.md"],
+      files: [
+        "bin",
+        "host",
+        "vendor",
+        "tsrs-sdk",
+        "LICENSE",
+        "NOTICE",
+        "README.md",
+      ],
       dependencies: {
         eslint: manifest.dependencies.eslint,
-        oxlint: manifest.dependencies.oxlint,
         typescript: manifest.dependencies.typescript,
       },
       optionalDependencies: {

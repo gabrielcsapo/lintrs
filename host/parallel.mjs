@@ -1,11 +1,9 @@
 // The main thread and the workers each lint a slice of the files, resolving
 // their own file configurations, and share one type-checker session.
 // Native libraries build at the preparation barrier, before parsing.
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, flushCompileCache } from "node:module";
-import { availableParallelism, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { availableParallelism } from "node:os";
+import { resolve } from "node:path";
 import {
   isMainThread,
   parentPort,
@@ -44,17 +42,6 @@ export function workerCount(files, concurrency, cpus = availableParallelism()) {
 }
 
 async function lintFiles(options) {
-  if (options.parserBinding !== undefined) {
-    const previous = process.env.NAPI_RS_NATIVE_LIBRARY_PATH;
-    process.env.NAPI_RS_NATIVE_LIBRARY_PATH = options.parserBinding;
-    try {
-      await import(options.parserLoader);
-    } finally {
-      if (previous === undefined)
-        delete process.env.NAPI_RS_NATIVE_LIBRARY_PATH;
-      else process.env.NAPI_RS_NATIVE_LIBRARY_PATH = previous;
-    }
-  }
   const { runHost } = await import("./engine.mjs");
   const { finalizeHost } = await import("./results.mjs");
   return finalizeHost(
@@ -177,15 +164,13 @@ export async function lint({
         scopeConfig(loadedConfig, files),
       ) ?? scopeConfig(loadedConfig, files)),
     });
-  let scratch;
   let owner;
   const threads = [];
   try {
-    scratch = mkdtempSync(join(tmpdir(), "lintrs-workers-"));
     const env = { ...process.env };
     // Locating the tsrs SDK in a source checkout runs rustc and cargo. Do it
-    // once here, before any worker allocates oxlint's raw-transfer buffers in
-    // this shared process (a later fork would fail with ENOMEM on Linux).
+    // once here, before any worker allocates raw-transfer buffers in this
+    // shared process (a later fork would fail with ENOMEM on Linux).
     if (env.LINTRS_TSRS_SDK === undefined)
       try {
         env.LINTRS_TSRS_SDK = tsrsSdkRoot(process.cwd());
@@ -200,24 +185,6 @@ export async function lint({
       owner = binding.createSession(process.cwd());
       env.LINTRS_SHARED_SESSION = owner.share();
     }
-    if (env.LINTRS_OXLINT_THREADS === undefined)
-      env.LINTRS_OXLINT_THREADS = "1";
-    const oxlintRequire = createRequire(require.resolve("oxlint/package.json"));
-    const bindingName = {
-      darwin: `darwin-${process.arch}`,
-      linux: `linux-${process.arch}-gnu`,
-      win32: `win32-${process.arch}-msvc`,
-    }[process.platform];
-    if (bindingName === undefined)
-      throw new Error(
-        `lintrs workers are not supported on ${process.platform}`,
-      );
-    const parserBinding = oxlintRequire.resolve(
-      `@oxlint/binding-${bindingName}`,
-    );
-    const parserLoader = pathToFileURL(
-      join(dirname(require.resolve("oxlint/package.json")), "dist/bindings.js"),
-    ).href;
     // Workers need the parent's compiled configuration before it exits.
     flushCompileCache();
     const slices = Array.from({ length: workers }, (_, index) =>
@@ -229,23 +196,16 @@ export async function lint({
     // The main thread lints the first slice itself: it has loaded the
     // configuration already, so one thread fewer loads it again and holds a
     // copy of it, its plugins and their caches.
-    const running = slices.slice(1).map((slice, index) => {
-      const parserCopy = join(scratch, `oxlint-${index}.node`);
-      copyFileSync(parserBinding, parserCopy);
-      return runWorker(
-        {
-          configPath,
-          quiet,
-          requireNative,
-          files: slice,
-          parserBinding: parserCopy,
-          parserLoader,
-        },
-        env,
-        threads,
-        profiles,
+    const running = slices
+      .slice(1)
+      .map(slice =>
+        runWorker(
+          { configPath, quiet, requireNative, files: slice },
+          env,
+          threads,
+          profiles,
+        ),
       );
-    });
     // Prepared while the workers load their configuration.
     const own = await prepare(loadedConfig, slices[0], quiet, profile);
     const preparations = await Promise.all(running.map(item => item.prepared));
@@ -297,8 +257,6 @@ export async function lint({
       if (profile === undefined) owner.close();
       else profile.phase("Project release", () => owner.close());
     }
-    if (scratch !== undefined)
-      rmSync(scratch, { recursive: true, force: true });
   }
 }
 

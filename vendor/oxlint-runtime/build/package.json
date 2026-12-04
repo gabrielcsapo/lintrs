@@ -1,0 +1,14 @@
+{
+  "name": "lintrs-oxlint-runtime-build",
+  "private": true,
+  "description": "Pinned tools and bundled dependencies for scripts/vendor-oxlint-runtime.mjs. Versions match oxc's pnpm-lock.yaml for apps/oxlint at the upstream tag in upstream.json.",
+  "type": "module",
+  "dependencies": {
+    "@typescript-eslint/scope-manager": "8.74.0",
+    "ajv": "6.14.0",
+    "eslint": "10.12.0",
+    "esquery": "1.7.0",
+    "oxc-parser": "0.160.0",
+    "rolldown": "1.2.14"
+  }
+}
