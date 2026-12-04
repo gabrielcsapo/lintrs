@@ -61,6 +61,7 @@ async function main() {
     // (shared/translate-cli-options.js), so every printed config has `rules`.
     const { configs } = await loadConfig(values.config, undefined, {
       overrideConfig: [{ rules: {} }],
+      basePath: process.cwd(),
     });
     console.log(
       JSON.stringify(
@@ -80,6 +81,10 @@ async function main() {
   ) ?? import("./parallel.mjs"));
   const result = await lint({
     configPath: values.config,
+    // As ESLint's CLI does for `-c`: patterns and relative paths resolve
+    // from the working directory, wherever the config module lives. The
+    // default config is ./eslint.config.mjs, so that root is unchanged.
+    basePath: process.cwd(),
     paths: positionals,
     quiet: values.quiet,
     requireNative: values["require-native"],

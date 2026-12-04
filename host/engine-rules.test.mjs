@@ -467,6 +467,7 @@ test("ignored invalid files are removed before the Rust parser runs", t => {
   mkdirSync(join(f.dir, "ignored"));
   writeFileSync(join(f.dir, "ignored/broken.ts"), "const = ;");
   const result = spawnSync(binary, ["-c", f.config, "-f", "json", f.dir], {
+    cwd: f.dir,
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);

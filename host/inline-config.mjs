@@ -16,6 +16,11 @@ export function inlineGlobalsForConfig(config) {
   return globalConfigs.get(config);
 }
 
+export function copyInlineGlobals(from, to) {
+  if (globalConfigs.has(from)) globalConfigs.set(to, globalConfigs.get(from));
+  return to;
+}
+
 export function applyInlineGlobals(sourceCode, config) {
   if (!hasInlineGlobals(config)) return;
   const scoped = new SourceCode({

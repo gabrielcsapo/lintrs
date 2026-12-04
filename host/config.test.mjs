@@ -66,3 +66,16 @@ test("configuration entries without native metadata retain their identity", asyn
     undefined,
   );
 });
+
+for (const [name, value, message] of [
+  ["ruleFilter", false, "ruleFilter must be a function"],
+]) {
+  test(`invalid ${name} exports fail configuration`, async t => {
+    const f = fixture(t, { rules: {}, source: "export {};\n" });
+    writeFileSync(
+      f.config,
+      `export const ${name} = ${JSON.stringify(value)};\nexport default [];\n`,
+    );
+    await assert.rejects(loadConfig(f.config), { message });
+  });
+}

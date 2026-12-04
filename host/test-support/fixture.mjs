@@ -105,8 +105,10 @@ Module._load = function(specifier, ...args) {
 }
 
 export function run(f, extra = [], environment = {}) {
+  // From the fixture, as ESLint's oracle below: with -c, patterns and
+  // relative paths resolve from the working directory.
   return spawnSync(binary, ["-c", f.config, "-f", "json", ...extra, f.file], {
-    cwd: root,
+    cwd: f.dir,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
     env: {

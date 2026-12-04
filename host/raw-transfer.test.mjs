@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { ESLint } from "eslint";
@@ -26,7 +26,8 @@ function directory(t) {
 
 function lint(config, files, extra = []) {
   return spawnSync(binary, ["-c", config, "-f", "json", ...extra, ...files], {
-    cwd: root,
+    // From the config's directory: with -c, patterns resolve from the cwd.
+    cwd: dirname(config),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     // A parser that never hands over a file would hang the run.
@@ -216,7 +217,7 @@ test(
     const result = spawnSync(
       debugBinary,
       ["-c", config, "-f", "json", join(dir, "file.js")],
-      { cwd: root, encoding: "utf8", timeout: 120_000, env },
+      { cwd: dir, encoding: "utf8", timeout: 120_000, env },
     );
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /need lintrs's native binding/u);
