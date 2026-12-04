@@ -36,6 +36,10 @@ pub struct HostFile {
     /// disable/enable comments also suppress diagnostics.
     #[serde(default)]
     directive_prefixes: Vec<String>,
+    /// True when the host already inspected the parsed AST's comments and
+    /// confirmed none can contain a directive or inline configuration.
+    #[serde(default)]
+    skip_comments: bool,
 }
 
 #[derive(Deserialize)]
@@ -64,7 +68,7 @@ pub fn finalize(output: HostOutput) -> anyhow::Result<Vec<LintResult>> {
                 scope.spawn(move || {
                     chunk
                         .into_iter()
-                        .map(|file| finalize_file(file, known_rules))
+                        .map(|file| finalize_file(file, known_rules, true))
                         .collect::<anyhow::Result<Vec<_>>>()
                 })
             })
@@ -258,25 +262,20 @@ fn drain_finalizer(
         let finalized: anyhow::Result<Vec<LintResult>> = match job {
             FinalizerJob::Single(file_json) => serde_json::from_str::<HostFile>(&file_json)
                 .context("invalid host file JSON")
-                .and_then(|file| finalize_file(file, known_rules))
+                .and_then(|file| finalize_file(file, known_rules, keep_source))
                 .map(|result| vec![result]),
             FinalizerJob::Batch(files_json) => serde_json::from_str::<Vec<HostFile>>(&files_json)
                 .context("invalid host file batch JSON")
                 .and_then(|files| {
                     files
                         .into_iter()
-                        .map(|file| finalize_file(file, known_rules))
+                        .map(|file| finalize_file(file, known_rules, keep_source))
                         .collect()
                 }),
         };
         let mut state = lock.lock().expect("finalizer lock poisoned");
         match finalized {
-            Ok(mut batch) => {
-                if !keep_source {
-                    for result in &mut batch {
-                        result.source = None;
-                    }
-                }
+            Ok(batch) => {
                 state.results.extend(batch);
             }
             Err(error) => {
@@ -536,13 +535,18 @@ fn may_have_directives(text: &str, extra_prefixes: &[String]) -> bool {
             .any(|prefix| text.contains(prefix.as_str()))
 }
 
-fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Result<LintResult> {
+fn finalize_file(
+    mut file: HostFile,
+    known_rules: &HashSet<String>,
+    keep_source: bool,
+) -> anyhow::Result<LintResult> {
     if file.parse_failed {
-        let mut result = LintResult::new(
+        let mut result = LintResult::from_owned(
             file.file_path.to_string_lossy().into_owned(),
-            &file.text,
+            file.text,
             file.messages,
             Vec::new(),
+            keep_source,
         );
         result.used_deprecated_rules = file.used_deprecated_rules;
         return Ok(result);
@@ -556,7 +560,7 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
     } else {
         &file.directive_prefixes
     };
-    let comments = if may_have_directives(&file.text, extra_prefixes) {
+    let comments = if !file.skip_comments && may_have_directives(&file.text, extra_prefixes) {
         // Only files no JavaScript rule ran on can fail here (the others got
         // their parsing error before): their native results stand, and
         // without comments no directive applies to them.
@@ -564,6 +568,39 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
     } else {
         Vec::new()
     };
+    if comments.is_empty() {
+        if file.messages.len() > 1
+            && file
+                .messages
+                .windows(2)
+                .any(|w| (w[0].line, w[0].column) > (w[1].line, w[1].column))
+        {
+            file.messages
+                .sort_by_key(|message| (message.line, message.column));
+        }
+        // As below: a message that arrives already suppressed stays out of
+        // the counts.
+        let (suppressed, messages) = if file
+            .messages
+            .iter()
+            .any(|message| message.suppressions.is_some())
+        {
+            file.messages
+                .into_iter()
+                .partition(|message| message.suppressions.is_some())
+        } else {
+            (Vec::new(), file.messages)
+        };
+        let mut result = LintResult::from_owned(
+            file.file_path.to_string_lossy().into_owned(),
+            file.text,
+            messages,
+            suppressed,
+            keep_source,
+        );
+        result.used_deprecated_rules = file.used_deprecated_rules;
+        return Ok(result);
+    }
     let is_global = |comment: &Comment| {
         comment.kind == CommentKind::Block
             && matches!(
@@ -629,11 +666,12 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
     let (suppressed, messages): (Vec<_>, Vec<_>) = messages
         .into_iter()
         .partition(|message| message.suppressions.is_some());
-    let mut result = LintResult::new(
+    let mut result = LintResult::from_owned(
         file.file_path.to_string_lossy().into_owned(),
-        &file.text,
+        file.text,
         messages,
         suppressed,
+        keep_source,
     );
     result.used_deprecated_rules = file.used_deprecated_rules;
     Ok(result)
@@ -931,6 +969,76 @@ mod tests {
         assert_eq!(results[1].file_path, "/tmp/b.js");
         assert_eq!(results[1].messages.len(), 1);
         assert_eq!(results[1].source, None);
+    }
+
+    #[test]
+    fn skip_comments_fast_path_preserves_order_and_source_ownership() {
+        let mut known = super::HashSet::new();
+        known.insert("demo/rule".to_owned());
+        let finalizer = super::StreamingFinalizer::new(known, true);
+        let payload = serde_json::json!({
+            "filePath": "/tmp/global.js",
+            "text": "const globalThisCopy = globalThis;\n",
+            "skipComments": true,
+            "messages": [
+                {
+                    "ruleId": "demo/rule",
+                    "severity": 2,
+                    "message": "later",
+                    "line": 2,
+                    "column": 1,
+                    "nodeType": "Identifier",
+                    "suggestions": [],
+                },
+                {
+                    "ruleId": "demo/rule",
+                    "severity": 2,
+                    "message": "earlier",
+                    "line": 1,
+                    "column": 7,
+                    "nodeType": "Identifier",
+                    "suggestions": [],
+                }
+            ],
+            "usedDeprecatedRules": [],
+            "skippedRules": [],
+            "noInlineConfig": false,
+            "reportUnusedDisableDirectives": 1,
+            "reportUnusedInlineConfigs": 0,
+        });
+        finalizer.push_json(payload.to_string()).unwrap();
+        let results = finalizer.finish().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].messages.len(), 2);
+        assert_eq!(results[0].messages[0].line, 1);
+        assert_eq!(results[0].messages[1].line, 2);
+        assert_eq!(
+            results[0].source.as_deref(),
+            Some("const globalThisCopy = globalThis;\n")
+        );
+
+        // Without keep_source, neither the fast path nor a file that failed
+        // to parse keeps its source.
+        let mut known = super::HashSet::new();
+        known.insert("demo/rule".to_owned());
+        let finalizer = super::StreamingFinalizer::new(known, false);
+        let mut failed = payload.clone();
+        failed["filePath"] = serde_json::json!("/tmp/failed.js");
+        failed["skipComments"] = serde_json::json!(false);
+        failed["messages"] = serde_json::json!([{
+            "ruleId": null,
+            "severity": 2,
+            "fatal": true,
+            "message": "Parsing error: Unexpected token",
+            "line": 1,
+            "column": 1,
+        }]);
+        finalizer
+            .push_batch_json(serde_json::json!([payload, failed]).to_string())
+            .unwrap();
+        let results = finalizer.finish().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|result| result.source.is_none()));
     }
 
     #[test]

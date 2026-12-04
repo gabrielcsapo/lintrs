@@ -275,6 +275,7 @@ async function lintFiles(options) {
       loadedConfig: options.loadedConfig,
       inlineOverrides: options.inlineOverrides,
       finalizer,
+      keepSource,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -308,6 +309,7 @@ async function lintIntoShared({
   inlineOverrides,
   inlineSources,
   finalizer,
+  keepSource = true,
   isAborted,
   sharedProjects,
 }) {
@@ -325,6 +327,7 @@ async function lintIntoShared({
     inlineOverrides,
     inlineSources,
     finalizer,
+    keepSource,
     isAborted,
     sharedProjects,
   });
@@ -573,10 +576,13 @@ export async function lint({
       Atomics.store(cursor, 1, 0);
     }
     const abortAll = () => Atomics.store(cursor, 1, 1);
-    const keepSource =
+    const finalizedSource =
       directOutput === undefined || directOutput.format === "json";
     if (loadedConfig.knownRules !== undefined) {
-      finalizer = createStreamingFinalizer(loadedConfig.knownRules, keepSource);
+      finalizer = createStreamingFinalizer(
+        loadedConfig.knownRules,
+        finalizedSource,
+      );
     }
     const finalizerToken =
       typeof finalizer?.share === "function" ? finalizer.share() : undefined;
@@ -584,6 +590,9 @@ export async function lint({
       finalizer.close();
       finalizer = undefined;
     }
+    // Without the shared finalizer, results are finalized with their source,
+    // so the threads must send it.
+    const keepSource = finalizer === undefined || finalizedSource;
 
     // Trim any excess eager workers, or spawn remaining workers after flushing
     // the compile cache so cold-cache runs share compiled bytecode.
@@ -667,6 +676,7 @@ export async function lint({
         workers,
         finalizerToken,
         sharedProjects,
+        keepSource,
       };
       for (const item of running) item.worker.postMessage(work);
 
@@ -692,6 +702,7 @@ export async function lint({
             loadedConfig: scopedConfig,
             inlineSources,
             finalizer,
+            keepSource,
             isAborted: () => Atomics.load(cursor, 1) !== 0,
             sharedProjects,
           }),
@@ -746,6 +757,7 @@ export async function lint({
         files: slices[i + 1],
         inlineSources,
         finalizerToken,
+        keepSource,
       });
     }
     const own = await prepare(
@@ -778,6 +790,7 @@ export async function lint({
         loadedConfig: own.loadedConfig,
         inlineOverrides: own.inlineOverrides,
         finalizer,
+        keepSource,
       }),
     );
     const workerOutcomes = await Promise.all(
@@ -860,6 +873,7 @@ if (!isMainThread) {
         loadedConfig: scopedConfig,
         inlineSources,
         finalizer: attachedFinalizer,
+        keepSource: work.keepSource,
         isAborted: () => Atomics.load(workerCursor, 1) !== 0,
         sharedProjects: work.sharedProjects,
       });
@@ -891,6 +905,7 @@ if (!isMainThread) {
         loadedConfig,
         inlineOverrides,
         finalizer: attachedFinalizer,
+        keepSource: work.keepSource,
       });
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     }

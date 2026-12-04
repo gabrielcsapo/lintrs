@@ -203,12 +203,27 @@ function lazyPositions(text) {
 // Finalizing a file (src/host.rs) reads its comments only for directives,
 // inline configuration and `exported`, which all contain one of these words or
 // a configured directive prefix, and uses its text as `source` only when it
-// has problems. A file with neither is sent without its text.
+// has problems (and `keepSource` is enabled). A file with neither is sent
+// without its text.
 const directiveWords = /eslint|global|exported/u;
-function finalizeText(text, messages, prefixes) {
-  return messages.length > 0 ||
-    directiveWords.test(text) ||
-    prefixes.some(prefix => text.includes(prefix))
+function textMayHaveDirectives(text, prefixes) {
+  if (directiveWords.test(text)) return true;
+  for (let i = 0; i < prefixes.length; i++)
+    if (text.includes(prefixes[i])) return true;
+  return false;
+}
+function commentsMayHaveDirectives(comments, prefixes) {
+  for (let i = 0; i < comments.length; i++) {
+    const value = comments[i].value;
+    if (directiveWords.test(value)) return true;
+    for (let j = 0; j < prefixes.length; j++)
+      if (value.includes(prefixes[j])) return true;
+  }
+  return false;
+}
+function finalizeText(text, messages, prefixes, keepSource = true) {
+  return (keepSource && messages.length > 0) ||
+    textMayHaveDirectives(text, prefixes)
     ? text
     : "";
 }
@@ -362,6 +377,7 @@ export async function runHost({
   inlineOverrides,
   inlineSources,
   finalizer,
+  keepSource = true,
   isAborted,
   sharedProjects,
 }) {
@@ -540,7 +556,15 @@ export async function runHost({
       if (!current.normalized) {
         // The file's buffer is reused once its rules ran; keep the text
         // the runtime decodes from it rather than reading the file again.
-        current.text = context.sourceCode.text;
+        const text = context.sourceCode.text;
+        current.text = text;
+        const prefixes = current.cached.prefixes;
+        current.hasDirectiveComments = textMayHaveDirectives(text, prefixes)
+          ? commentsMayHaveDirectives(
+              context.sourceCode.getAllComments(),
+              prefixes,
+            )
+          : false;
         if (current.cached.handledInlineGlobals)
           applyInlineGlobals(context.sourceCode, current.config);
         current.normalized = true;
@@ -1005,9 +1029,14 @@ export async function runHost({
     if (nativeMessages !== undefined && nativeMessages.length > 0)
       messages.push(...nativeMessages);
     if (messages.length > 1) messages.sort(compareMessages);
+    const skipComments = current.hasDirectiveComments === false;
     emit({
       filePath,
-      text: finalizeText(text, messages, cached.prefixes),
+      text: skipComments
+        ? keepSource && messages.length > 0
+          ? text
+          : ""
+        : finalizeText(text, messages, cached.prefixes, keepSource),
       messages,
       usedDeprecatedRules: cached.usedDeprecatedRules,
       noInlineConfig: cached.noInlineConfig,
@@ -1016,6 +1045,7 @@ export async function runHost({
       reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
       skippedRules: cached.skippedRules,
       directivePrefixes: cached.prefixes,
+      ...(skipComments ? { skipComments: true } : {}),
     });
     services?.finish?.(filePath);
     current = undefined;
@@ -1312,7 +1342,7 @@ export async function runHost({
       messages.sort((a, b) => a.line - b.line || a.column - b.column);
       emit({
         filePath,
-        text: finalizeText(text, messages, cached.prefixes),
+        text: finalizeText(text, messages, cached.prefixes, keepSource),
         messages,
         usedDeprecatedRules: cached.usedDeprecatedRules,
         noInlineConfig: cached.noInlineConfig,
