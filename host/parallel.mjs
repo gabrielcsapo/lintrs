@@ -43,17 +43,49 @@ export function workerCount(files, concurrency, cpus = availableParallelism()) {
 
 async function lintFiles(options) {
   const { runHost } = await import("./engine.mjs");
-  const { finalizeHost } = await import("./results.mjs");
-  return finalizeHost(
-    await runHost({
+  const { createStreamingFinalizer, finalizeHost, parseFinalizedJson } =
+    await import("./results.mjs");
+  const { directOutput } = options;
+  const keepSource =
+    directOutput === undefined || directOutput.format === "json";
+  const finalizer =
+    options.loadedConfig?.knownRules !== undefined
+      ? createStreamingFinalizer(options.loadedConfig.knownRules, keepSource)
+      : undefined;
+  if (finalizer === undefined) {
+    return finalizeHost(
+      await runHost({
+        configPath: options.configPath,
+        paths: options.files,
+        quiet: options.quiet,
+        requireNative: options.requireNative,
+        loadedConfig: options.loadedConfig,
+        inlineOverrides: options.inlineOverrides,
+      }),
+    );
+  }
+  try {
+    const result = await runHost({
       configPath: options.configPath,
       paths: options.files,
       quiet: options.quiet,
       requireNative: options.requireNative,
       loadedConfig: options.loadedConfig,
       inlineOverrides: options.inlineOverrides,
-    }),
-  );
+      finalizer,
+    });
+    if (directOutput !== undefined && !result.hasIllFormedFix) {
+      const hasErrors = finalizer.finishToOutput(
+        directOutput.format,
+        directOutput.quiet,
+        directOutput.filesReport ?? null,
+      );
+      return { written: true, hasErrors };
+    }
+    return parseFinalizedJson(finalizer.finishJson(), result.hasIllFormedFix);
+  } finally {
+    finalizer.close();
+  }
 }
 
 function runWorker(options, env, threads, profiles) {
@@ -143,6 +175,7 @@ export async function lint({
   requireNative,
   concurrency,
   profiles,
+  directOutput,
 }) {
   const profile = profiler();
   const loadedConfig = await (profile?.phaseAsync("Configuration load", () =>
@@ -160,6 +193,7 @@ export async function lint({
       files,
       quiet,
       requireNative,
+      directOutput,
       loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
         scopeConfig(loadedConfig, files),
       ) ?? scopeConfig(loadedConfig, files)),

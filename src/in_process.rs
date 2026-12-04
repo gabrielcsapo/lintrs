@@ -31,9 +31,15 @@ const SESSION_TAG: TypeTag = TypeTag {
     upper: 0x72732d736573736e,
 };
 
+const FINALIZER_TAG: TypeTag = TypeTag {
+    lower: 0x726c696e742d6669,
+    upper: 0x6e616c697a657221,
+};
+
 // These declarations use the stable Node-API v8 C ABI; no generated headers or npm package is needed.
 unsafe extern "C" {
     fn napi_get_value_bool(env: Env, value: Value, result: *mut bool) -> i32;
+    fn napi_get_boolean(env: Env, value: bool, result: *mut Value) -> i32;
     fn napi_get_cb_info(
         env: Env,
         info: CallbackInfo,
@@ -707,6 +713,159 @@ unsafe extern "C" fn host_command(env: Env, info: CallbackInfo) -> Value {
     })
 }
 
+fn finalizer_pointer(
+    env: Env,
+    value: Value,
+) -> Result<*const crate::host::StreamingFinalizer, String> {
+    let mut matches = false;
+    // SAFETY: The tag is a static ABI-compatible 128-bit value.
+    checked(unsafe { napi_check_object_type_tag(env, value, &FINALIZER_TAG, &mut matches) })?;
+    if !matches {
+        return Err("Invalid streaming finalizer receiver".to_owned());
+    }
+    let mut data = ptr::null_mut();
+    // SAFETY: The verified tag is only assigned to objects wrapped with StreamingFinalizer below.
+    checked(unsafe { napi_unwrap(env, value, &mut data) })?;
+    if data.is_null() {
+        return Err("The streaming finalizer has been finalized".to_owned());
+    }
+    Ok(data.cast())
+}
+
+unsafe extern "C" fn drop_finalizer(_env: Env, data: *mut c_void, _hint: *mut c_void) {
+    let _ = std::panic::catch_unwind(|| {
+        if !data.is_null() {
+            // SAFETY: napi_wrap transfers this unique Box to the finalizer exactly once.
+            drop(unsafe { Box::from_raw(data.cast::<crate::host::StreamingFinalizer>()) });
+        }
+    });
+}
+
+/// `createFinalizer(knownRulesJson, keepSource)` starts a background finalizer
+/// thread that processes `HostFile` JSON payloads as files finish linting.
+unsafe extern "C" fn create_finalizer(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([known_rules_arg, keep_source_arg], _) = arguments(env, info)?;
+        let known_rules_json = string(env, known_rules_arg)?;
+        let known_rules: std::collections::HashSet<String> =
+            serde_json::from_str(&known_rules_json)
+                .map_err(|error| format!("Invalid knownRules JSON: {error}"))?;
+        let mut keep_source = true;
+        // SAFETY: Node writes into a live bool slot; non-booleans return an error status.
+        checked(unsafe { napi_get_value_bool(env, keep_source_arg, &mut keep_source) })?;
+
+        let state = Box::into_raw(Box::new(crate::host::StreamingFinalizer::new(
+            known_rules,
+            keep_source,
+        )));
+        let mut object = ptr::null_mut();
+        // SAFETY: Output points at a live stack slot.
+        if let Err(error) = checked(unsafe { napi_create_object(env, &mut object) }) {
+            // SAFETY: Object creation failed before napi_wrap took ownership.
+            drop(unsafe { Box::from_raw(state) });
+            return Err(error);
+        }
+        // SAFETY: Object belongs to this environment and receives unique ownership of state.
+        if let Err(error) = checked(unsafe {
+            napi_wrap(
+                env,
+                object,
+                state.cast(),
+                Some(drop_finalizer),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        }) {
+            // SAFETY: napi_wrap failed, so ownership was not transferred.
+            drop(unsafe { Box::from_raw(state) });
+            return Err(error);
+        }
+        // SAFETY: Tagging this freshly wrapped object lets methods verify the receiver type.
+        checked(unsafe { napi_type_tag_object(env, object, &FINALIZER_TAG) })?;
+        method(env, object, c"push", finalizer_push)?;
+        method(env, object, c"pushBatch", finalizer_push_batch)?;
+        method(env, object, c"finishJson", finalizer_finish_json)?;
+        method(env, object, c"finishToOutput", finalizer_finish_to_output)?;
+        method(env, object, c"close", finalizer_close)?;
+        Ok(object)
+    })
+}
+
+unsafe extern "C" fn finalizer_push(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([file_json], this) = arguments(env, info)?;
+        let pointer = finalizer_pointer(env, this)?;
+        let file_json = string(env, file_json)?;
+        // SAFETY: Node roots the receiver for the entire callback.
+        unsafe { &*pointer }
+            .push_json(file_json)
+            .map_err(|error| format!("lintrs: {error:#}"))?;
+        undefined(env)
+    })
+}
+
+unsafe extern "C" fn finalizer_push_batch(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([files_json], this) = arguments(env, info)?;
+        let pointer = finalizer_pointer(env, this)?;
+        let files_json = string(env, files_json)?;
+        // SAFETY: Node roots the receiver for the entire callback.
+        unsafe { &*pointer }
+            .push_batch_json(files_json)
+            .map_err(|error| format!("lintrs: {error:#}"))?;
+        undefined(env)
+    })
+}
+
+unsafe extern "C" fn finalizer_finish_json(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let (_, this) = arguments::<0>(env, info)?;
+        let pointer = finalizer_pointer(env, this)?;
+        // SAFETY: Node roots the receiver for the entire callback.
+        let json = unsafe { &*pointer }
+            .finish_json()
+            .map_err(|error| format!("lintrs: {error:#}"))?;
+        js_string(env, &json)
+    })
+}
+
+unsafe extern "C" fn finalizer_finish_to_output(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([format_arg, quiet_arg, files_report_arg], this) = arguments(env, info)?;
+        let pointer = finalizer_pointer(env, this)?;
+        let format = string(env, format_arg)?;
+        let mut quiet = false;
+        // SAFETY: Node writes into a live bool slot; non-booleans return an error status.
+        checked(unsafe { napi_get_value_bool(env, quiet_arg, &mut quiet) })?;
+        let mut report_kind = 0;
+        // SAFETY: Output points at a live stack slot.
+        checked(unsafe { clock_typeof(env, files_report_arg, &mut report_kind) })?;
+        let files_report = match report_kind {
+            0 | 1 => None, // napi_undefined | napi_null
+            4 => Some(std::path::PathBuf::from(string(env, files_report_arg)?)), // napi_string
+            _ => return Err("Expected filesReport to be a string, null, or undefined".to_owned()),
+        };
+        // SAFETY: Node roots the receiver for the entire callback.
+        let has_errors = unsafe { &*pointer }
+            .finish_to_output(&format, quiet, files_report.as_deref())
+            .map_err(|error| format!("lintrs: {error:#}"))?;
+        let mut result = ptr::null_mut();
+        // SAFETY: Node writes a boolean handle into a live output slot.
+        checked(unsafe { napi_get_boolean(env, has_errors, &mut result) })?;
+        Ok(result)
+    })
+}
+
+unsafe extern "C" fn finalizer_close(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let (_, this) = arguments::<0>(env, info)?;
+        let pointer = finalizer_pointer(env, this)?;
+        // SAFETY: Node roots the receiver for the entire callback.
+        unsafe { &*pointer }.close();
+        undefined(env)
+    })
+}
+
 unsafe extern "C" fn native_abi(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
         let (_, _this) = arguments::<0>(env, info)?;
@@ -741,6 +900,7 @@ pub unsafe extern "C" fn lintrs_napi_register_module_v1(env: Env, exports: Value
         method(env, exports, c"attachSession", attach_session)?;
         method(env, exports, c"nativeAbi", native_abi)?;
         method(env, exports, c"hostCommand", host_command)?;
+        method(env, exports, c"createFinalizer", create_finalizer)?;
         method(env, exports, c"rawParse", raw_parse::start)?;
         method(env, exports, c"rawTransferLayout", raw_parse::layout_json)?;
         Ok(exports)

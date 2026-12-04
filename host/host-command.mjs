@@ -19,18 +19,23 @@ const prefixes = {
   "parse-graphql": "lintrs GraphQL parser",
 };
 
-let resolved;
-function inProcess() {
-  if (resolved === undefined) {
+let resolvedBinding;
+export function inProcessBinding() {
+  if (resolvedBinding === undefined) {
     const path = process.env.LINTRS_IN_PROCESS_BINDING;
-    const binding =
+    resolvedBinding =
       path === undefined || !isAbsolute(path)
-        ? undefined
+        ? null
         : createRequire(import.meta.url)(path);
-    resolved =
-      typeof binding?.hostCommand === "function" ? binding.hostCommand : null;
   }
-  return resolved ?? undefined;
+  return resolvedBinding ?? undefined;
+}
+
+function inProcess() {
+  const binding = inProcessBinding();
+  return typeof binding?.hostCommand === "function"
+    ? binding.hostCommand
+    : undefined;
 }
 
 /** Runs helper `mode` on `input` (a JSON string); returns its JSON output. */

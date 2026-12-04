@@ -78,27 +78,37 @@ async function main() {
     "Host imports",
     () => import("./parallel.mjs"),
   ) ?? import("./parallel.mjs"));
-  let results = await lint({
+  const result = await lint({
     configPath: values.config,
     paths: positionals,
     quiet: values.quiet,
     requireNative: values["require-native"],
     concurrency: /^\d+$/u.test(concurrency) ? Number(concurrency) : concurrency,
     profiles,
+    directOutput: {
+      format: values.format,
+      quiet: values.quiet,
+      filesReport: values["files-report"],
+    },
   });
   profile?.addWall(performance.now() - started);
-  if (values["files-report"] !== undefined)
-    writeFileSync(
-      values["files-report"],
-      `${JSON.stringify(results.map(result => result.filePath))}\n`,
-    );
-  if (values.quiet) results = results.filter(result => result.errorCount > 0);
-  if (values.format === "json") {
-    process.stdout.write(`${JSON.stringify(results)}\n`);
+  if (result?.written === true) {
+    process.exitCode = result.hasErrors ? 1 : 0;
   } else {
-    process.stdout.write(formatUnix(results));
+    let results = result;
+    if (values["files-report"] !== undefined)
+      writeFileSync(
+        values["files-report"],
+        `${JSON.stringify(results.map(result => result.filePath))}\n`,
+      );
+    if (values.quiet) results = results.filter(result => result.errorCount > 0);
+    if (values.format === "json") {
+      process.stdout.write(`${JSON.stringify(results)}\n`);
+    } else {
+      process.stdout.write(formatUnix(results));
+    }
+    process.exitCode = results.some(result => result.errorCount > 0) ? 1 : 0;
   }
-  process.exitCode = results.some(result => result.errorCount > 0) ? 1 : 0;
   if (profile !== undefined) report(merge([profile.snapshot(), ...profiles]));
 }
 
