@@ -223,6 +223,58 @@ export default {
   );
 });
 
+test("a rule editing its options in place does not change other files' options", async t => {
+  const f = fixture(t, {
+    rules: {},
+    source: "const first = 1;\n",
+    extraConfig: `{plugins: {probe: {rules: {edit: {meta: {schema: false}, create(context) {
+      const seen = JSON.stringify(context.options);
+      context.options.push('added');
+      return {Program(node) { context.report({node, message: seen}); }};
+    }}}}}, rules: {'probe/edit': ['warn', 'configured']}}`,
+  });
+  const second = join(f.dir, "second.ts");
+  writeFileSync(second, "const second = 2;\n");
+  const expected = [];
+  for (const file of [f.file, second].sort())
+    expected.push((await oracle({ ...f, file })).messages.map(m => m.message));
+  assert.deepEqual(expected, [['["configured"]'], ['["configured"]']]);
+  const actual = run(f, [second, "--concurrency", "off"]);
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.deepEqual(
+    JSON.parse(actual.stdout).map(result =>
+      result.messages.map(message => message.message),
+    ),
+    expected,
+  );
+});
+
+test("enum members and bodiless module declarations have ESLint's shape", async t => {
+  // build/lintrs.patch in vendor/oxlint-runtime adds both to the runtime's
+  // AST; a rebuilt runtime without the patch fails here.
+  const f = fixture(t, {
+    rules: {},
+    source: 'enum Color { Red, Green }\ndeclare module "virtual";\n',
+    extraConfig: `{plugins: {probe: {rules: {shape: {meta: {schema: []}, create(context) {
+      return {
+        TSEnumDeclaration(node) { context.report({node, message: 'members ' + node.members.map(member => member.id.name).join(',')}); },
+        TSModuleDeclaration(node) { context.report({node, message: 'body ' + (node.body ?? 'absent')}); },
+      };
+    }}}}}, rules: {'probe/shape': 'warn'}}`,
+  });
+  const expected = await oracle(f);
+  assert.deepEqual(
+    expected.messages.map(message => message.message),
+    ["members Red,Green", "body absent"],
+  );
+  const actual = run(f);
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.deepEqual(
+    JSON.parse(actual.stdout)[0].messages.map(comparable),
+    expected.messages.map(comparable),
+  );
+});
+
 test("text a plugin prints while linting comes before the report", t => {
   // Large enough that an asynchronous stdout (a pipe on macOS) still holds
   // part of it when linting ends.

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Rebuilds vendor/oxlint-runtime/runtime.js, oxlint's JS plugin runtime,
 // from its sources (oxc apps/oxlint/src-js) at the revision pinned in
-// vendor/oxlint-runtime/build/upstream.json. See vendor/oxlint-runtime/README.md.
+// vendor/oxlint-runtime/build/upstream.json, then applies lintrs's changes in
+// vendor/oxlint-runtime/build/lintrs.patch. See vendor/oxlint-runtime/README.md.
 //
 // Usage: node scripts/vendor-oxlint-runtime.mjs [--oxc <oxc checkout>] [--update-lock]
 //   --oxc          an existing oxc checkout at the pinned commit (otherwise
@@ -109,7 +110,7 @@ try {
 
   const header = [
     "// oxlint's JS plugin runtime, bundled from oxc's apps/oxlint/src-js by",
-    "// scripts/vendor-oxlint-runtime.mjs. Do not edit: see README.md.",
+    "// scripts/vendor-oxlint-runtime.mjs, plus build/lintrs.patch. Do not edit: see README.md.",
     `// Upstream: ${upstream.repository} ${upstream.tag} (${upstream.commit}), MIT (LICENSE).`,
     "// Bundled third-party packages: THIRD-PARTY-LICENSES.md.",
     "",
@@ -118,6 +119,14 @@ try {
   writeFileSync(
     join(vendor, "runtime.js"),
     header + code + (code.endsWith("\n") ? "" : "\n"),
+  );
+  // lintrs's changes to the bundle (build/lintrs.patch, listed in README.md).
+  // `git apply` fails, writing nothing, if any hunk no longer applies.
+  console.log("[vendor] applying build/lintrs.patch");
+  run(
+    "git",
+    ["apply", "--whitespace=nowarn", join(build, "lintrs.patch")],
+    root,
   );
 
   // The packages whose code the bundle contains, with their licenses.

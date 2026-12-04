@@ -1,5 +1,5 @@
 // oxlint's JS plugin runtime, bundled from oxc's apps/oxlint/src-js by
-// scripts/vendor-oxlint-runtime.mjs. Do not edit: see README.md.
+// scripts/vendor-oxlint-runtime.mjs, plus build/lintrs.patch. Do not edit: see README.md.
 // Upstream: https://github.com/oxc-project/oxc oxlint_v1.96.0 (0601085d91bc88dc2427cac98de5947d074a9ca7), MIT (LICENSE).
 // Bundled third-party packages: THIRD-PARTY-LICENSES.md.
 import { createRequire } from "node:module";
@@ -33002,12 +33002,6 @@ for (let i = NON_LEAF_NODE_TYPES_COUNT; i !== 0; i--) enterExitObjectCache.push(
 });
 const visitPropsCache = [];
 let visitPropsCacheNextIndex = 0;
-/**
-* Add a visitor to compiled visitor.
-*
-* @param visitor - Visitor object
-* @param timing - Timing accumulator for the rule which owns this visitor
-*/
 const visitorKeyCache = new Map();
 function getVisitorKeyInfo(rawKey) {
 	let info = visitorKeyCache.get(rawKey);
@@ -33049,6 +33043,12 @@ function getVisitorKeyInfo(rawKey) {
 	visitorKeyCache.set(rawKey, info);
 	return info;
 }
+/**
+* Add a visitor to compiled visitor.
+*
+* @param visitor - Visitor object
+* @param timing - Timing accumulator for the rule which owns this visitor
+*/
 function addVisitorToCompiled(visitor, timing) {
 	if (visitor === null || typeof visitor !== "object") throw new TypeError("Visitor returned from `create` method must be an object");
 	const keys = ObjectKeys(visitor), keysLen = keys.length;
@@ -33197,6 +33197,12 @@ function resetCompiledVisitor() {
 	}
 	activeNonLeafVisitorsCount = 0;
 }
+function compareVisitProps(a, b) {
+	const diff = a.specificity - b.specificity;
+	if (diff !== 0) return diff;
+	const strA = a.selectorStr, strB = b.selectorStr;
+	return strA === strB ? 0 : strA < strB ? -1 : 1;
+}
 /**
 * Merge array of visit functions into a single function, which calls each of input functions in turn.
 *
@@ -33211,12 +33217,6 @@ function resetCompiledVisitor() {
 * @param visitProps - Array of `VisitProp` objects
 * @returns Function which calls all visit functions in turn
 */
-function compareVisitProps(a, b) {
-	const diff = a.specificity - b.specificity;
-	if (diff !== 0) return diff;
-	const strA = a.selectorStr, strB = b.selectorStr;
-	return strA === strB ? 0 : strA < strB ? -1 : 1;
-}
 function mergeVisitFns(visitProps) {
 	const numVisitFns = visitProps.length;
 	let mergedFn;

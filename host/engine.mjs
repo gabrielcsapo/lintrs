@@ -595,7 +595,9 @@ export async function runHost({
       });
       const adapted = new AdaptedContext(
         file,
-        options,
+        // A fresh array for every file, as ESLint's Linter gives: a rule
+        // that edits its options in place must not change later files'.
+        options.slice(),
         severity === 2 ? reportError : reportWarn,
       );
       // Listeners run inside the access-plan scope (adaptive facts) and/or

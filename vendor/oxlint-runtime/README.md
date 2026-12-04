@@ -61,9 +61,29 @@ three transform plugins), except:
   `registerPlugin`, `setOptions`, `buffers`, the raw-transfer constants);
 - the output is one unminified file, so it reads like the sources.
 
-Files in `build/` are lintrs's: the entry, the bundling script, and the
-pinned tool and dependency versions (`package.json`, `package-lock.json`,
-matching oxc's `pnpm-lock.yaml` for `apps/oxlint` at the tag).
+After bundling, the script applies `build/lintrs.patch` to `runtime.js`. It
+holds every change lintrs makes to the bundle, each made there because the
+host cannot reach the code it changes:
+
+- AST shape, as ESLint and typescript-estree give it: a non-enumerable
+  `members` on `TSEnumDeclaration` (an alias of `body.members`, which
+  typescript-eslint rules still read), and `body: null` on a bodiless
+  `declare module "x";` (code-path analysis reads it).
+- Memory: the runtime replaces the global `WeakMap` with a `PatchedWeakMap`
+  that tracks maps keyed by the source code. Its own class, and the scope
+  manager's and esquery's per-node maps, extend or use the native `WeakMap`
+  (`NativeWeakMap`), so they are not tracked and kept alive across files.
+- Per-file work: settings and globals are parsed and frozen once per
+  distinct JSON (small caches) instead of for every file; `addGlobals`
+  builds the global variables from a per-globals list and resolves
+  references in place; a rule's `options` is redefined on its context only
+  when it changes; visitor keys (`Type:exit`, selectors) are parsed once,
+  and visit functions are sorted only when they are out of order.
+
+Files in `build/` are lintrs's: the entry, the bundling script, the patch,
+and the pinned tool and dependency versions (`package.json`,
+`package-lock.json`, matching oxc's `pnpm-lock.yaml` for `apps/oxlint` at
+the tag).
 
 ## Updating
 
@@ -79,7 +99,10 @@ The runtime and the oxc crates move together, in one commit:
    `--oxc <checkout>` to build from an existing checkout at that commit). It
    rewrites `runtime.js`, `LICENSE`, `THIRD-PARTY-LICENSES.md` and
    `build/package-lock.json`. Without `--update-lock` it rebuilds from the
-   committed lockfile, which reproduces the committed `runtime.js`.
+   committed lockfile, which reproduces the committed `runtime.js`. If
+   `build/lintrs.patch` no longer applies, the script stops: port each
+   change to the new bundle, edit `runtime.js`, and regenerate the patch
+   from the unpatched build (`git diff` of `runtime.js` against it).
 4. Bump every `oxc_*` crate in the root `Cargo.toml` to the new `=` version
    and `OXC_VERSION` in `src/raw_transfer.rs`, then `cargo update -p` them.
 5. Port changes in oxc's `convert_and_call_external_linter`
