@@ -26,7 +26,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.0
         with:
           targets: ${{ matrix.target }}
+      # Tag-scoped caches are never restored by a later tag, so don't save.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
       - run: npm ci
       - run: cargo fetch --locked
       - name: Build the native layout
