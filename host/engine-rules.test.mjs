@@ -192,6 +192,30 @@ test("file reports include clean files hidden by quiet output", t => {
   assert.deepEqual(JSON.parse(readFileSync(report, "utf8")), [f.file]);
 });
 
+test("text a plugin prints while linting comes before the report", t => {
+  // Large enough that an asynchronous stdout (a pipe on macOS) still holds
+  // part of it when linting ends.
+  const printed = `${"printed by the plugin ".repeat(200_000)}\n`;
+  const f = fixture(t, {
+    rules: {},
+    source: "const value = 1;\n",
+    extraConfig: `{
+      plugins: { probe: { rules: { print: { create() {
+        return { Program() { process.stdout.write(${JSON.stringify(printed)}); } };
+      } } } } },
+      rules: { 'probe/print': 'warn' },
+    }`,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.ok(actual.stdout.startsWith(printed));
+  const results = JSON.parse(actual.stdout.slice(printed.length));
+  assert.deepEqual(
+    results.map(result => result.filePath),
+    [f.file],
+  );
+});
+
 test("native-only enforcement rejects JS rules, including inline enables and workers", t => {
   const f = fixture(t, {
     rules: { "no-debugger": "off" },

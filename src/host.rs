@@ -956,7 +956,7 @@ mod tests {
             Vec::new(),
         );
         let mut one = Vec::new();
-        super::write_unix(&[single.clone()], &mut one).unwrap();
+        super::write_unix(std::slice::from_ref(&single), &mut one).unwrap();
         assert_eq!(
             String::from_utf8(one).unwrap(),
             "a.ts:1:1: Unexpected 'debugger' statement. [Error/no-debugger]\n\n1 problem\n"

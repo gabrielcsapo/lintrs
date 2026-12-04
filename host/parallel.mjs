@@ -74,7 +74,15 @@ async function lintFiles(options) {
       inlineOverrides: options.inlineOverrides,
       finalizer,
     });
-    if (directOutput !== undefined && !result.hasIllFormedFix) {
+    // Rust writes the report straight to fd 1, past Node's `process.stdout`
+    // queue. Where that stream writes asynchronously (pipes on macOS), text
+    // a plugin printed while linting can still be queued there, so the
+    // report goes through `process.stdout` too, keeping the order.
+    if (
+      directOutput !== undefined &&
+      !result.hasIllFormedFix &&
+      process.stdout.writableLength === 0
+    ) {
       const hasErrors = finalizer.finishToOutput(
         directOutput.format,
         directOutput.quiet,
