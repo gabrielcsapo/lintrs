@@ -1,0 +1,35 @@
+docs/docs/guide/configuration.md
+  s_558e1b54f1363b::t_7661f151ab5ec0 47-84
+host/config.mjs
+  s_558e1b54f1363b::t_44d8fcb4a6ca05 55-65,76,123-124
+host/config.test.mjs
+  s_558e1b54f1363b::t_1743c7824ad76d 69-82
+host/directive-options.mjs
+  s_558e1b54f1363b::t_7db2139c8d4e43 1-2,18-28
+host/engine.mjs
+  s_558e1b54f1363b::t_035876c367d8c3 9,388,394-400,431-434,1182
+host/inline-config.mjs
+  s_558e1b54f1363b::t_2bf7b6cad71a13 19-23
+host/parallel.mjs
+  s_558e1b54f1363b::t_be36bfc291b71e 24,414-418
+host/rule-filter.mjs
+  s_558e1b54f1363b::t_8e2ee12f339dee 1-27
+host/rule-filter.test.mjs
+  s_558e1b54f1363b::t_fb4351a1bee3d0 1-157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.9",
+  "base_commit_sha": "4a3718206cc03b8606277a3699c28e0ed056a0da",
+  "prompts": {},
+  "sessions": {
+    "s_558e1b54f1363b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "s_558e1b54f1363b",
+        "model": "unknown"
+      },
+      "human_author": "Gabriel Csapo <gabecsapo@gmail.com>"
+    }
+  }
+}
