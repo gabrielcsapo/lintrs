@@ -37,6 +37,11 @@ export function createWrap(ctx) {
   const SignatureClass = sdk.api.Signature;
   const NodeHandleClass = sdk.api.NodeHandle;
   const compact = symbolFacts?.compact === true;
+  // Whether a raw node keeps its wrapper in its WRAPPER slot. Not with lazy
+  // objects, nor with compact declarations: there a node has two wrappers
+  // (its compact declaration and the full node the declaration falls back
+  // to), which identity tracks through nodeProxies and the cache instead.
+  const nodeSlots = lazy === undefined && !compact;
 
   // TIMING: wrapping SDK objects into compatible wrappers is adapter work.
   // Recursive calls inside run under the outer charge.
@@ -63,14 +68,19 @@ export function createWrap(ctx) {
     sourceFileBody = false,
   ) {
     if (value === null || typeof value !== "object") return value;
+    // Proxies that resolve unknown keys (lazy handles, source files, compact
+    // declarations) are recognized by identity first: reading RAW from one
+    // would hydrate it.
+    if (lazy !== undefined && !legacy && lazy.originals.has(value))
+      return value;
+    if (sourceFileResolvers.has(value)) return value;
+    if (compact && compactOriginals.has(value)) return value;
     if (value[RAW] !== undefined) return value;
-    if (lazy === undefined && !sourceFileBody) {
+    if (lazy === undefined && !sourceFileBody && !resolvedCompact) {
       const fast = value[WRAPPER];
       if (fast !== undefined) return fast;
     }
     if (originals.has(value)) return value;
-    if (sourceFileResolvers.has(value)) return value;
-    if (compact && compactOriginals.has(value)) return value;
 
     // Fast paths for Type, Symbol, Signature, Array, Map (never Nodes).
     if (typeof value.isUnionType === "function") {
@@ -93,8 +103,6 @@ export function createWrap(ctx) {
     if (value instanceof SignatureClass) {
       return wrappers.wrapSignature(value);
     }
-    if (lazy !== undefined && !legacy && lazy.originals.has(value))
-      return value;
     if (value instanceof NodeHandleClass)
       return compact && declarationHeaders.has(handleId(value))
         ? compactDeclaration(value)
@@ -137,14 +145,13 @@ export function createWrap(ctx) {
     if (tracked) {
       const existing = nodeProxies.get(path, index, id);
       if (existing !== undefined) {
-        if (lazy === undefined && !sourceFileBody) value[WRAPPER] = existing;
+        if (nodeSlots && !sourceFileBody) value[WRAPPER] = existing;
         return existing;
       }
       if (compact) {
         const full = id();
         if (declarationHeaders.has(full)) {
           const decl = compactDeclaration(new NodeHandleClass(full, project));
-          if (lazy === undefined && !sourceFileBody) value[WRAPPER] = decl;
           return decl;
         }
       }
@@ -165,7 +172,7 @@ export function createWrap(ctx) {
         isHeritageExpression,
       );
       if (wrapped !== undefined) {
-        if (lazy === undefined && !sourceFileBody) {
+        if (nodeSlots && !sourceFileBody) {
           value[WRAPPER] = wrapped;
         } else {
           cache.set(value, wrapped);
@@ -185,7 +192,7 @@ export function createWrap(ctx) {
           isHeritageExpression,
         }),
       );
-      if (lazy === undefined && !sourceFileBody) value[WRAPPER] = proxy;
+      if (nodeSlots && !sourceFileBody) value[WRAPPER] = proxy;
       cache.set(value, proxy);
       originals.set(proxy, value);
       if (tracked) nodeProxies.set(path, index, id, proxy);

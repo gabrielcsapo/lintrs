@@ -81,13 +81,15 @@ export function createWrapping(ctx) {
   };
   const unwrap = value => {
     if (value === null || typeof value !== "object") return value;
+    // A lazy handle unwraps to its cheap underlying object; reading RAW from
+    // it would hydrate it first.
+    if (ctx.lazy?.originals.has(value)) return ctx.lazy.originals.get(value);
     const raw = value[RAW];
     if (raw !== undefined) return raw;
     if (originals.has(value)) return originals.get(value);
     if (sourceFileResolvers.has(value)) return sourceFileResolvers.get(value)();
     if (symbolFacts?.compact && compactOriginals.has(value))
       return compactOriginals.get(value)();
-    if (ctx.lazy?.originals.has(value)) return ctx.lazy.originals.get(value);
     if (Array.isArray(value)) return value.map(unwrap);
     return value;
   };

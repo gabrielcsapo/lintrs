@@ -2,7 +2,6 @@ import { profiler } from "../profile.mjs";
 import { displayParts, docTags } from "./wrapping.mjs";
 
 export const RAW = Symbol("lintrs.raw");
-const SF_PATH = Symbol("lintrs.sfPath");
 const UNSET = Symbol("lintrs.unset");
 export const MISSING = Symbol("lintrs.missing");
 
@@ -962,12 +961,22 @@ export function createWrappers(ctx) {
   ]);
 
   class NodeWrapper {
+    // `translatedKind` is given for the kinds a wrapper stands in for (source
+    // files, heritage clauses); other nodes translate theirs when it is read,
+    // so wrapping a node whose kind has no TypeScript counterpart (such as
+    // JSDocUnknownTag, in a declarations array) does not throw.
     constructor(raw, translatedKind) {
       this[RAW] = raw;
-      this.kind = translatedKind;
+      this._kind = translatedKind;
       this._type = undefined;
       this._ctxType = undefined;
       this._sym = undefined;
+    }
+
+    get kind() {
+      let kind = this._kind;
+      if (kind === undefined) kind = this._kind = translateKind(this[RAW].kind);
+      return kind;
     }
 
     get parent() {
@@ -1066,7 +1075,7 @@ export function createWrappers(ctx) {
         const getter = desc.get;
         if (kindFieldNames.has(key)) {
           Object.defineProperty(targetProto, key, {
-            enumerable: true,
+            enumerable: false,
             configurable: true,
             get() {
               const raw = this[RAW];
@@ -1079,7 +1088,7 @@ export function createWrappers(ctx) {
           });
         } else {
           Object.defineProperty(targetProto, key, {
-            enumerable: true,
+            enumerable: false,
             configurable: true,
             get() {
               const v = getter.call(this[RAW]);
@@ -1178,23 +1187,25 @@ export function createWrappers(ctx) {
         ts.SyntaxKind.PropertyAccessExpression,
       );
     }
-    const rawKind = raw.kind;
-    const translatedKind = translateKind(rawKind);
-    if (rawKind === SyntaxKind.TypeParameter) {
-      return new TypeParamNodeWrapper(raw, translatedKind);
+    if (raw.kind === SyntaxKind.TypeParameter) {
+      return new TypeParamNodeWrapper(raw, undefined);
     }
-    return new NodeWrapper(raw, translatedKind);
+    return new NodeWrapper(raw, undefined);
   };
 
   // ── Fast Plain Checker Object ──────────────────────────────────────────────
 
   const createChecker = () => {
     const rawChecker = project.checker;
-    const checker = Object.create(null);
+    // A plain object, like the checker it stands in for: String(checker) and
+    // checker.hasOwnProperty still work.
+    const checker = {};
     checker[RAW] = rawChecker;
 
     const unwrapFast = value => {
       if (value === null || typeof value !== "object") return value;
+      // A lazy handle would hydrate on a RAW read; unwrap knows it.
+      if (lazy !== undefined) return ctx.unwrap(value);
       const raw = value[RAW];
       return raw !== undefined ? raw : ctx.unwrap(value);
     };
