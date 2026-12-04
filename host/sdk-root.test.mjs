@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -23,7 +24,9 @@ test(
   "typed lint works on a project outside the lintrs checkout",
   { skip: !existsSync(binary) && "lintrs binary missing" },
   t => {
-    const dir = mkdtempSync(join(tmpdir(), "lintrs-outside-"));
+    // Resolved: lintrs resolves -c patterns from its working directory,
+    // which the OS reports resolved (macOS's /var -> /private/var).
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "lintrs-outside-")));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     mkdirSync(join(dir, "node_modules"), { recursive: true });
     for (const entry of [

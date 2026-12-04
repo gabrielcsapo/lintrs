@@ -21,7 +21,7 @@ import {
 } from "node:worker_threads";
 
 import { loadConfig } from "./config.mjs";
-import { filterConfigRules } from "./rule-filter.mjs";
+import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { discoverFiles, selectFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
 
@@ -409,15 +409,16 @@ async function prepare(loaded, slice, quiet, profile, preScanned) {
   const inlineOverrides =
     profile?.phase("Inline configuration", configure) ?? configure();
   const libraries = new Set();
+  const filter = createConfigFilter(
+    loadedConfig.rules,
+    ruleFilterFor({ quiet, ruleFilter: loadedConfig.ruleFilter }),
+  );
   for (const file of files)
     for (const [id, setting] of Object.entries(
-      filterConfigRules(
-        inlineOverrides.get(file) ?? loadedConfig.configs.getConfig(file),
-        loadedConfig.rules,
-        loadedConfig.ruleFilter,
-      ).rules ?? {},
+      filter(inlineOverrides.get(file) ?? loadedConfig.configs.getConfig(file))
+        .rules ?? {},
     )) {
-      if (setting[0] === 0 || (quiet && setting[0] === 1)) continue;
+      if (setting[0] === 0) continue;
       const meta = loadedConfig.rules.get(id)?.meta?.lintrs;
       if (meta?.native !== true) continue;
       const { plugin, rule, crate, prebuilt, root } = meta;
@@ -490,6 +491,7 @@ async function prepareWorkerEnv(ownerRef) {
  * (TIMING); the single-thread path profiles into the caller's thread. */
 export async function lint({
   configPath,
+  basePath,
   paths,
   quiet,
   requireNative,
@@ -529,6 +531,7 @@ export async function lint({
               {
                 workerIndex: index,
                 configPath,
+                basePath,
                 quiet,
                 requireNative,
                 cursorBuffer,
@@ -544,8 +547,8 @@ export async function lint({
     }
 
     const loadedConfig = await (profile?.phaseAsync("Configuration load", () =>
-      loadConfig(configPath),
-    ) ?? loadConfig(configPath));
+      loadConfig(configPath, undefined, { basePath }),
+    ) ?? loadConfig(configPath, undefined, { basePath }));
     const { configs } = loadedConfig;
     warmRuntime(configs);
     const files =
@@ -614,6 +617,7 @@ export async function lint({
             {
               workerIndex: index,
               configPath,
+              basePath,
               quiet,
               requireNative,
               cursorBuffer,
@@ -849,8 +853,13 @@ if (!isMainThread) {
       parentPort.once("message", resolve),
     );
     const loaded = await (profile?.phaseAsync("Configuration load", () =>
-      loadConfig(workerData.configPath),
-    ) ?? loadConfig(workerData.configPath));
+      loadConfig(workerData.configPath, undefined, {
+        basePath: workerData.basePath,
+      }),
+    ) ??
+      loadConfig(workerData.configPath, undefined, {
+        basePath: workerData.basePath,
+      }));
     warmRuntime(loaded.configs);
     const work = await workPromise;
     claimsWork = work.mode !== "cancel";

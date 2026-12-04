@@ -152,7 +152,7 @@ export function createGraphQLHost(root) {
     };
   };
 
-  const lint = ({ filePath, text, config, rules, quiet }) => {
+  const lint = ({ filePath, text, config, rules }) => {
     const parsed = parse(text, filePath);
     const parserServices = services(
       config.languageOptions.parserOptions ?? {},
@@ -183,7 +183,7 @@ export function createGraphQLHost(root) {
     });
     const listeners = new Map();
     for (const [id, setting] of Object.entries(config.rules ?? {})) {
-      if (setting[0] === 0 || (quiet && setting[0] === 1)) continue;
+      if (setting[0] === 0) continue;
       const rule = rules.get(id);
       if (rule === undefined)
         throw new Error(`No implementation for GraphQL rule ${id}`);

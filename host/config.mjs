@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { configArrayClass } from "./config-array.mjs";
@@ -33,14 +33,31 @@ function compactProjects(config, projects) {
   };
 }
 
+/** The first `require` that can resolve ESLint, from each directory in order. */
+function eslintResolver(directories) {
+  for (const directory of directories) {
+    const require = createRequire(join(directory, "noop.js"));
+    try {
+      require.resolve("eslint");
+      return require;
+    } catch {}
+  }
+  throw new Error(`Cannot find module 'eslint' from ${directories.join(", ")}`);
+}
+
 /**
  * `overrideConfig` entries follow the file's configs, as ESLint's
  * `overrideConfig` option does.
+ *
+ * `basePath` is the root for `files`, `ignores`, relative project paths and
+ * rules' `cwd`: by default the config module's directory, as for a config
+ * ESLint finds by lookup. The CLI passes its working directory, as ESLint
+ * does for `-c`, so a config module may live outside the project.
  */
 export async function loadConfig(
   path,
   exportName = process.env.LINTRS_CONFIG_EXPORT ?? "default",
-  { overrideConfig = [] } = {},
+  { overrideConfig = [], basePath } = {},
 ) {
   const entry = resolve(path);
   if (!/\.[cm]?js$/.test(entry)) {
@@ -48,18 +65,16 @@ export async function loadConfig(
       `The compatibility host requires a flat-config module: ${entry}`,
     );
   }
-  const require = createRequire(entry);
+  const root = basePath === undefined ? dirname(entry) : resolve(basePath);
+  // The project's ESLint first, then the one beside the config module.
+  const require = eslintResolver(
+    root === dirname(entry) ? [root] : [root, dirname(entry)],
+  );
   const eslintRequire = createRequire(require.resolve("eslint"));
   const FlatConfigArray = configArrayClass(eslintRequire);
   const { builtinRules } = require("eslint/use-at-your-own-risk");
   const module = await import(pathToFileURL(entry).href);
   const imported = module[exportName];
-  if (module.basePath !== undefined && typeof module.basePath !== "string")
-    throw new Error("basePath must be a string");
-  const root =
-    module.basePath === undefined
-      ? dirname(entry)
-      : resolve(dirname(entry), module.basePath);
   const ruleFilter = module.ruleFilter;
   if (ruleFilter !== undefined && typeof ruleFilter !== "function")
     throw new Error("ruleFilter must be a function");

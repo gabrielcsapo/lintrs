@@ -6,7 +6,7 @@ import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
 import { nativeBinding } from "./native/home.mjs";
 import { loadConfig } from "./config.mjs";
-import { filterConfigRules } from "./rule-filter.mjs";
+import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
 import { createGraphQLHost } from "./graphql.mjs";
 import {
@@ -391,13 +391,11 @@ export async function runHost({
     root,
     lookupRule,
   } = loadedConfig ?? (await loadConfig(configPath));
-  const filtered = new WeakMap();
-  const filter = config => {
-    if (ruleFilter === undefined || config === undefined) return config;
-    if (!filtered.has(config))
-      filtered.set(config, filterConfigRules(config, rules, ruleFilter));
-    return filtered.get(config);
-  };
+  // The rules this run owns: --quiet and the config's ruleFilter, applied
+  // after inline configuration. Skipped rules are off in every config the
+  // run sees, so nothing below checks --quiet for rule selection.
+  const selectRule = ruleFilterFor({ quiet, ruleFilter });
+  const filter = createConfigFilter(rules, selectRule);
   const dynamic = nextBatch !== undefined;
   let configs = baseConfigs;
   let files = [];
@@ -428,7 +426,7 @@ export async function runHost({
       configs = {
         getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
       };
-    if (ruleFilter !== undefined) {
+    if (selectRule !== undefined) {
       const original = configs;
       configs = { getConfig: file => filter(original.getConfig(file)) };
     }
@@ -439,7 +437,7 @@ export async function runHost({
           configs.getConfig(file).rules ?? {},
         )) {
           const severity = setting[0] ?? 0;
-          if (severity === 0 || (quiet && severity === 1)) continue;
+          if (severity === 0) continue;
           if (
             file.endsWith(".graphql") ||
             rules.get(id)?.meta?.lintrs?.native !== true
@@ -695,7 +693,7 @@ export async function runHost({
       );
     };
   }
-  const nativeSpecsFor = createNativeRulePreparer(nativeRules, { quiet });
+  const nativeSpecsFor = createNativeRulePreparer(nativeRules);
   const nativeMessagesFor = (filePath, config, position, jsSkipped) => {
     const { specs, libraries } = nativeSpecsFor(config);
     if (specs.length === 0) return [];
@@ -765,8 +763,7 @@ export async function runHost({
     const ruleEntries = Object.entries(config.rules ?? {});
     const hasJsRules = ruleEntries.some(([ruleId, setting]) => {
       if (nativeRules.has(ruleId)) return false;
-      const severity = setting[0] ?? 0;
-      return severity > 0 && (!quiet || severity === 2);
+      return (setting[0] ?? 0) > 0;
     });
     entry = {
       hasJsRules,
@@ -911,8 +908,7 @@ export async function runHost({
       );
       entry.enabled = runtimeIds
         .filter(id => {
-          const severity = config.rules?.[registeredIds.get(id)]?.[0] ?? 0;
-          return severity > 0 && (!quiet || severity === 2);
+          return (config.rules?.[registeredIds.get(id)]?.[0] ?? 0) > 0;
         })
         .sort(
           (a, b) =>
@@ -926,7 +922,7 @@ export async function runHost({
           const [index, id] = jsRuleEntries[i];
           const setting = configRules[id];
           const severity = setting?.[0] ?? 0;
-          if (severity > 0 && (!quiet || severity === 2)) {
+          if (severity > 0) {
             ruleSettings[index] = {
               severity,
               options: setting.slice(1),
@@ -1396,7 +1392,7 @@ export async function runHost({
         emit({
           filePath,
           text,
-          messages: lintGraphQL({ filePath, text, config, rules, quiet }),
+          messages: lintGraphQL({ filePath, text, config, rules }),
           usedDeprecatedRules: cached.usedDeprecatedRules,
           noInlineConfig: cached.noInlineConfig,
           reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,

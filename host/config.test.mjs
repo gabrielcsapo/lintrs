@@ -68,7 +68,6 @@ test("configuration entries without native metadata retain their identity", asyn
 });
 
 for (const [name, value, message] of [
-  ["basePath", 42, "basePath must be a string"],
   ["ruleFilter", false, "ruleFilter must be a function"],
 ]) {
   test(`invalid ${name} exports fail configuration`, async t => {
