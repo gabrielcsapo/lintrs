@@ -23,14 +23,15 @@ import { encodeIllFormedFixes } from "./results.mjs";
 import { tracer } from "./trace.mjs";
 import { createTypeServices } from "./type-services.mjs";
 
+const NativeWeakMap = WeakMap;
 const require = createRequire(import.meta.url);
 const eslintRequire = createRequire(require.resolve("eslint"));
 const standardGlobals = eslintRequire("../conf/globals.js");
-const configuredGlobals = new WeakMap();
+const configuredGlobals = new NativeWeakMap();
 const { SourceCode } = require("eslint");
 // One registration of each rule registry with the runtime, per thread.
 const registrations = new Map();
-const ruleIdentities = new WeakMap();
+const ruleIdentities = new NativeWeakMap();
 let nextRuleIdentity = 0;
 let activeRules;
 
@@ -89,19 +90,28 @@ function registrationFor(rules) {
   );
 }
 
-// Where a rule's adapted context keeps its file's and its own values.
-const contextState = Symbol("lintrs context state");
+// Where a rule's adapted context and per-file sourceCode keep their values.
+const S_FILE = Symbol("lintrs context file");
+const S_OPTIONS = Symbol("lintrs context options");
+const S_REPORT = Symbol("lintrs context report");
+const SC_BASE = Symbol("lintrs sourceCode base");
+const SC_SERVICES = Symbol("lintrs sourceCode services");
+const SC_DIRECTIVES = Symbol("lintrs sourceCode directives");
 
-function dispatcherFor(name, meta) {
+function dispatcherFor(index, meta) {
   return {
     meta,
     create(context) {
-      const implementation = activeRules?.[name];
-      if (implementation === undefined)
-        throw new Error(`No active rule for ${name}`);
-      return implementation.create(context);
+      const createRule = activeRules?.[index];
+      if (createRule === undefined)
+        throw new Error(`No active rule for r${index}`);
+      return createRule(context);
     },
   };
+}
+
+function compareMessages(a, b) {
+  return a.line - b.line || a.column - b.column;
 }
 
 function mergeFixes(fixes, text) {
@@ -146,8 +156,28 @@ function collectSuggestionData(descriptor, data) {
 
 function positions(text) {
   const starts = [0];
-  for (const match of text.matchAll(/\r\n|[\n\r\u2028\u2029]/gu)) {
-    starts.push(match.index + match[0].length);
+  if (
+    text.indexOf("\r") === -1 &&
+    text.indexOf("\u2028") === -1 &&
+    text.indexOf("\u2029") === -1
+  ) {
+    let pos = 0;
+    while ((pos = text.indexOf("\n", pos)) !== -1) {
+      starts.push(++pos);
+    }
+  } else {
+    const len = text.length;
+    for (let i = 0; i < len; i++) {
+      const ch = text.charCodeAt(i);
+      if (ch === 10) {
+        starts.push(i + 1);
+      } else if (ch === 13) {
+        if (i + 1 < len && text.charCodeAt(i + 1) === 10) i++;
+        starts.push(i + 1);
+      } else if (ch === 0x2028 || ch === 0x2029) {
+        starts.push(i + 1);
+      }
+    }
   }
   return offset => {
     let lo = 0;
@@ -202,40 +232,6 @@ function deprecatedRules(config, rules) {
       },
     ];
   });
-}
-
-// Where oxlint's AST differs from what ESLint's rules and code-path analysis
-// expect. Only two places, both checked against the runtime's deserializer
-// (vendor/oxlint-runtime/runtime.js), so most files need no walk, which would
-// also make the runtime deserialize every node:
-// - `declare module "x";` has no `body` key; the code-path traverser needs
-//   absent children to be null. TypeScript only allows these at the top level.
-// - typescript-eslint's rules read an enum's `members`, an alias of
-//   `body.members` that oxlint does not set. Enums can appear wherever a
-//   statement can, so a file that mentions `enum` is walked in full.
-function normalizeVisitorFields(sourceCode, text) {
-  for (const statement of sourceCode.ast.body)
-    if (
-      statement.type === "TSModuleDeclaration" &&
-      statement.body === undefined
-    )
-      Object.defineProperty(statement, "body", { value: null });
-  if (!/\benum\b/u.test(text)) return;
-  const visit = node => {
-    if (node.type === "TSEnumDeclaration" && node.members === undefined)
-      Object.defineProperty(node, "members", { value: node.body.members });
-    // Indexed loops: iterators allocated hundreds of megabytes on a large
-    // project.
-    const keys = sourceCode.visitorKeys[node.type] ?? [];
-    for (let k = 0; k < keys.length; k++) {
-      const child = node[keys[k]];
-      if (Array.isArray(child)) {
-        for (let i = 0; i < child.length; i++)
-          if (child[i] != null) visit(child[i]);
-      } else if (child != null) visit(child);
-    }
-  };
-  visit(sourceCode.ast);
 }
 
 // oxlint's JS plugin runtime (vendor/oxlint-runtime) and lintrs's binding,
@@ -441,8 +437,54 @@ export async function runHost({
   };
   const ruleNames = new Map();
   const registeredIds = new Map();
-  const wrappedRules = {};
+  const wrappedRules = new Array(rules.size);
+  const wrappedMeta = [];
+  const jsRuleEntries = [];
   const nativeRules = new Map();
+  const getCwd = () => root;
+  let FileSourceCode;
+  let fileSourceCodeBase;
+  const buildSourceCode = base => {
+    if (fileSourceCodeBase !== base) {
+      fileSourceCodeBase = base;
+      const proto = Object.create(base, {
+        getDisableDirectives: {
+          get() {
+            let fn = this[SC_DIRECTIVES];
+            if (fn === undefined) {
+              fn = disableDirectivesFor(this[SC_BASE]);
+              this[SC_DIRECTIVES] = fn;
+            }
+            return fn;
+          },
+        },
+        ...(services === undefined
+          ? {}
+          : {
+              parserServices: {
+                get() {
+                  return this[SC_SERVICES];
+                },
+              },
+            }),
+      });
+      FileSourceCode = function FileSourceCode(rawBase, parserServices) {
+        this[SC_BASE] = rawBase;
+        this[SC_SERVICES] = parserServices;
+        this[SC_DIRECTIVES] = undefined;
+      };
+      FileSourceCode.prototype = proto;
+    }
+    const parserServices =
+      services === undefined
+        ? undefined
+        : (current.services ??= profile
+            ? profile.phase("Type services setup", () =>
+                services(current.filePath, base, current.config),
+              )
+            : services(current.filePath, base, current.config));
+    return new FileSourceCode(base, parserServices);
+  };
   for (const [index, [id, rule]] of [...rules].entries()) {
     if (rule.meta?.lintrs?.native === true) {
       nativeRules.set(id, rule);
@@ -450,109 +492,84 @@ export async function runHost({
     }
     const name = `r${index}`;
     ruleNames.set(name, id);
+    wrappedMeta.push([name, index, rule.meta]);
+    jsRuleEntries.push([index, id]);
     // ESLint gives each rule a new context for every file. Its constant part
     // lives on a prototype built once per runtime context (the runtime keeps
-    // one per rule); each file's context is a bare object over it, with
-    // the file's and the rule's values in one slot the getters read, so a
-    // context kept past its file still answers for that file.
-    let prototype;
+    // one per rule); each file's context is an instance over it with inline
+    // symbol slots so a context kept past its file still answers for that file.
+    let AdaptedContext;
     let prototypeContext;
-    wrappedRules[name] = {
-      meta: rule.meta,
-      create(context) {
-        const setting = current.config.rules?.[id];
-        const severity = setting?.[0] ?? 0;
-        if (severity === 0 || (quiet && severity === 1)) return {};
-        if (!current.normalized) {
-          // The file's buffer is reused once its rules ran; keep the text
-          // the runtime decodes from it rather than reading the file again.
-          current.text = context.sourceCode.text;
-          normalizeVisitorFields(context.sourceCode, current.text);
+    let reportWarn;
+    let reportError;
+    let within;
+    let withinReady = false;
+    wrappedRules[index] = function create(context) {
+      const ruleSetting = current.cached.ruleSettings[index];
+      if (ruleSetting === undefined) return {};
+      const { severity, options } = ruleSetting;
+      if (!current.normalized) {
+        // The file's buffer is reused once its rules ran; keep the text
+        // the runtime decodes from it rather than reading the file again.
+        current.text = context.sourceCode.text;
+        if (current.cached.handledInlineGlobals)
           applyInlineGlobals(context.sourceCode, current.config);
-          current.normalized = true;
-        }
-        const sourceCode = (current.sourceCode ??= Object.create(
-          context.sourceCode,
-          {
-            getDisableDirectives: {
-              value: disableDirectivesFor(context.sourceCode),
+        current.normalized = true;
+      }
+      const sourceCode = (current.sourceCode ??= buildSourceCode(
+        context.sourceCode,
+      ));
+      if (prototypeContext !== context) {
+        prototypeContext = context;
+        const prototype = Object.create(context, {
+          id: { value: id },
+          options: {
+            get() {
+              return this[S_OPTIONS];
             },
-            ...(services === undefined
-              ? {}
-              : {
-                  parserServices: {
-                    value: (current.services ??= profile
-                      ? profile.phase("Type services setup", () =>
-                          services(
-                            current.filePath,
-                            context.sourceCode,
-                            current.config,
-                          ),
-                        )
-                      : services(
-                          current.filePath,
-                          context.sourceCode,
-                          current.config,
-                        )),
-                  },
-                }),
           },
-        ));
-        if (prototypeContext !== context) {
-          prototypeContext = context;
-          prototype = Object.create(context, {
-            id: { value: id },
-            options: {
-              get() {
-                return this[contextState].options;
-              },
+          report: {
+            get() {
+              return this[S_REPORT];
             },
-            report: {
-              get() {
-                return this[contextState].report;
-              },
+          },
+          settings: {
+            get() {
+              return this[S_FILE].settings;
             },
-            settings: {
-              get() {
-                return this[contextState].file.settings;
-              },
+          },
+          languageOptions: {
+            get() {
+              return this[S_FILE].languageOptions;
             },
-            languageOptions: {
-              get() {
-                return this[contextState].file.languageOptions;
-              },
+          },
+          parserOptions: {
+            get() {
+              return this[S_FILE].parserOptions;
             },
-            parserOptions: {
-              get() {
-                return this[contextState].file.parserOptions;
-              },
+          },
+          sourceCode: {
+            get() {
+              return this[S_FILE].sourceCode;
             },
-            sourceCode: {
-              get() {
-                return this[contextState].file.sourceCode;
-              },
+          },
+          getSourceCode: {
+            get() {
+              return this[S_FILE].getSourceCode;
             },
-            getSourceCode: {
-              get() {
-                return this[contextState].file.getSourceCode;
-              },
-            },
-            cwd: { value: root },
-            getCwd: { value: () => root },
-          });
-        }
-        const file = (current.contextFile ??= {
-          settings: current.config.settings ?? {},
-          languageOptions: current.config.languageOptions,
-          parserOptions: current.config.languageOptions.parserOptions ?? {},
-          sourceCode,
-          getSourceCode: () => sourceCode,
+          },
+          cwd: { value: root },
+          getCwd: { value: getCwd },
         });
-        const adapted = Object.create(prototype);
-        adapted[contextState] = {
-          file,
-          options: setting.slice(1),
-          report: (descriptor, ...args) => {
+        AdaptedContext = function AdaptedContext(file, ruleOptions, report) {
+          this[S_FILE] = file;
+          this[S_OPTIONS] = ruleOptions;
+          this[S_REPORT] = report;
+        };
+        AdaptedContext.prototype = prototype;
+        const makeReport =
+          level =>
+          (descriptor, ...args) => {
             const suggestionData = [];
             context.report(
               collectSuggestionData(descriptor, suggestionData),
@@ -560,17 +577,35 @@ export async function runHost({
             );
             current.reports.push({
               id,
-              severity,
+              severity: level,
               nodeType: descriptor.node?.type ?? descriptor.type ?? null,
               loc: descriptor.loc,
               suggestionData,
             });
-          },
-        };
-        // Listeners run inside the access-plan scope (adaptive facts) and/or
-        // a profiler rule frame (TIMING); without either, they run as is.
+          };
+        reportWarn = makeReport(1);
+        reportError = makeReport(2);
+      }
+      const file = (current.contextFile ??= {
+        settings: current.cached.settings,
+        languageOptions: current.config.languageOptions,
+        parserOptions: current.cached.parserOptions,
+        sourceCode,
+        getSourceCode: () => sourceCode,
+      });
+      const adapted = new AdaptedContext(
+        file,
+        // A fresh array for every file, as ESLint's Linter gives: a rule
+        // that edits its options in place must not change later files'.
+        options.slice(),
+        severity === 2 ? reportError : reportWarn,
+      );
+      // Listeners run inside the access-plan scope (adaptive facts) and/or
+      // a profiler rule frame (TIMING); without either, they run as is.
+      if (!withinReady) {
+        withinReady = true;
         const withRule = services?.withRule;
-        const within =
+        within =
           profile === undefined
             ? withRule === undefined
               ? undefined
@@ -578,17 +613,17 @@ export async function runHost({
             : withRule === undefined
               ? fn => profile.rule(id, fn)
               : fn => profile.rule(id, () => withRule(id, fn));
-        if (within === undefined) return rule.create(adapted);
-        const listeners = within(() => rule.create(adapted));
-        return Object.fromEntries(
-          Object.entries(listeners).map(([selector, listener]) => [
-            selector,
-            function (...args) {
-              return within(() => listener.apply(this, args));
-            },
-          ]),
-        );
-      },
+      }
+      if (within === undefined) return rule.create(adapted);
+      const listeners = within(() => rule.create(adapted));
+      return Object.fromEntries(
+        Object.entries(listeners).map(([selector, listener]) => [
+          selector,
+          function (...args) {
+            return within(() => listener.apply(this, args));
+          },
+        ]),
+      );
     };
   }
   const nativeSpecsFor = createNativeRulePreparer(nativeRules, { quiet });
@@ -654,7 +689,7 @@ export async function runHost({
       };
     });
   };
-  const configCache = new WeakMap();
+  const configCache = new NativeWeakMap();
   const cachedConfig = config => {
     let entry = configCache.get(config);
     if (entry !== undefined) return entry;
@@ -668,6 +703,9 @@ export async function runHost({
       hasJsRules,
       enabled: undefined,
       optionsIds: undefined,
+      ruleSettings: undefined,
+      settings: config.settings ?? {},
+      parserOptions: config.languageOptions?.parserOptions ?? {},
       settingsJSON: undefined,
       globalsJSON: undefined,
       usedDeprecatedRules: undefined,
@@ -737,9 +775,9 @@ export async function runHost({
     let registered = registrations.get(registrationId);
     if (registered === undefined) {
       const dispatchers = Object.fromEntries(
-        Object.entries(wrappedRules).map(([name, rule]) => [
+        wrappedMeta.map(([name, index, meta]) => [
           name,
-          dispatcherFor(name, rule.meta),
+          dispatcherFor(index, meta),
         ]),
       );
       registered = runtime.registerPlugin(
@@ -789,6 +827,22 @@ export async function runHost({
             order.get(registeredIds.get(a)) - order.get(registeredIds.get(b)),
         );
       entry.optionsIds = entry.enabled.map(() => 0);
+      const ruleSettings = new Array(wrappedRules.length);
+      const configRules = config.rules;
+      if (configRules !== undefined) {
+        for (let i = 0; i < jsRuleEntries.length; i++) {
+          const [index, id] = jsRuleEntries[i];
+          const setting = configRules[id];
+          const severity = setting?.[0] ?? 0;
+          if (severity > 0 && (!quiet || severity === 2)) {
+            ruleSettings[index] = {
+              severity,
+              options: setting.slice(1),
+            };
+          }
+        }
+      }
+      entry.ruleSettings = ruleSettings;
       entry.settingsJSON = JSON.stringify(config.settings ?? {});
       entry.globalsJSON = globalsForConfig(config);
     }
@@ -818,7 +872,7 @@ export async function runHost({
     }
     const [bufferId, buffer] = parsed;
     const cached = runtimeConfigFor(config);
-    current = { config, filePath, reports: [] };
+    current = { config, cached, filePath, reports: [] };
     const result = runtime.lintFile(
       filePath,
       bufferId,
@@ -844,13 +898,14 @@ export async function runHost({
       }
     }
     // The text the runtime decoded for the file's rules, if any ran.
-    const text = (current.text ?? readFileSync(filePath, "utf8")).replace(
-      /^\uFEFF/u,
-      "",
-    );
+    const rawText = current.text ?? readFileSync(filePath, "utf8");
+    const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
     lastFileBytes = text.length;
     const position = lazyPositions(text);
-    const nativeMessages = nativeMessagesFor(filePath, config, position, false);
+    const nativeMessages =
+      nativeRules.size === 0
+        ? undefined
+        : nativeMessagesFor(filePath, config, position, false);
     const messages = (current.diagnostics ?? []).map((diagnostic, index) => {
       const report = current.reports[index];
       const start =
@@ -898,8 +953,9 @@ export async function runHost({
         suggestions,
       };
     });
-    messages.push(...nativeMessages);
-    messages.sort((a, b) => a.line - b.line || a.column - b.column);
+    if (nativeMessages !== undefined && nativeMessages.length > 0)
+      messages.push(...nativeMessages);
+    if (messages.length > 1) messages.sort(compareMessages);
     emit({
       filePath,
       text: finalizeText(text, messages, cached.prefixes),

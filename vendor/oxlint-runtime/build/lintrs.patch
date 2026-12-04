@@ -1,0 +1,446 @@
+diff --git a/vendor/oxlint-runtime/runtime.js b/vendor/oxlint-runtime/runtime.js
+--- a/vendor/oxlint-runtime/runtime.js
++++ b/vendor/oxlint-runtime/runtime.js
+@@ -3,6 +3,7 @@
+ // Upstream: https://github.com/oxc-project/oxc oxlint_v1.96.0 (0601085d91bc88dc2427cac98de5947d074a9ca7), MIT (LICENSE).
+ // Bundled third-party packages: THIRD-PARTY-LICENSES.md.
+ import { createRequire } from "node:module";
++const NativeWeakMap = WeakMap;
+ 
+ //#region \0rolldown/runtime.js
+ var __create = Object.create;
+@@ -2786,6 +2787,7 @@ function deserializeTSEnumDeclaration(pos) {
+ 	let node$0, start, end, previousParent = parent, node = parent = (node$0 = ObjectCreate$1(NodeProto), node$0.type = "TSEnumDeclaration", node$0.id = null, node$0.body = null, node$0.const = deserializeBool(pos + 12), node$0.declare = deserializeBool(pos + 13), node$0.start = start = deserializeI32(pos), node$0.end = end = deserializeI32(pos + 4), node$0.range = [start, end], node$0.parent = parent, node$0);
+ 	node.id = deserializeBindingIdentifier(pos + 16);
+ 	node.body = deserializeTSEnumBody(pos + 48);
++	__defProp(node, "members", { value: node.body.members });
+ 	parent = previousParent;
+ 	return node;
+ }
+@@ -3250,6 +3252,7 @@ function deserializeTSTypePredicateName(pos) {
+ }
+ function deserializeTSExternalModuleDeclaration(pos) {
+ 	let node$0, start = deserializeI32(pos), end = deserializeI32(pos + 4), declare = deserializeBool(pos + 72), previousParent = parent, body = deserializeOptionBoxTSModuleBlock(pos + 64), node = parent = (node$0 = ObjectCreate$1(NodeProto), node$0.type = "TSModuleDeclaration", node$0.id = null, body !== null && (node$0.body = body), node$0.kind = "module", node$0.declare = declare, node$0.global = false, node$0.start = start, node$0.end = end, node$0.range = [start, end], node$0.parent = parent, node$0);
++	if (body === null) __defProp(node, "body", { value: null });
+ 	node.id = deserializeStringLiteral(pos + 16);
+ 	body !== null && (body.parent = node);
+ 	parent = previousParent;
+@@ -5258,12 +5261,12 @@ function deepCloneJsonArray(arr) {
+ const JSONParse$3 = JSON.parse;
+ let settingsJSON = null;
+ let settings = null;
++let lastSettingsJSON = null;
++let lastSettings = null;
++const settingsCache = new Map();
+ /**
+ * Updates the settings for the file.
+ *
+-* TODO(perf): Settings are deserialized once per file to accommodate folder level settings,
+-* even if the settings haven't changed.
+-*
+ * @param settingsJSONInput - Settings for the file as JSON
+ */
+ function setSettingsForFile(settingsJSONInput) {
+@@ -5273,8 +5276,19 @@ function setSettingsForFile(settingsJSONInput) {
+ * Deserialize settings from JSON.
+ */
+ function initSettings() {
+-	settings = JSONParse$3(settingsJSON);
+-	deepFreezeJsonValue(settings);
++	if (settingsJSON === lastSettingsJSON) {
++		settings = lastSettings;
++		return;
++	}
++	let cached = settingsCache.get(settingsJSON);
++	if (cached === void 0) {
++		cached = JSONParse$3(settingsJSON);
++		deepFreezeJsonValue(cached);
++		if (settingsCache.size >= 64) settingsCache.clear();
++		settingsCache.set(settingsJSON, cached);
++	}
++	lastSettingsJSON = settingsJSON;
++	lastSettings = settings = cached;
+ }
+ /**
+ * Reset settings.
+@@ -5292,12 +5306,12 @@ const ObjectFreeze$4 = Object.freeze;
+ let globalsJSON = null;
+ let globals = null;
+ let envs = null;
++let lastGlobalsJSON = null;
++let lastGlobalsEntry = null;
++const globalsCache = new Map();
+ /**
+ * Updates the globals for the file.
+ *
+-* TODO(perf): Globals are deserialized once per file to accommodate folder level settings,
+-* even if the globals haven't changed.
+-*
+ * @param globalsJSONInput - Globals for the file as JSON
+ */
+ function setGlobalsForFile(globalsJSONInput) {
+@@ -5309,9 +5323,29 @@ function setGlobalsForFile(globalsJSONInput) {
+ * Caller must ensure that `globalsJSON` has been initialized before calling this function.
+ */
+ function initGlobals() {
+-	({globals, envs} = JSONParse$2(globalsJSON));
+-	ObjectFreeze$4(globals);
+-	ObjectFreeze$4(envs);
++	if (globalsJSON === lastGlobalsJSON) {
++		globals = lastGlobalsEntry.globals;
++		envs = lastGlobalsEntry.envs;
++		return;
++	}
++	let entry = globalsCache.get(globalsJSON);
++	if (entry === void 0) {
++		const parsed = JSONParse$2(globalsJSON);
++		ObjectFreeze$4(parsed.globals);
++		ObjectFreeze$4(parsed.envs);
++		entry = {
++			globals: parsed.globals,
++			envs: parsed.envs,
++			names: null,
++			writables: null
++		};
++		if (globalsCache.size >= 64) globalsCache.clear();
++		globalsCache.set(globalsJSON, entry);
++	}
++	lastGlobalsJSON = globalsJSON;
++	lastGlobalsEntry = entry;
++	globals = entry.globals;
++	envs = entry.envs;
+ }
+ /**
+ * Reset globals.
+@@ -13876,10 +13910,10 @@ var require_ScopeManager = /* @__PURE__ */ __commonJSMin(((exports) => {
+ 		constructor(options) {
+ 			this.scopes = [];
+ 			this.globalScope = null;
+-			this.nodeToScope = /* @__PURE__ */ new WeakMap();
++			this.nodeToScope = /* @__PURE__ */ new NativeWeakMap();
+ 			this.currentScope = null;
+ 			this.#options = options;
+-			this.declaredVariables = /* @__PURE__ */ new WeakMap();
++			this.declaredVariables = /* @__PURE__ */ new NativeWeakMap();
+ 		}
+ 		isES6() {
+ 			return true;
+@@ -17485,41 +17519,97 @@ function initTsScopeManager() {
+ function addGlobals() {
+ 	const globalScope = tsScopeManager.scopes[0];
+ 	if (globals === null) initGlobals();
+-	for (const envName in envs) {
+-		const preset = ENVS.get(envName);
+-		if (preset === void 0) continue;
+-		const { readonly, writable } = preset;
+-		for (let i = 0, len = readonly.length; i < len; i++) {
+-			const varName = readonly[i];
+-			if (!ObjectHasOwn$1(globals, varName)) createGlobalVariable(varName, globalScope, false);
+-		}
+-		for (let i = 0, len = writable.length; i < len; i++) {
+-			const varName = writable[i];
+-			if (!ObjectHasOwn$1(globals, varName)) createGlobalVariable(varName, globalScope, true);
+-		}
+-	}
+-	for (const name in globals) {
+-		const value = globals[name];
+-		if (value !== "off") createGlobalVariable(name, globalScope, value === "writable");
+-	}
+-	globalScope.through = globalScope.through.filter((ref) => {
+-		const { name } = ref.identifier;
+-		const variable = globalScope.set.get(name);
+-		if (!variable) return true;
+-		ref.resolved = variable;
+-		variable.references.push(ref);
+-		return false;
+-	});
++	let names = lastGlobalsEntry.names;
++	let writables = lastGlobalsEntry.writables;
++	if (names === null) {
++		const entries = new Map();
++		for (const envName in envs) {
++			const preset = ENVS.get(envName);
++			if (preset === void 0) continue;
++			const { readonly, writable } = preset;
++			for (let i = 0, len = readonly.length; i < len; i++) {
++				const varName = readonly[i];
++				if (!ObjectHasOwn$1(globals, varName)) entries.set(varName, false);
++			}
++			for (let i = 0, len = writable.length; i < len; i++) {
++				const varName = writable[i];
++				if (!ObjectHasOwn$1(globals, varName)) entries.set(varName, true);
++			}
++		}
++		for (const name in globals) {
++			const value = globals[name];
++			if (value !== "off") entries.set(name, value === "writable");
++		}
++		const size = entries.size;
++		names = new Array(size);
++		writables = new Array(size);
++		let idx = 0;
++		for (const [name, isWritable] of entries) {
++			names[idx] = name;
++			writables[idx] = isWritable;
++			idx++;
++		}
++		lastGlobalsEntry.names = names;
++		lastGlobalsEntry.writables = writables;
++	}
++	const set = globalScope.set;
++	const vars = globalScope.variables;
++	if (set.size === 0) {
++		const VariableCtor = import_dist.Variable;
++		for (let i = 0, len = names.length; i < len; i++) {
++			const name = names[i];
++			const isWritable = writables[i];
++			const variable = new VariableCtor(name, globalScope);
++			variable.writeable = isWritable;
++			variable.eslintImplicitGlobalSetting = isWritable ? "writable" : "readonly";
++			variable.eslintExplicitGlobal = false;
++			variable.eslintExplicitGlobalComments = void 0;
++			set.set(name, variable);
++			vars.push(variable);
++		}
++	} else {
++		for (let i = 0, len = names.length; i < len; i++) {
++			createGlobalVariable(names[i], globalScope, writables[i]);
++		}
++	}
++	const through = globalScope.through;
++	if (through.length !== 0) {
++		let write = 0;
++		for (let i = 0, len = through.length; i < len; i++) {
++			const ref = through[i];
++			const variable = set.get(ref.identifier.name);
++			if (variable === void 0) {
++				through[write++] = ref;
++			} else {
++				ref.resolved = variable;
++				variable.references.push(ref);
++			}
++		}
++		through.length = write;
++	}
+ 	const { implicit } = globalScope;
+-	implicit.variables = implicit.variables.filter((variable) => {
+-		const { name } = variable;
+-		if (globalScope.set.has(name)) {
+-			implicit.set.delete(name);
+-			return false;
++	if (implicit.variables.length !== 0) {
++		const implVars = implicit.variables;
++		let write = 0;
++		for (let i = 0, len = implVars.length; i < len; i++) {
++			const variable = implVars[i];
++			if (set.has(variable.name)) {
++				implicit.set.delete(variable.name);
++			} else {
++				implVars[write++] = variable;
++			}
+ 		}
+-		return true;
+-	});
+-	implicit.leftToBeResolved = implicit.leftToBeResolved.filter((ref) => !globalScope.set.has(ref.identifier.name));
++		implVars.length = write;
++	}
++	if (implicit.leftToBeResolved.length !== 0) {
++		const left = implicit.leftToBeResolved;
++		let write = 0;
++		for (let i = 0, len = left.length; i < len; i++) {
++			const ref = left[i];
++			if (!set.has(ref.identifier.name)) left[write++] = ref;
++		}
++		left.length = write;
++	}
+ }
+ /**
+ * Create a global variable with the given name and add it to the global scope.
+@@ -18846,7 +18936,7 @@ let resetWeakMapsFn;
+ *
+ * When key is anything other than `SOURCE_CODE`, the `WeakMap` behaves normally.
+ */
+-var PatchedWeakMap = class extends WeakMap {
++var PatchedWeakMap = class extends NativeWeakMap {
+ 	#value;
+ 	#valueIsSet = false;
+ 	#isTracked = false;
+@@ -32361,7 +32451,7 @@ var require_esquery_min = /* @__PURE__ */ __commonJSMin(((exports, module, this$
+ 			}
+ 			return e;
+ 		}
+-		var l = "function" == typeof WeakMap ? /* @__PURE__ */ new WeakMap() : null;
++		var l = "function" == typeof NativeWeakMap ? /* @__PURE__ */ new NativeWeakMap() : null;
+ 		function c(e) {
+ 			if (null == e) return function() {
+ 				return !0;
+@@ -32912,6 +33002,47 @@ for (let i = NON_LEAF_NODE_TYPES_COUNT; i !== 0; i--) enterExitObjectCache.push(
+ });
+ const visitPropsCache = [];
+ let visitPropsCacheNextIndex = 0;
++const visitorKeyCache = new Map();
++function getVisitorKeyInfo(rawKey) {
++	let info = visitorKeyCache.get(rawKey);
++	if (info !== void 0) return info;
++	let name = rawKey;
++	let specificity = 0;
++	const isExit = name.endsWith(":exit");
++	if (isExit) {
++		name = name.slice(0, -5);
++		specificity = EXIT_FLAG;
++	}
++	const typeId = NODE_TYPE_IDS_MAP.get(name);
++	if (typeId !== void 0) {
++		info = {
++			name,
++			isExit,
++			specificity: specificity | 1,
++			typeId,
++			selector: null
++		};
++	} else if (name !== "*") {
++		const selector = parseSelector(name);
++		info = {
++			name,
++			isExit,
++			specificity: specificity | selector.specificity,
++			typeId: -1,
++			selector
++		};
++	} else {
++		info = {
++			name,
++			isExit,
++			specificity,
++			typeId: -1,
++			selector: null
++		};
++	}
++	visitorKeyCache.set(rawKey, info);
++	return info;
++}
+ /**
+ * Add a visitor to compiled visitor.
+ *
+@@ -32930,40 +33061,33 @@ function addVisitorToCompiled(visitor, timing) {
+ 		selectorStr: null
+ 	});
+ 	for (let i = 0; i < keysLen; i++) {
+-		let name = keys[i];
+-		const visitFn = visitor[name];
+-		if (typeof visitFn !== "function") throw new TypeError(`'${name}' property of visitor object is not a function`);
+-		let specificity = 0;
+-		const isExit = name.endsWith(":exit");
+-		if (isExit) {
+-			name = name.slice(0, -5);
+-			specificity = EXIT_FLAG;
+-		}
++		const rawKey = keys[i];
++		const visitFn = visitor[rawKey];
++		if (typeof visitFn !== "function") throw new TypeError(`'${rawKey}' property of visitor object is not a function`);
++		const info = getVisitorKeyInfo(rawKey);
+ 		const visitProp = visitPropsCache[visitPropsCacheNextIndex++];
+ 		visitProp.fn = timing === void 0 ? visitFn : wrapTimedFunction(visitFn, timing);
+-		visitProp.specificity = specificity;
+-		visitProp.selectorStr = name;
+-		let typeId = NODE_TYPE_IDS_MAP.get(name);
+-		if (typeId !== void 0) {
+-			visitProp.specificity |= 1;
++		visitProp.specificity = info.specificity;
++		visitProp.selectorStr = info.name;
++		let typeId = info.typeId;
++		if (typeId !== -1) {
+ 			if (typeId < 27) addLeafVisitFn(typeId, visitProp);
+-			else if (typeId < 165) addNonLeafVisitFn(typeId, visitProp, isExit);
+-			else addCfgVisitFn(typeId, visitProp, isExit);
++			else if (typeId < 165) addNonLeafVisitFn(typeId, visitProp, info.isExit);
++			else addCfgVisitFn(typeId, visitProp, info.isExit);
+ 			continue;
+ 		}
+-		if (name !== "*") {
+-			const selector = parseSelector(name);
+-			visitProp.specificity |= selector.specificity;
++		const { selector, isExit } = info;
++		if (selector !== null) {
+ 			if (selector.isComplex) {
+ 				visitProp.fn = wrapVisitFnWithSelectorMatch(visitFn, selector.matcher);
+ 				if (timing !== void 0) visitProp.fn = wrapTimedFunction(visitProp.fn, timing);
+ 			}
+ 			const { typeIds } = selector;
+ 			if (typeIds !== null) {
+-				for (let i = 0, len = typeIds.length; i < len; i++) {
+-					const typeId = typeIds[i];
+-					if (typeId < 27) addLeafVisitFn(typeId, visitProp);
+-					else addNonLeafVisitFn(typeId, visitProp, isExit);
++				for (let j = 0, len = typeIds.length; j < len; j++) {
++					const tid = typeIds[j];
++					if (tid < 27) addLeafVisitFn(tid, visitProp);
++					else addNonLeafVisitFn(tid, visitProp, isExit);
+ 				}
+ 				continue;
+ 			}
+@@ -33073,6 +33197,12 @@ function resetCompiledVisitor() {
+ 	}
+ 	activeNonLeafVisitorsCount = 0;
+ }
++function compareVisitProps(a, b) {
++	const diff = a.specificity - b.specificity;
++	if (diff !== 0) return diff;
++	const strA = a.selectorStr, strB = b.selectorStr;
++	return strA === strB ? 0 : strA < strB ? -1 : 1;
++}
+ /**
+ * Merge array of visit functions into a single function, which calls each of input functions in turn.
+ *
+@@ -33092,12 +33222,30 @@ function mergeVisitFns(visitProps) {
+ 	let mergedFn;
+ 	if (numVisitFns === 1) mergedFn = visitProps[0].fn;
+ 	else {
+-		visitProps.sort((a, b) => {
+-			const diff = a.specificity - b.specificity;
+-			if (diff !== 0) return diff;
+-			const strA = a.selectorStr, strB = b.selectorStr;
+-			return strA === strB ? 0 : strA < strB ? -1 : 1;
+-		});
++		if (numVisitFns === 2) {
++			const a = visitProps[0], b = visitProps[1];
++			if (a.specificity !== b.specificity || a.selectorStr !== b.selectorStr) {
++				if (compareVisitProps(a, b) > 0) {
++					visitProps[0] = b;
++					visitProps[1] = a;
++				}
++			}
++		} else {
++			let sorted = true;
++			let prev = visitProps[0];
++			for (let i = 1; i < numVisitFns; i++) {
++				const cur = visitProps[i];
++				if (
++					(prev.specificity !== cur.specificity || prev.selectorStr !== cur.selectorStr) &&
++					compareVisitProps(prev, cur) > 0
++				) {
++					sorted = false;
++					break;
++				}
++				prev = cur;
++			}
++			if (!sorted) visitProps.sort(compareVisitProps);
++		}
+ 		while (mergers.length <= numVisitFns) mergers.push(null);
+ 		let merger = mergers[numVisitFns];
+ 		if (merger === null) merger = mergers[numVisitFns] = createMerger(numVisitFns, false);
+@@ -33325,8 +33473,12 @@ function lintFileImpl(filePath, bufferId, buffer, ruleIds, optionsIds, settingsJ
+ 			timings.push(timing);
+ 		}
+ 		const optionsId = optionsIds[i];
+-		OPTIONS_DESCRIPTOR.value = optionsId === 0 ? ruleDetails.defaultOptions : allOptions[optionsId];
+-		ObjectDefineProperty(ruleDetails.context, "options", OPTIONS_DESCRIPTOR);
++		const newOptions = optionsId === 0 ? ruleDetails.defaultOptions : allOptions[optionsId];
++		if (ruleDetails.lastOptions !== newOptions) {
++			ruleDetails.lastOptions = newOptions;
++			OPTIONS_DESCRIPTOR.value = newOptions;
++			ObjectDefineProperty(ruleDetails.context, "options", OPTIONS_DESCRIPTOR);
++		}
+ 		let { visitor } = ruleDetails;
+ 		if (visitor === null) visitor = timing === void 0 ? ruleDetails.rule.create(ruleDetails.context) : timeCall(timing, () => ruleDetails.rule.create(ruleDetails.context));
+ 		else {
