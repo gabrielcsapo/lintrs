@@ -81,6 +81,47 @@ const skipNative =
 
 const sdk = haveNative ? tsrsSdkRoot(root) : undefined;
 
+test("parallel runs never read files their config ignores", t => {
+  // ESLint never opens an ignored file; the inline-comment scan must not
+  // either, or an unreadable (here: not UTF-8) ignored file fails the run.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "lintrs-ignored-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `export default [{ignores:["**/*.min.js"]},{files:["**/*.js"],rules:{"no-debugger":"error"}}];`,
+  );
+  mkdirSync(join(dir, "src"));
+  for (const file of ["a.js", "b.js", "c.js", "d.js"])
+    writeFileSync(
+      join(dir, "src", file),
+      "/* eslint no-debugger: 1 */\ndebugger;\n",
+    );
+  writeFileSync(
+    join(dir, "src", "legacy.min.js"),
+    Buffer.from([0x76, 0x61, 0x72, 0x20, 0x78, 0x3d, 0x22, 0xe9, 0x22, 0x3b]),
+  );
+  const run = concurrency =>
+    spawnSync(binary, ["-f", "json", "--concurrency", concurrency, "src"], {
+      cwd: dir,
+      env: process.env,
+      encoding: "utf8",
+    });
+  const serial = run("off");
+  const parallel = run("2");
+  assert.equal(serial.status, 0, serial.stderr);
+  assert.equal(parallel.status, 0, parallel.stderr);
+  assert.equal(parallel.stdout, serial.stdout);
+  const files = JSON.parse(parallel.stdout);
+  assert.deepEqual(
+    files.map(file => file.filePath),
+    ["a.js", "b.js", "c.js", "d.js"].map(file => join(dir, "src", file)),
+  );
+  // The inline comment applied: warnings, not errors.
+  for (const file of files) assert.equal(file.messages[0].severity, 1);
+});
+
 test("workerCount follows ESLint's heuristic", () => {
   assert.equal(workerCount(0, "auto", 8), 1);
   assert.equal(workerCount(1, "auto", 8), 1);

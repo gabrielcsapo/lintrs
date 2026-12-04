@@ -49,7 +49,11 @@ function warmRuntime(configs) {
       .catch(() => {});
   }
 }
-import { inlineConfigs, scanInlineComments } from "./inline-config.mjs";
+import {
+  inlineConfigs,
+  inlineScanCandidates,
+  scanInlineComments,
+} from "./inline-config.mjs";
 import { scopeConfig } from "./config-scope.mjs";
 import {
   attachStreamingFinalizer,
@@ -646,10 +650,10 @@ export async function lint({
       for (const item of running) item.setOnAbort(abortAll);
 
       const { files: orderedFiles, sizes } = orderBySizeDescending(files);
+      const scanInline = () =>
+        scanInlineComments(inlineScanCandidates(orderedFiles, configs));
       const inlineSources =
-        profile?.phase("Inline configuration", () =>
-          scanInlineComments(orderedFiles),
-        ) ?? scanInlineComments(orderedFiles);
+        profile?.phase("Inline configuration", scanInline) ?? scanInline();
       // Each thread opens the projects of the files it claims. Shared counts
       // of every project's files left let a thread release a project once no
       // thread has any of its files left, as single-thread runs do.
@@ -739,9 +743,10 @@ export async function lint({
     // the main thread, prepare slices to discover enabled native crates, build
     // them before any worker allocates raw-transfer buffers, then lint into
     // the shared streaming finalizer.
+    const scanInline = () =>
+      scanInlineComments(inlineScanCandidates(files, configs));
     const inlineSources =
-      profile?.phase("Inline configuration", () => scanInlineComments(files)) ??
-      scanInlineComments(files);
+      profile?.phase("Inline configuration", scanInline) ?? scanInline();
     const preScanned = new Map(
       inlineSources.map(source => [source.filePath, source]),
     );
@@ -834,6 +839,9 @@ if (!isMainThread) {
       ? undefined
       : new Int32Array(workerData.cursorBuffer);
   let attachedFinalizer;
+  // Only a worker given files may stop the others. Before that (and for a
+  // cancelled spare), the parent hears of a failure and decides itself.
+  let claimsWork = false;
   try {
     const profile = profiler();
     // Register the work listener before loading config so any message the
@@ -846,6 +854,7 @@ if (!isMainThread) {
     ) ?? loadConfig(workerData.configPath));
     warmRuntime(loaded.configs);
     const work = await workPromise;
+    claimsWork = work.mode !== "cancel";
     if (work.mode === "cancel") {
       parentPort.postMessage({ outcome: { cancelled: true } });
     } else if (work.mode === "steal") {
@@ -910,7 +919,8 @@ if (!isMainThread) {
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     }
   } catch (error) {
-    if (workerCursor !== undefined) Atomics.store(workerCursor, 1, 1);
+    if (claimsWork && workerCursor !== undefined)
+      Atomics.store(workerCursor, 1, 1);
     parentPort.postMessage({ failure: describeFailure(error) });
   } finally {
     attachedFinalizer?.close();

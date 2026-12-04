@@ -875,13 +875,19 @@ export async function runHost({
     // Rust parses into the runtime's raw-transfer buffers.
     if (jsFiles.length > 0) await initJsRuntime();
   }
-  const finalizeConfigFor = config => {
+  // GraphQL files take no directive prefixes (Rust ignores them there), so
+  // they don't compute or validate `settings.lintrs.directivePrefixes`.
+  const reportConfigFor = config => {
     const entry = cachedConfig(config);
     if (entry.usedDeprecatedRules === undefined) {
       entry.usedDeprecatedRules = deprecatedRules(config, rules);
-      entry.prefixes = directivePrefixes(config);
       entry.skippedRules = skippedDirectiveRules(config, quiet, directiveRules);
     }
+    return entry;
+  };
+  const finalizeConfigFor = config => {
+    const entry = reportConfigFor(config);
+    entry.prefixes ??= directivePrefixes(config);
     return entry;
   };
   const runtimeConfigFor = config => {
@@ -1175,6 +1181,8 @@ export async function runHost({
           if (message !== undefined) {
             emit(parseFailure(file, config, rules, message));
             fileConfigs.delete(file);
+            // Counted in its project's files left, so release it here too.
+            services?.finish?.(file);
             continue;
           }
           const cached = cachedConfig(config);
@@ -1370,7 +1378,7 @@ export async function runHost({
         const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
         if (config.processor !== undefined)
           throw new Error(`GraphQL processors are unsupported: ${filePath}`);
-        const cached = finalizeConfigFor(config);
+        const cached = reportConfigFor(config);
         emit({
           filePath,
           text,

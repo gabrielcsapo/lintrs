@@ -142,7 +142,8 @@ unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) 
     });
 }
 
-fn wrap_driver(env: Env, driver: Arc<Driver>, streaming: bool) -> Result<Value, String> {
+/// A tagged object with the parser methods, not yet wrapped.
+fn parser_object(env: Env, streaming: bool) -> Result<Value, String> {
     let mut object = ptr::null_mut();
     // SAFETY: Node writes the new object handle to a live output slot.
     checked(unsafe { super::napi_create_object(env, &mut object) })?;
@@ -154,6 +155,19 @@ fn wrap_driver(env: Env, driver: Arc<Driver>, streaming: bool) -> Result<Value, 
     }
     // SAFETY: tagging precedes wrapping, and the object has not escaped to JavaScript.
     checked(unsafe { super::napi_type_tag_object(env, object, &PARSER_TAG) })?;
+    Ok(object)
+}
+
+fn wrap_driver(env: Env, driver: Arc<Driver>, streaming: bool) -> Result<Value, String> {
+    let object = match parser_object(env, streaming) {
+        Ok(object) => object,
+        Err(error) => {
+            // Nothing will ever call `close`, so stop the parser threads here;
+            // a streaming driver's threads would otherwise wait for input.
+            driver.close();
+            return Err(error);
+        }
+    };
     let data = Box::into_raw(Box::new(Arc::clone(&driver)));
     // SAFETY: on success ownership moves to `finalize`; on failure we take it back.
     let status = unsafe {
