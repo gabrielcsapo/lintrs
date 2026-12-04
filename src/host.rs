@@ -493,8 +493,15 @@ pub fn inline_comments_json(input: &str) -> anyhow::Result<String> {
                 scope.spawn(move || {
                     let mut found = Vec::new();
                     for path in paths {
-                        let text = std::fs::read_to_string(path)
-                            .with_context(|| format!("reading {}", path.display()))?;
+                        // Parallel runs scan every discovered file before
+                        // configs are evaluated, ignored ones included, so a
+                        // file that can't be read has no inline configuration
+                        // here: linting it (if configured) reports the error.
+                        // Decoded as Node's `readFileSync(path, "utf8")` does.
+                        let Ok(bytes) = std::fs::read(path) else {
+                            continue;
+                        };
+                        let text = String::from_utf8_lossy(&bytes);
                         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
                         // A file that does not parse has no inline configuration.
                         if pattern.is_match(text)

@@ -156,3 +156,26 @@ test("ObjectFlags translation accepts tsrs-only memo bits 30-31", () => {
     /Unsupported tsrs ObjectFlags bits/u,
   );
 });
+
+test("SymbolFlags translation drops tsrs's ReplaceableByMethod", () => {
+  // tsrs's binder sets it on every JS \`this.x = …\` property; wrapping such a
+  // symbol (e.g. for unbound-method) must not throw.
+  const replaceableByMethod = 1 << 29;
+  const sdk = {
+    api: {
+      TypeFlags: ts.TypeFlags,
+      ObjectFlags: ts.ObjectFlags,
+      SymbolFlags: {
+        ...ts.SymbolFlags,
+        ReplaceableByMethod: replaceableByMethod,
+      },
+    },
+    ast: {
+      NodeFlags: ts.NodeFlags,
+      SyntaxKind: { ...ts.SyntaxKind, EndOfFile: ts.SyntaxKind.EndOfFileToken },
+    },
+  };
+  const { flags } = createFlags(sdk);
+  const property = ts.SymbolFlags.Property;
+  assert.equal(flags.symbol(property | replaceableByMethod), property);
+});

@@ -84,12 +84,14 @@ export function createWrapping(ctx) {
     // A lazy handle unwraps to its cheap underlying object; reading RAW from
     // it would hydrate it first.
     if (ctx.lazy?.originals.has(value)) return ctx.lazy.originals.get(value);
+    // Before RAW: a compact declaration whose file has left the snapshot
+    // has no raw node, and reading RAW through it would throw.
+    if (symbolFacts?.compact && compactOriginals.has(value))
+      return compactOriginals.get(value)();
     const raw = value[RAW];
     if (raw !== undefined) return raw;
     if (originals.has(value)) return originals.get(value);
     if (sourceFileResolvers.has(value)) return sourceFileResolvers.get(value)();
-    if (symbolFacts?.compact && compactOriginals.has(value))
-      return compactOriginals.get(value)();
     if (Array.isArray(value)) return value.map(unwrap);
     return value;
   };

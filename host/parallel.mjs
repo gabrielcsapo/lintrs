@@ -834,6 +834,9 @@ if (!isMainThread) {
       ? undefined
       : new Int32Array(workerData.cursorBuffer);
   let attachedFinalizer;
+  // Only a worker given files may stop the others. Before that (and for a
+  // cancelled spare), the parent hears of a failure and decides itself.
+  let claimsWork = false;
   try {
     const profile = profiler();
     // Register the work listener before loading config so any message the
@@ -846,6 +849,7 @@ if (!isMainThread) {
     ) ?? loadConfig(workerData.configPath));
     warmRuntime(loaded.configs);
     const work = await workPromise;
+    claimsWork = work.mode !== "cancel";
     if (work.mode === "cancel") {
       parentPort.postMessage({ outcome: { cancelled: true } });
     } else if (work.mode === "steal") {
@@ -910,7 +914,8 @@ if (!isMainThread) {
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     }
   } catch (error) {
-    if (workerCursor !== undefined) Atomics.store(workerCursor, 1, 1);
+    if (claimsWork && workerCursor !== undefined)
+      Atomics.store(workerCursor, 1, 1);
     parentPort.postMessage({ failure: describeFailure(error) });
   } finally {
     attachedFinalizer?.close();
