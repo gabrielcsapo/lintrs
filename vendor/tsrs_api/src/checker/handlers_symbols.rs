@@ -330,7 +330,10 @@ pub(crate) fn symbol_table_property(host: &dyn CheckerHost, p: &Params, property
             // Tables of snapshot-owned symbols may contain symbols from several files: checker ordering.
             let mut s = Setup::new(host, r.snapshot, &r.project)?;
             sort_by_checker(&mut s, &mut symbols);
-            s.symbols_response(&symbols)
+            // lintrs: always in full, like `Owner::respond`. The setup is the symbol's canonical
+            // project, whose client registry may belong to another worker and never have received
+            // a symbol compact responses would refer to.
+            s.full_symbols_response(&symbols)
         }
     }
 }

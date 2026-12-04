@@ -182,6 +182,14 @@ fn extra_int(env: Env, value: Value) -> Result<i64, String> {
     Ok(result as i64)
 }
 
+/// Whether `napi_get_value_string_utf8` read the whole string into a buffer of
+/// `capacity` bytes. It reserves one byte for the terminator and writes only
+/// whole UTF-8 characters, so a longer string can stop up to 3 bytes short of
+/// the end; only a result at least 4 bytes short proves the string ended.
+fn utf8_fits(written: usize, capacity: usize) -> bool {
+    written + 4 < capacity
+}
+
 fn fast_str<'a>(
     env: Env,
     value: Value,
@@ -192,7 +200,7 @@ fn fast_str<'a>(
     checked(unsafe {
         napi_get_value_string_utf8(env, value, buf.as_mut_ptr().cast(), buf.len(), &mut written)
     })?;
-    if written < buf.len() - 1 {
+    if utf8_fits(written, buf.len()) {
         return std::str::from_utf8(&buf[..written])
             .map_err(|_| "Invalid UTF-8 string argument".to_owned());
     }
@@ -710,7 +718,7 @@ unsafe extern "C" fn fast_locations(env: Env, info: CallbackInfo) -> Value {
                     &mut written,
                 )
             })?;
-            if written < elem_buf.len() - 1 {
+            if utf8_fits(written, elem_buf.len()) {
                 storage.extend_from_slice(&elem_buf[..written]);
             } else {
                 let full = string(env, elem)?;

@@ -268,7 +268,9 @@ impl CheckerRegistry {
                 reg.signatures.insert(id, sig);
             }
         }
-        let full = reg.sent_signatures.insert(id) || !compact;
+        // Only a compact-aware response records the signature as sent: `register_signature` sends
+        // just the id, so the client may not hold the signature yet.
+        let full = !compact || reg.sent_signatures.insert(id);
         Ok((id, full))
     }
 

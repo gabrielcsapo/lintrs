@@ -39,7 +39,11 @@ export class Client {
     // registry records only what this client was sent; without lanes
     // (LINTRS_CHECKER_LANES=0) it keeps full responses.
     // LINTRS_COMPACT_TYPES=0 sends every type in full, for comparisons.
+    // A compact answer the registry no longer holds (a released file's
+    // symbols) is fetched again with lintrsGetTypeById, lintrsGetSymbolByRef
+    // or lintrsGetSignatureById, which only the typed native binding answers.
     if (
+      process.env.LINTRS_TYPED_NATIVE === "1" &&
       (process.env.LINTRS_SHARED_SESSION === undefined ||
         process.env.LINTRS_CHECKER_LANES !== "0") &&
       process.env.LINTRS_LAZY_OBJECTS !== "1" &&

@@ -220,6 +220,12 @@ impl<'h> Setup<'h> {
         Ok(Value::Array(symbols.iter().map(|s| self.symbol_response(*s)).collect::<CheckerResult<_>>()?))
     }
 
+    /// lintrs: `symbols_response` without compaction, for answers sent to a registry other than
+    /// the one this setup's project records (see `symbol_table_property`).
+    pub(crate) fn full_symbols_response(&self, symbols: &[P<Symbol>]) -> CheckerResult<Value> {
+        Ok(Value::Array(symbols.iter().map(|s| self.full_symbol_response(*s)).collect::<CheckerResult<_>>()?))
+    }
+
     pub(crate) fn signature_response(&self, sig: P<Signature>) -> CheckerResult<Value> {
         self.sd.signature_response(self.checker_id, sig)
     }
