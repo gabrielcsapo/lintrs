@@ -57,6 +57,9 @@ export function createWrapping(ctx) {
           if (key === "getSourceFile") return () => proxy;
           return Reflect.get(body(), key);
         },
+        set(_target, key, value) {
+          return Reflect.set(body(), key, value);
+        },
         has(_target, key) {
           return (
             ["fileName", "kind", "isDeclarationFile", "getSourceFile"].includes(

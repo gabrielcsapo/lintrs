@@ -346,17 +346,44 @@ test("Oxlint block toggles in line comments follow ESLint's block-only contract"
   assert.deepEqual(result.suppressedMessages, []);
 });
 
-for (const syntax of ["eslint", "oxlint"]) {
-  test(`${syntax} directives retain the noInlineConfig fail-closed contract`, t => {
+test("ESLint directives retain the noInlineConfig fail-closed contract", t => {
+  const f = fixture(t, {
+    rules: { "no-debugger": "error" },
+    source: "// eslint-disable-next-line no-debugger\ndebugger;\n",
+    extraConfig: `{ linterOptions: { noInlineConfig: true }, settings: { lintrs: { directivePrefixes: ["oxlint"] } } }`,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 2, actual.stderr);
+  assert.match(actual.stderr, /unsupported inline configuration/u);
+  assert.equal(actual.stdout, "");
+});
+
+for (const syntax of ["oxlint", "mylint"]) {
+  test(`${syntax} directives are ignored when noInlineConfig is enabled`, async t => {
     const f = fixture(t, {
       rules: { "no-debugger": "error" },
-      source: `// ${syntax}-disable-next-line no-debugger\ndebugger;\n`,
-      extraConfig: `{ linterOptions: { noInlineConfig: true }, settings: { lintrs: { directivePrefixes: ["oxlint"] } } }`,
+      source: `/* ${syntax}-disable no-debugger */
+debugger;
+/* ${syntax}-enable no-debugger */
+// ${syntax}-disable-next-line no-debugger
+debugger;
+debugger; // ${syntax}-disable-line no-debugger
+`,
+      extraConfig: `{ linterOptions: { noInlineConfig: true }, settings: { lintrs: { directivePrefixes: ["${syntax}"] } } }`,
     });
     const actual = run(f);
-    assert.equal(actual.status, 2, actual.stderr);
-    assert.match(actual.stderr, /unsupported inline configuration/u);
-    assert.equal(actual.stdout, "");
+    assert.equal(actual.status, 1, actual.stderr);
+    const [result] = JSON.parse(actual.stdout);
+    assert.deepEqual(result, await oracle(f));
+    assert.deepEqual(
+      result.messages.map(message => [message.ruleId, message.line]),
+      [
+        ["no-debugger", 2],
+        ["no-debugger", 5],
+        ["no-debugger", 6],
+      ],
+    );
+    assert.deepEqual(result.suppressedMessages, []);
   });
 }
 
@@ -423,14 +450,16 @@ for (const [value, pattern] of [
   ['["oxlint-"]', /must be an array of lowercase prefixes/u],
   ['["eslint"]', /must not include "eslint"/u],
 ]) {
-  test(`settings.lintrs.directivePrefixes rejects ${value}`, t => {
-    const f = fixture(t, {
-      rules: { "no-debugger": "error" },
-      source: "debugger;\n",
-      extraConfig: `{ settings: { lintrs: { directivePrefixes: ${value} } } }`,
+  for (const noInlineConfig of [false, true]) {
+    test(`settings.lintrs.directivePrefixes rejects ${value} with noInlineConfig=${noInlineConfig}`, t => {
+      const f = fixture(t, {
+        rules: { "no-debugger": "error" },
+        source: "debugger;\n",
+        extraConfig: `{ linterOptions: { noInlineConfig: ${noInlineConfig} }, settings: { lintrs: { directivePrefixes: ${value} } } }`,
+      });
+      const actual = run(f);
+      assert.equal(actual.status, 2, actual.stderr);
+      assert.match(actual.stderr, pattern);
     });
-    const actual = run(f);
-    assert.equal(actual.status, 2, actual.stderr);
-    assert.match(actual.stderr, pattern);
-  });
+  }
 }

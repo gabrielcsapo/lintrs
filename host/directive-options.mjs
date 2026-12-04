@@ -29,6 +29,7 @@ const PREFIX = /^[a-z]+(?:-[a-z]+)*$/u;
  * (`<prefix>-disable`, `-enable`, `-disable-line`, `-disable-next-line`),
  * from `settings.lintrs.directivePrefixes`. None by default, so only
  * `eslint-*` comments suppress diagnostics, as in ESLint.
+ * `noInlineConfig` disables these extra prefixes after validating them.
  */
 export function directivePrefixes(config) {
   const configured = config.settings?.lintrs?.directivePrefixes;
@@ -46,5 +47,7 @@ export function directivePrefixes(config) {
     throw new Error(
       'settings.lintrs.directivePrefixes must not include "eslint"; eslint-* directives are always honored',
     );
-  return [...new Set(configured)];
+  return config.linterOptions?.noInlineConfig === true
+    ? []
+    : [...new Set(configured)];
 }

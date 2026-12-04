@@ -246,6 +246,46 @@ test("source file enumeration stays lazy and preserves EOF, identities, and expo
   assert.equal(timing.api.totals.sourceFilesFetched, 2);
 });
 
+test("dependency source files preserve module symbols across repeated queries and linted files", async t => {
+  const f = fixture(t, {
+    typed: true,
+    rules: {},
+    source:
+      'import { value } from "./dependency";\nexport const result = value;\n',
+    extraConfig: `{plugins: {probe: {rules: {exports: {
+      meta: {schema: [], messages: {exports: '{{names}}'}},
+      create(context) {
+        const program = context.sourceCode.parserServices.program;
+        const checker = program.getTypeChecker();
+        const dependency = program.getSourceFiles().find(file => file.fileName.endsWith('/dependency.ts'));
+        const source = program.getSourceFile(dependency.fileName);
+        if (source !== dependency) throw new Error('Source file identity changed');
+        const first = checker.getSymbolAtLocation(source);
+        const second = checker.getSymbolAtLocation(source);
+        if (first === undefined || first !== second) throw new Error('Module symbol identity changed');
+        const names = checker.getExportsOfModule(second).map(symbol => symbol.getName()).sort().join(', ');
+        return {Program(node) {context.report({node, messageId: 'exports', data: {names}});}};
+      }
+    }}}}, rules: {'probe/exports': 'error'}}`,
+  });
+  writeFileSync(join(f.dir, "dependency.ts"), "export const value = 1;\n");
+  const second = join(f.dir, "second.ts");
+  writeFileSync(second, f.source);
+  const actual = run(f, [second]);
+  assert.equal(actual.status, 1, actual.stderr);
+  const results = JSON.parse(actual.stdout);
+  const eslint = new ESLint({ cwd: f.dir, overrideConfigFile: f.config });
+  const expected = await eslint.lintFiles([f.file, second]);
+  assert.deepEqual(
+    results,
+    expected.sort((a, b) => a.filePath.localeCompare(b.filePath)),
+  );
+  assert.deepEqual(
+    results.map(result => result.messages.map(message => message.message)),
+    [["value"], ["value"]],
+  );
+});
+
 test("unchanged contract rules inspect views and stop at installed standard library types", async t => {
   const source = `import type { Request } from 'express';
 export interface ProductView { readonly id: string; labels?: string[] }
