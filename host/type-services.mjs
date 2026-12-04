@@ -144,14 +144,18 @@ export async function createTypeServices({ configs, files, root }) {
   let targetTypeScript;
   const loadTargetTypeScript = () => {
     if (targetTypeScriptLoaded) return targetTypeScript;
-    targetTypeScriptLoaded = true;
     const consumerRequire = createRequire(join(root, "package.json"));
+    let targetTypeScriptPath;
     try {
-      const targetTypeScriptPath = consumerRequire.resolve("typescript");
-      targetTypeScript = consumerRequire(targetTypeScriptPath);
+      targetTypeScriptPath = consumerRequire.resolve("typescript");
     } catch (error) {
       if (error.code !== "MODULE_NOT_FOUND") throw error;
     }
+    // A failed load throws here, and again on the next call: no adapter is
+    // built without the consumer's TypeScript once loading it has failed.
+    if (targetTypeScriptPath !== undefined)
+      targetTypeScript = consumerRequire(targetTypeScriptPath);
+    targetTypeScriptLoaded = true;
     return targetTypeScript;
   };
   if (process.env.LINTRS_BINARY === undefined)

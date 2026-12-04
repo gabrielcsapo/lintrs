@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -88,7 +89,7 @@ function resolveCheckoutSdk(checkout) {
   return resolve(dirname(dependency.manifest_path), "../../npm/tsrs");
 }
 
-function sdkFingerprint(sdkRoot) {
+export function sdkFingerprint(sdkRoot) {
   const hash = createHash("sha256");
   hash.update(`format:${SDK_EMIT_FORMAT_VERSION}\n`);
   hash.update(`root:${realpathSync(sdkRoot)}\n`);
@@ -100,11 +101,31 @@ function sdkFingerprint(sdkRoot) {
       hash.update("\n");
     }
   }
-  const entry = join(sdkRoot, "src/api/sync/api.ts");
-  if (existsSync(entry)) {
-    const stat = statSync(entry);
-    hash.update(`entry:${stat.size}:${stat.mtimeMs}\n`);
-  }
+  // The emitter's own code: a change to how it rewrites the sources must not
+  // keep serving output emitted the old way.
+  hash.update("emitter:");
+  hash.update(readFileSync(emitScript));
+  hash.update("\n");
+  // Every source file's size and modification time, so an edit to any of
+  // them (a working tree in LINTRS_TSRS_SDK) emits afresh.
+  const visit = directory => {
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile()) {
+        const stat = statSync(path);
+        hash.update(`${path}:${stat.size}:${stat.mtimeMs}\n`);
+      }
+    }
+  };
+  visit(join(sdkRoot, "src"));
   return hash.digest("hex").slice(0, 16);
 }
 
@@ -128,7 +149,13 @@ function cacheBaseCandidates() {
  */
 export function ensureCompiledSdk(sdkRoot) {
   const resolved = resolve(sdkRoot);
-  if (existsSync(join(resolved, "dist/api/sync/api.js"))) return resolved;
+  // Only a package that ships no sources is used as it is: a checkout's
+  // `dist/` may be older than its `src/`.
+  if (
+    !existsSync(join(resolved, "src")) &&
+    existsSync(join(resolved, "dist/api/sync/api.js"))
+  )
+    return resolved;
   const dirName = `tsrs-sdk-esm-${sdkFingerprint(resolved)}`;
   const candidates = cacheBaseCandidates();
   for (const base of candidates) {

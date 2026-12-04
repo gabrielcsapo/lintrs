@@ -19,6 +19,16 @@ function rewriteRelativeTsImports(code) {
     .replace(/(\bimport\s*\(\s*["'])(\.[^"']+)\.ts(["']\s*\))/gu, "$1$2.js$3");
 }
 
+function withoutSourceCondition(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return value;
+  const result = {};
+  for (const [key, entry] of Object.entries(value))
+    if (key !== "@typescript/source")
+      result[key] = withoutSourceCondition(entry);
+  return result;
+}
+
 function emitDirectory(sourceRoot, sourceDir, outDir) {
   mkdirSync(outDir, { recursive: true });
   for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
@@ -56,18 +66,30 @@ export function emitTsrsSdk(sourceRoot, outDir) {
   const source = resolve(sourceRoot);
   const destination = resolve(outDir);
   mkdirSync(destination, { recursive: true });
-  for (const file of [
-    "package.json",
-    "UPSTREAM.json",
-    "LICENSE",
-    "NOTICE.txt",
-  ]) {
+  for (const file of ["UPSTREAM.json", "LICENSE", "NOTICE.txt"]) {
     const candidate = join(source, file);
     if (existsSync(candidate)) cpSync(candidate, join(destination, file));
   }
-  const libDir = join(source, "lib");
-  if (existsSync(libDir))
-    cpSync(libDir, join(destination, "lib"), { recursive: true });
+  // The emitted package ships dist/ only, so its exports and imports drop
+  // the `@typescript/source` condition, which points into src/: the host
+  // runs with --conditions=@typescript/source for user code.
+  const manifest = JSON.parse(
+    readFileSync(join(source, "package.json"), "utf8"),
+  );
+  for (const field of ["exports", "imports"])
+    if (manifest[field] !== undefined)
+      manifest[field] = withoutSourceCondition(manifest[field]);
+  writeFileSync(
+    join(destination, "package.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+  // lib/ holds the bundled libraries; vendor/ the code package.json's
+  // `imports` map points at (#vscode-jsonrpc/node, for the async client).
+  for (const directory of ["lib", "vendor"]) {
+    const candidate = join(source, directory);
+    if (existsSync(candidate))
+      cpSync(candidate, join(destination, directory), { recursive: true });
+  }
   emitDirectory(source, join(source, "src"), join(destination, "dist"));
   return destination;
 }
