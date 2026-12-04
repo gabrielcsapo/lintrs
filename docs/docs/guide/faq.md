@@ -13,12 +13,13 @@ Yes, with gaps. See [Limitations](./limitations).
 ## Are typed rules faster than in ESLint?
 
 Yes: installed through npm or a release archive, lintrs takes less wall time,
-CPU and memory than ESLint on every [benchmark](/benchmarks) suite, with the
-same diagnostics. Each type answer
-still crosses from the Rust checker into the objects typescript-eslint rules
+CPU and memory than ESLint on every [benchmark](/benchmarks) suite, reporting
+ESLint's findings (each suite notes any differences). Each type answer still
+crosses from the Rust checker into the objects typescript-eslint rules
 expect; see [Where typed-rule time goes](/benchmarks#where-typed-rule-time-goes).
-A `lintrs` executable without its bundled native library is slower; see
-[Limitations](./limitations#typed-rules-need-the-bundled-native-library).
+A `lintrs` executable without its bundled native library needs a native
+layout elsewhere for JavaScript rules and answers types more slowly; see
+[Limitations](./limitations#javascript-and-typed-rules-need-the-bundled-native-library).
 
 ## How does it differ from oxlint's JS plugins?
 
