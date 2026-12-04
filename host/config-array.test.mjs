@@ -204,3 +204,93 @@ test("falls back to ESLint's FlatConfigArray when its internals are missing", ()
   assert.equal(configArrayClass(missing), FlatConfigArray);
   assert.notEqual(configArrayClass(eslintRequire), FlatConfigArray);
 });
+
+test("compiled glob matching matches ESLint FlatConfigArray across randomized flat configs", async () => {
+  const filePool = [
+    "src/a.ts",
+    "src/b.test.ts",
+    "src/deep/x/y.tsx",
+    "src/.hidden/z.ts",
+    "dist/out.js",
+    "dist/sub/out.d.ts",
+    "packages/web/src/i.tsx",
+    "packages/web/vitest.setup.ts",
+    "packages/other/src/i.ts",
+    "emoji/😀.ts",
+    "src/line\nfile.ts",
+    "a.ts",
+    "build.ts",
+    "../outside.ts",
+  ];
+  const patternPool = [
+    "**/*.ts",
+    "**/*.{ts,tsx}",
+    "*.ts",
+    "src/**",
+    "src/*.ts",
+    "src/**/*.test.ts",
+    "dist/",
+    "dist/**",
+    "**/dist/",
+    "**/vitest.setup.ts",
+    "packages/{web,mobile}/**/*.{ts,tsx}",
+    "packages/{,lib/}other/**/*.ts",
+    "**/.hidden/**",
+    "emoji/?.ts",
+    "emoji/??.ts",
+    "!src/a.ts",
+    "!dist/",
+    "!dist/out.js",
+    "!**/vitest.setup.ts",
+    "src/[ab].ts",
+    "*",
+    "**",
+  ];
+  let seed = 1337;
+  const random = n => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return (seed >>> 8) % n;
+  };
+  const pick = (pool, count) =>
+    Array.from({ length: count }, () => pool[random(pool.length)]);
+  const positivePool = patternPool.filter(p => !p.startsWith("!"));
+  for (let round = 0; round < 200; round++) {
+    const entries = [
+      { ignores: pick(patternPool, 1 + random(4)) },
+      { ignores: ["**/vitest.setup.ts", "**/dist/"] },
+      ...Array.from({ length: 2 + random(5) }, (_, i) => {
+        const mode = random(5);
+        const entry = { settings: { [`s${i}`]: i } };
+        if (mode === 0) {
+          entry.files = pick(positivePool, 1 + random(3));
+        } else if (mode === 1) {
+          entry.files = [
+            pick(positivePool, 2),
+            positivePool[random(positivePool.length)],
+          ];
+          entry.ignores = pick(patternPool, 1 + random(3));
+        } else if (mode === 2) {
+          entry.ignores = pick(patternPool, 1 + random(3));
+        } else if (mode === 3) {
+          entry.basePath = "packages/web";
+          entry.files = ["**/*.{ts,tsx}"];
+          entry.ignores = ["vitest.setup.ts"];
+        } else {
+          entry.files = [f => f.endsWith(".tsx"), "**/*.ts"];
+          entry.ignores = [f => f.includes(".hidden")];
+        }
+        return entry;
+      }),
+    ];
+    const stock = await configs(FlatConfigArray, entries);
+    const fast = await configs(OptimizedConfigArray, entries);
+    for (const rel of filePool) {
+      const target = file(rel);
+      assert.deepEqual(
+        fast.getConfigWithStatus(target),
+        stock.getConfigWithStatus(target),
+        `round ${round} file ${rel}`,
+      );
+    }
+  }
+});

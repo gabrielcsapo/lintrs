@@ -362,3 +362,68 @@ test("pruning never changes ESLint's answer for a candidate file", async () => {
   // The check is only meaningful if pruning actually happened.
   assert.ok(pruned > 200, `only ${pruned} rounds pruned anything`);
 });
+
+test("brace alternations, unrelated basePath blocks, and empty global ignore blocks are pruned safely", async () => {
+  const root = resolve("/tmp/scoped-brace-config");
+  const configs = new FlatConfigArray(
+    [
+      { ignores: ["packages/{other,legacy}/**/*.ts"] },
+      { ignores: ["packages/{,lib/,services/*/}client-*/**/*.{ts,tsx}"] },
+      { files: ["**/*.{ts,tsx}"], rules: { "no-debugger": "error" } },
+      {
+        files: ["packages/{,lib/,services/*/}client-*/**/*.{ts,tsx}"],
+        settings: { clientOnly: true },
+      },
+      {
+        files: ["packages/{web,mobile}/**/*.{ts,tsx}"],
+        settings: { webOrMobile: true },
+      },
+      {
+        basePath: "packages/unrelated",
+        files: ["src/**/*.ts"],
+        settings: { unrelatedBase: true },
+      },
+      {
+        basePath: "packages/web",
+        files: ["src/**/*.{ts,tsx}"],
+        settings: { matchingBase: true },
+      },
+      {
+        ignores: ["packages/other/**"],
+        settings: { universalWithPrunedIgnore: true },
+      },
+    ],
+    { basePath: root },
+  );
+  await configs.normalize();
+  const files = [
+    resolve(root, "packages/web/src/app.tsx"),
+    resolve(root, "packages/web/src/util.ts"),
+  ];
+  const scoped = await scopeConfig({ configs, root }, files);
+  assert.ok(scoped.configs.length < configs.length);
+  assert.equal(
+    scoped.configs.some(c => c.settings?.clientOnly),
+    false,
+  );
+  assert.equal(
+    scoped.configs.some(c => c.settings?.unrelatedBase),
+    false,
+  );
+  assert.equal(
+    scoped.configs.some(c =>
+      c.ignores?.some(p => typeof p === "string" && p.includes("other")),
+    ),
+    false,
+  );
+  assert.equal(
+    scoped.configs.some(c => c.settings?.universalWithPrunedIgnore),
+    true,
+  );
+  for (const file of files)
+    assert.deepEqual(
+      scoped.configs.getConfigWithStatus(file),
+      configs.getConfigWithStatus(file),
+      file,
+    );
+});
