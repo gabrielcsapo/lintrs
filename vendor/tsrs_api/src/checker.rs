@@ -863,7 +863,7 @@ pub(crate) fn lintrs_fast_signature(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "positional fast-path arguments, decoded without an intermediate object")]
 pub(crate) fn lintrs_fast_type_of_symbol_at_location(
     session: &Session,
     snapshot: u64,

@@ -297,7 +297,7 @@ impl CheckerRegistry {
 
     /// lintrs: checks whether positional file-descriptor fields match the cached descriptor without
     /// constructing a temporary `Value::Object`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "positional fast-path arguments, decoded without an intermediate object")]
     pub fn file_descriptor_matches(
         &self,
         file: P<tsrs_ast::SourceFile>,

@@ -566,7 +566,7 @@ pub(crate) fn resolve_symbol_for_program(sd: &SnapshotCtx, program: &'static Pro
 }
 
 /// lintrs: resolves a symbol from positional arguments without building a `SymbolReference` Value.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "positional fast-path arguments, decoded without an intermediate object")]
 pub(crate) fn resolve_symbol_direct(
     sd: &SnapshotCtx,
     program: &'static Program,

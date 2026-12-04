@@ -672,7 +672,7 @@ impl Session {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "positional fast-path arguments, decoded without an intermediate object")]
     pub fn lintrs_fast_type_of_symbol_at_location(
         &self,
         snapshot: u64,
