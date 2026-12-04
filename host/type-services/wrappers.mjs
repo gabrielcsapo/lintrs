@@ -1,4 +1,5 @@
 import { profiler } from "../profile.mjs";
+import { IdentityMap } from "./state.mjs";
 import { displayParts, docTags } from "./wrapping.mjs";
 
 export const RAW = Symbol("lintrs.raw");
@@ -971,6 +972,8 @@ export function createWrappers(ctx) {
       this._type = undefined;
       this._ctxType = undefined;
       this._sym = undefined;
+      this._symTypes = undefined;
+      this._argCtxTypes = undefined;
     }
 
     get kind() {
@@ -1233,8 +1236,8 @@ export function createWrappers(ctx) {
 
     // Specialized 1-arg object-keyed memo (hits on wrapped key directly in 1 WeakMap.get).
     const fastUnaryObj = (name, fn, canBeUndefined = true) => {
-      const wrappedCache = new WeakMap();
-      const rawCache = new WeakMap();
+      const wrappedCache = new IdentityMap();
+      const rawCache = new IdentityMap();
       const fallback = ctx.invoke(rawChecker, name, fn);
       return withProfile(name, function (arg) {
         if (arguments.length !== 1 || arg === null || typeof arg !== "object")
@@ -1257,8 +1260,8 @@ export function createWrappers(ctx) {
 
     // Specialized 2-arg (object, primitive) memo.
     const fastObjPrim = (name, fn) => {
-      const wrappedCache = new WeakMap();
-      const rawCache = new WeakMap();
+      const wrappedCache = new IdentityMap();
+      const rawCache = new IdentityMap();
       const fallback = ctx.invoke(rawChecker, name, fn);
       return withProfile(name, function (arg0, arg1) {
         if (
@@ -1294,47 +1297,6 @@ export function createWrappers(ctx) {
       });
     };
 
-    // Specialized 2-arg (object, object) memo.
-    const fastObjObj = (name, fn) => {
-      const wrappedCache = new WeakMap();
-      const rawCache = new WeakMap();
-      const fallback = ctx.invoke(rawChecker, name, fn);
-      return withProfile(name, function (arg0, arg1) {
-        if (
-          arguments.length !== 2 ||
-          arg0 === null ||
-          typeof arg0 !== "object" ||
-          arg1 === null ||
-          typeof arg1 !== "object"
-        )
-          return fallback.apply(undefined, arguments);
-        let inner = wrappedCache.get(arg0);
-        if (inner !== undefined) {
-          const hit = inner.get(arg1);
-          if (hit !== undefined) return hit === MISSING ? undefined : hit;
-        }
-        const raw0 = unwrapFast(arg0);
-        const raw1 = unwrapFast(arg1);
-        let rawInner = rawCache.get(raw0);
-        if (rawInner === undefined) {
-          rawInner = new WeakMap();
-          rawCache.set(raw0, rawInner);
-        }
-        let res = rawInner.get(raw1);
-        if (res === undefined) {
-          const computed = ctx.wrap(fn.call(rawChecker, raw0, raw1));
-          res = computed === undefined ? MISSING : computed;
-          rawInner.set(raw1, res);
-        }
-        if (inner === undefined) {
-          inner = new WeakMap();
-          wrappedCache.set(arg0, inner);
-        }
-        inner.set(arg1, res);
-        return res === MISSING ? undefined : res;
-      });
-    };
-
     // Install every method from RemoteTypeChecker.prototype onto plain checker.
     const proto = Object.getPrototypeOf(rawChecker);
     for (const key of Object.getOwnPropertyNames(proto)) {
@@ -1348,8 +1310,8 @@ export function createWrappers(ctx) {
     // Install specialized fast paths for hot checker methods.
     const rawGetTypeAtLocation = rawChecker.getTypeAtLocation;
     {
-      const wrappedCache = new WeakMap();
-      const rawCache = new WeakMap();
+      const wrappedCache = new IdentityMap();
+      const rawCache = new IdentityMap();
       checker.getTypeAtLocation = withProfile(
         "getTypeAtLocation",
         function (node) {
@@ -1405,8 +1367,8 @@ export function createWrappers(ctx) {
 
     const rawGetContextualType = rawChecker.getContextualType;
     {
-      const wrappedCache = new WeakMap();
-      const rawCache = new WeakMap();
+      const wrappedCache = new IdentityMap();
+      const rawCache = new IdentityMap();
       const fallback = ctx.invoke(
         rawChecker,
         "getContextualType",
@@ -1474,8 +1436,8 @@ export function createWrappers(ctx) {
 
     const rawGetSymbolAtLocation = rawChecker.getSymbolAtLocation;
     {
-      const wrappedCache = new WeakMap();
-      const rawCache = new WeakMap();
+      const wrappedCache = new IdentityMap();
+      const rawCache = new IdentityMap();
       checker.getSymbolAtLocation = withProfile(
         "getSymbolAtLocation",
         function (node) {
@@ -1597,16 +1559,104 @@ export function createWrappers(ctx) {
     }
 
     // Fast 2-arg cached queries
+    // Key getTypeOfSymbolAtLocation by per-file `node` (directly on NodeWrapper
+    // via `_symTypes`, or via node-keyed IdentityMap) rather than immortal `symbol`,
+    // so all per-file memos are reclaimed immediately when the file's nodes are GC'd.
     if (typeof rawChecker.getTypeOfSymbolAtLocation === "function") {
-      checker.getTypeOfSymbolAtLocation = fastObjObj(
+      const fn = rawChecker.getTypeOfSymbolAtLocation;
+      const wrappedCache = new IdentityMap();
+      const rawCache = new IdentityMap();
+      const fallback = ctx.invoke(rawChecker, "getTypeOfSymbolAtLocation", fn);
+      checker.getTypeOfSymbolAtLocation = withProfile(
         "getTypeOfSymbolAtLocation",
-        rawChecker.getTypeOfSymbolAtLocation,
+        function (symbol, node) {
+          if (
+            arguments.length !== 2 ||
+            symbol === null ||
+            typeof symbol !== "object" ||
+            node === null ||
+            typeof node !== "object"
+          )
+            return fallback.apply(undefined, arguments);
+          const isWrapper = node instanceof NodeWrapper;
+          let inner = isWrapper ? node._symTypes : wrappedCache.get(node);
+          if (inner !== undefined) {
+            const hit = inner.get(symbol);
+            if (hit !== undefined) return hit === MISSING ? undefined : hit;
+          }
+          const raw0 = unwrapFast(symbol);
+          const raw1 = isWrapper ? node[RAW] : unwrapFast(node);
+          let rawInner = rawCache.get(raw1);
+          if (rawInner === undefined) {
+            rawInner = new Map();
+            rawCache.set(raw1, rawInner);
+          }
+          let res = rawInner.get(raw0);
+          if (res === undefined) {
+            const computed = ctx.wrap(fn.call(rawChecker, raw0, raw1));
+            res = computed === undefined ? MISSING : computed;
+            rawInner.set(raw0, res);
+          }
+          if (inner === undefined) {
+            inner = new Map();
+            if (isWrapper) node._symTypes = inner;
+            else wrappedCache.set(node, inner);
+          }
+          inner.set(symbol, res);
+          return res === MISSING ? undefined : res;
+        },
+      );
+    }
+    if (typeof rawChecker.getContextualTypeForArgumentAtIndex === "function") {
+      const fn = rawChecker.getContextualTypeForArgumentAtIndex;
+      const wrappedCache = new IdentityMap();
+      const rawCache = new IdentityMap();
+      const fallback = ctx.invoke(
+        rawChecker,
+        "getContextualTypeForArgumentAtIndex",
+        fn,
+      );
+      checker.getContextualTypeForArgumentAtIndex = withProfile(
+        "getContextualTypeForArgumentAtIndex",
+        function (node, index) {
+          if (
+            arguments.length !== 2 ||
+            node === null ||
+            typeof node !== "object" ||
+            (index !== null && typeof index === "object")
+          )
+            return fallback.apply(undefined, arguments);
+          const isWrapper = node instanceof NodeWrapper;
+          let inner = isWrapper ? node._argCtxTypes : wrappedCache.get(node);
+          if (inner !== undefined) {
+            const hit = inner.get(index);
+            if (hit !== undefined) return hit === MISSING ? undefined : hit;
+          }
+          const raw0 = isWrapper ? node[RAW] : unwrapFast(node);
+          let rawInner = rawCache.get(raw0);
+          if (rawInner === undefined) {
+            rawInner = new Map();
+            rawCache.set(raw0, rawInner);
+          }
+          let res = rawInner.get(index);
+          if (res === undefined) {
+            const computed = ctx.wrap(fn.call(rawChecker, raw0, index));
+            res = computed === undefined ? MISSING : computed;
+            rawInner.set(index, res);
+          }
+          if (inner === undefined) {
+            inner = new Map();
+            if (isWrapper) node._argCtxTypes = inner;
+            else wrappedCache.set(node, inner);
+          }
+          inner.set(index, res);
+          return res === MISSING ? undefined : res;
+        },
       );
     }
     for (const name of [
       "getPropertyOfType",
       "getTypeOfPropertyOfType",
-      "getContextualTypeForArgumentAtIndex",
       "getSignaturesOfType",
     ]) {
       const fn = rawChecker[name];
@@ -1616,8 +1666,8 @@ export function createWrappers(ctx) {
     // isTypeAssignableTo preserves literalGroups batching inside ctx.query!
     if (typeof rawChecker.isTypeAssignableTo === "function") {
       const fn = rawChecker.isTypeAssignableTo;
-      const wrappedCache = new WeakMap();
-      const rawCache = new WeakMap();
+      const wrappedCache = new IdentityMap();
+      const rawCache = new IdentityMap();
       const fallback = ctx.invoke(rawChecker, "isTypeAssignableTo", fn);
       checker.isTypeAssignableTo = withProfile(
         "isTypeAssignableTo",
@@ -1639,7 +1689,7 @@ export function createWrappers(ctx) {
           const raw1 = unwrapFast(target);
           let rawInner = rawCache.get(raw0);
           if (rawInner === undefined) {
-            rawInner = new WeakMap();
+            rawInner = new IdentityMap();
             rawCache.set(raw0, rawInner);
           }
           let res = rawInner.get(raw1);
@@ -1654,7 +1704,7 @@ export function createWrappers(ctx) {
             rawInner.set(raw1, res);
           }
           if (inner === undefined) {
-            inner = new WeakMap();
+            inner = new IdentityMap();
             wrappedCache.set(source, inner);
           }
           inner.set(target, res);
