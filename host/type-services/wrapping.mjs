@@ -1,3 +1,5 @@
+import { RAW } from "./wrappers.mjs";
+
 export const displayParts = text =>
   text === undefined ? undefined : [{ text, kind: "text" }];
 export const docTags = tags =>
@@ -79,11 +81,13 @@ export function createWrapping(ctx) {
   };
   const unwrap = value => {
     if (value === null || typeof value !== "object") return value;
+    const raw = value[RAW];
+    if (raw !== undefined) return raw;
+    if (originals.has(value)) return originals.get(value);
     if (sourceFileResolvers.has(value)) return sourceFileResolvers.get(value)();
     if (symbolFacts?.compact && compactOriginals.has(value))
       return compactOriginals.get(value)();
     if (ctx.lazy?.originals.has(value)) return ctx.lazy.originals.get(value);
-    if (originals.has(value)) return originals.get(value);
     if (Array.isArray(value)) return value.map(unwrap);
     return value;
   };

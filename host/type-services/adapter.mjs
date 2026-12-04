@@ -3,6 +3,7 @@ import { createFlags } from "./flags.mjs";
 import { createQueries } from "./queries.mjs";
 import { IdentityMap, NodeProxies } from "./state.mjs";
 import { createWrap } from "./wrap.mjs";
+import { createWrappers } from "./wrappers.mjs";
 import { createWrapping, displayParts, docTags } from "./wrapping.mjs";
 
 // Assembles the shared adapter context, then the layered factories in
@@ -55,9 +56,10 @@ export function compatibility(
         });
   Object.assign(ctx, createWrapping(ctx));
   Object.assign(ctx, createQueries(ctx));
+  ctx.wrappers = createWrappers(ctx);
   ctx.wrap = createWrap(ctx);
   const { wrap, sourceFile, prepareFile } = ctx;
-  const checker = wrap(project.checker);
+  const checker = (ctx.checker = ctx.wrappers.createChecker());
   let allSourceFiles;
   const program = new Proxy(wrap(project.program), {
     get(target, key) {
