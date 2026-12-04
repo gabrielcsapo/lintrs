@@ -16,6 +16,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { emitTsrsSdk } from "../host/type-services/sdk-emit.mjs";
+
 const root = resolve(import.meta.dirname, "..");
 const out = join(root, "dist/npm");
 
@@ -109,12 +111,7 @@ for (const file of [
     join(root, "vendor/oxlint-runtime", file),
     join(main, "vendor/oxlint-runtime", file),
   );
-cpSync(sdk, join(main, "tsrs-sdk"), {
-  recursive: true,
-  filter: source =>
-    !source.startsWith(join(sdk, "test")) &&
-    !/tsconfig[^/]*\.json$/u.test(source),
-});
+emitTsrsSdk(sdk, join(main, "tsrs-sdk"));
 cpSync(join(tsrs, "LICENSE"), join(main, "tsrs-sdk/LICENSE"));
 for (const file of ["LICENSE", "NOTICE", "README.md"])
   cpSync(join(root, file), join(main, file));

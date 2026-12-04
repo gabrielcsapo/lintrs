@@ -82,6 +82,7 @@ export default [{ files: ['**/*.ts'], plugins: { '@typescript-eslint': ts.plugin
       env,
     });
     assert.equal(result.status, 1, result.stderr);
+    assert.doesNotMatch(result.stderr, /ExperimentalWarning/u);
     const [linted] = JSON.parse(result.stdout);
     assert.deepEqual(
       linted.messages.map(message => message.ruleId),
@@ -89,3 +90,25 @@ export default [{ files: ['**/*.ts'], plugins: { '@typescript-eslint': ts.plugin
     );
   },
 );
+
+test("loadSdk loads pre-emitted plain ESM without Node type-stripping flags", () => {
+  const sdkModule = new URL("./type-services/sdk.mjs", import.meta.url);
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      const { loadSdk } = await import(process.argv[1]);
+      const sdk = await loadSdk(process.cwd());
+      assert.equal(typeof sdk.api.API, "function");
+      assert.equal(typeof sdk.ast.SyntaxKind.SourceFile, "number");
+    `,
+      sdkModule.href,
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /ExperimentalWarning/u);
+});

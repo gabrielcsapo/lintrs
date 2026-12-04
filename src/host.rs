@@ -678,14 +678,7 @@ fn host_dir() -> anyhow::Result<PathBuf> {
 fn host_command(config: &Path) -> anyhow::Result<Command> {
     let script = host_dir()?.join("cli.mjs");
     let mut command = Command::new("node");
-    command
-        .args([
-            "--conditions=@typescript/source",
-            "--experimental-transform-types",
-        ])
-        .arg(script)
-        .arg("--config")
-        .arg(config);
+    command.arg(script).arg("--config").arg(config);
     command.env("LINTRS_BINARY", std::env::current_exe()?);
     Ok(command)
 }
