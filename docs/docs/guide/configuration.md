@@ -88,9 +88,11 @@ Each prefix keeps independent block state: an `oxlint-enable` closes an
 Block toggles require block comments; line directives use physical line numbers.
 Extra-prefix comments do not produce unused-directive errors and cannot
 suppress ESLint's unknown-rule or unused-directive errors. With
-`linterOptions.noInlineConfig`, a listed prefix's directives fail the run like
-`eslint-*` directives; unlisted prefixes stay ignored. Source text and
-diagnostic/fix offsets remain unchanged.
+`linterOptions.noInlineConfig`, extra-prefix comments are ignored even when
+the prefix is listed, so rules still report their findings. Invalid prefix
+settings still fail configuration, and `eslint-*` directives retain the
+unsupported-inline-configuration error. Source text and diagnostic/fix offsets
+remain unchanged.
 
 Rules inspecting disable directives receive ESLint's comment semantics over
 the Rust-parsed AST, including its restrictions on line comments; these APIs
@@ -176,6 +178,5 @@ These fail with an error:
 - processors
 - inline `/* exported */` comments
 - inline global declarations with `linterOptions.noInlineConfig`
-- disable/enable directives (`eslint-*` or a listed prefix) with
-  `linterOptions.noInlineConfig`
+- ESLint disable/enable directives with `linterOptions.noInlineConfig`
 - symlinked discovery paths
