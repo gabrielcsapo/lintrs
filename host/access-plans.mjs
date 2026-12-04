@@ -12,12 +12,18 @@ export function createAccessPlans() {
   const history = new Map();
   const stats = { fusedQueries: 0, fusedFields: 0, usedFields: 0 };
   const keyFor = (query, kind) =>
-    activeRule === undefined
-      ? undefined
-      : JSON.stringify([activeRule, query, kind]);
+    activeRule === undefined ? undefined : `${activeRule}\0${query}\0${kind}`;
 
   return {
     stats,
+    enterRule(rule) {
+      const previous = activeRule;
+      activeRule = rule;
+      return previous;
+    },
+    exitRule(previous) {
+      activeRule = previous;
+    },
     withRule(rule, action) {
       const previous = activeRule;
       activeRule = rule;

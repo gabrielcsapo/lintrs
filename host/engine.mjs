@@ -558,6 +558,8 @@ export async function runHost({
     let reportWarn;
     let reportError;
     let within;
+    let enterRule;
+    let exitRule;
     let withinServices;
     let withinReady = false;
     wrappedRules[index] = function create(context) {
@@ -672,25 +674,88 @@ export async function runHost({
         withinReady = true;
         withinServices = services;
         const withRule = services?.withRule;
-        within =
-          profile === undefined
-            ? withRule === undefined
-              ? undefined
-              : fn => withRule(id, fn)
-            : withRule === undefined
-              ? fn => profile.rule(id, fn)
-              : fn => profile.rule(id, () => withRule(id, fn));
+        if (
+          profile === undefined &&
+          typeof services?.enterRule === "function" &&
+          typeof services?.exitRule === "function"
+        ) {
+          enterRule = services.enterRule;
+          exitRule = services.exitRule;
+          within = undefined;
+        } else {
+          enterRule = undefined;
+          exitRule = undefined;
+          within =
+            profile === undefined
+              ? withRule === undefined
+                ? undefined
+                : fn => withRule(id, fn)
+              : withRule === undefined
+                ? fn => profile.rule(id, fn)
+                : fn => profile.rule(id, () => withRule(id, fn));
+        }
+      }
+      if (enterRule !== undefined) {
+        let listeners;
+        const prev = enterRule(id);
+        try {
+          listeners = rule.create(adapted);
+        } finally {
+          exitRule(prev);
+        }
+        const keys = Object.keys(listeners);
+        if (keys.length === 0) return listeners;
+        const wrapped = {};
+        for (let k = 0; k < keys.length; k++) {
+          const selector = keys[k];
+          const listener = listeners[selector];
+          if (typeof listener !== "function") {
+            wrapped[selector] = listener;
+            continue;
+          }
+          const isCodePath = selector.startsWith("onCodePath");
+          wrapped[selector] = isCodePath
+            ? function (...args) {
+                const previous = enterRule(id);
+                try {
+                  return listener.apply(this, args);
+                } finally {
+                  exitRule(previous);
+                }
+              }
+            : function (node) {
+                const previous = enterRule(id);
+                try {
+                  return listener.call(this, node);
+                } finally {
+                  exitRule(previous);
+                }
+              };
+        }
+        return wrapped;
       }
       if (within === undefined) return rule.create(adapted);
       const listeners = within(() => rule.create(adapted));
-      return Object.fromEntries(
-        Object.entries(listeners).map(([selector, listener]) => [
-          selector,
-          function (...args) {
-            return within(() => listener.apply(this, args));
-          },
-        ]),
-      );
+      const keys = Object.keys(listeners);
+      if (keys.length === 0) return listeners;
+      const wrapped = {};
+      for (let k = 0; k < keys.length; k++) {
+        const selector = keys[k];
+        const listener = listeners[selector];
+        if (typeof listener !== "function") {
+          wrapped[selector] = listener;
+          continue;
+        }
+        const isCodePath = selector.startsWith("onCodePath");
+        wrapped[selector] = isCodePath
+          ? function (...args) {
+              return within(() => listener.apply(this, args));
+            }
+          : function (node) {
+              return within(() => listener.call(this, node));
+            };
+      }
+      return wrapped;
     };
   }
   const nativeSpecsFor = createNativeRulePreparer(nativeRules);

@@ -60,3 +60,35 @@ test("a shared object records each rule and completed files retain no value obse
     assert.deepEqual(plans.fields("getSymbolAtLocation", 1), ["declarations"]),
   );
 });
+
+test("enterRule and exitRule restore the previous active rule cleanly", () => {
+  const plans = createAccessPlans();
+  const prevOuter = plans.enterRule("outer");
+  try {
+    const prevInner = plans.enterRule("inner");
+    try {
+      for (let index = 0; index < 8; index++) {
+        const object = {};
+        plans.observe(object, "getSymbolAtLocation", 7);
+        plans.read(object, "name");
+      }
+    } finally {
+      plans.exitRule(prevInner);
+    }
+    for (let index = 0; index < 8; index++) {
+      const object = {};
+      plans.observe(object, "getSymbolAtLocation", 7);
+      plans.read(object, "declarations");
+    }
+  } finally {
+    plans.exitRule(prevOuter);
+  }
+  plans.finishFile();
+  const prev = plans.enterRule("inner");
+  assert.deepEqual(plans.fields("getSymbolAtLocation", 7), ["name"]);
+  plans.exitRule(prev);
+  const prev2 = plans.enterRule("outer");
+  assert.deepEqual(plans.fields("getSymbolAtLocation", 7), ["declarations"]);
+  plans.exitRule(prev2);
+  assert.deepEqual(plans.fields("getSymbolAtLocation", 7), []);
+});

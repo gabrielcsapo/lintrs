@@ -598,7 +598,11 @@ export async function createTypeServices({
         ),
     };
   };
-  if (plans !== undefined) services.withRule = plans.withRule;
+  if (plans !== undefined) {
+    services.withRule = plans.withRule;
+    services.enterRule = plans.enterRule;
+    services.exitRule = plans.exitRule;
+  }
   services.finish = file => {
     plans?.finishFile();
     const project = projects.get(file);
