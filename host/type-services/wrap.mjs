@@ -3,6 +3,46 @@ import { createGetHandler } from "./proxy-get.mjs";
 import { RAW } from "./wrappers.mjs";
 
 const SF_PATH = Symbol("lintrs.sfPath");
+const SF_FILENAME = Symbol("lintrs.sfFileName");
+const PATCHED_SF_PROTOS = new WeakSet();
+
+function patchRemoteSourceFileProto(sf) {
+  const proto = Object.getPrototypeOf(sf);
+  if (proto === null || PATCHED_SF_PROTOS.has(proto)) return;
+  PATCHED_SF_PROTOS.add(proto);
+  const pathDesc = Object.getOwnPropertyDescriptor(proto, "path");
+  if (pathDesc?.get && pathDesc.configurable) {
+    const origPath = pathDesc.get;
+    Object.defineProperty(proto, "path", {
+      configurable: true,
+      enumerable: pathDesc.enumerable,
+      get() {
+        let p = this[SF_PATH];
+        if (p === undefined) {
+          p = origPath.call(this);
+          this[SF_PATH] = p;
+        }
+        return p;
+      },
+    });
+  }
+  const fileNameDesc = Object.getOwnPropertyDescriptor(proto, "fileName");
+  if (fileNameDesc?.get && fileNameDesc.configurable) {
+    const origFileName = fileNameDesc.get;
+    Object.defineProperty(proto, "fileName", {
+      configurable: true,
+      enumerable: fileNameDesc.enumerable,
+      get() {
+        let f = this[SF_FILENAME];
+        if (f === undefined) {
+          f = origFileName.call(this);
+          this[SF_FILENAME] = f;
+        }
+        return f;
+      },
+    });
+  }
+}
 
 // `wrap` is the identity-preserving front door to the tsc-compatible wrappers:
 // prototype wrappers handle hot SDK objects (Type, Symbol, Signature,
@@ -137,7 +177,11 @@ export function createWrap(ctx) {
       const sf = value.sourceFile;
       if (sf !== undefined) {
         path = sf[SF_PATH];
-        if (path === undefined) path = sf[SF_PATH] = sf.path;
+        if (path === undefined) {
+          patchRemoteSourceFileProto(sf);
+          path = sf.path;
+          sf[SF_PATH] = path;
+        }
       }
       index = value.index;
     }

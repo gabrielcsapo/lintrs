@@ -221,7 +221,7 @@ pub(crate) fn resolve_type_symbol_property(host: &dyn CheckerHost, p: &Params, p
         TypeSymbolProperty::AliasSymbol => t.alias().and_then(|a| a.symbol()),
     };
     match result {
-        Some(symbol) => sd.symbol_response(symbol, &sd.project),
+        Some(symbol) => sd.compact_symbol_response(sd.registered_checker_id(), symbol, &sd.project),
         None => Ok(Value::Null),
     }
 }
@@ -483,10 +483,11 @@ pub(crate) fn signature_property(host: &dyn CheckerHost, p: &Params, property: S
             if params.is_empty() {
                 return Ok(Value::Array(Vec::new())); // Go nil slice: json/v2 encodes []
             }
-            Ok(Value::Array(params.iter().map(|sym| sd.symbol_response(*sym, &sd.project)).collect::<CheckerResult<_>>()?))
+            let checker_id = sd.registered_checker_id();
+            Ok(Value::Array(params.iter().map(|sym| sd.compact_symbol_response(checker_id, *sym, &sd.project)).collect::<CheckerResult<_>>()?))
         }
         SignatureProperty::ThisParameter => match sig.this_parameter() {
-            Some(sym) => sd.symbol_response(sym, &sd.project),
+            Some(sym) => sd.compact_symbol_response(sd.registered_checker_id(), sym, &sd.project),
             None => Ok(Value::Null),
         },
         SignatureProperty::Target => match sig.target() {
@@ -687,13 +688,22 @@ pub(crate) fn lintrs_is_type_assignable_to_many(
     ))
 }
 
-/// lintrs: the full response for a type id, for a client that received only `{"id"}` (see
+/// lintrs: the full response for a type id, for a client that received only its bare id (see
 /// `Session::set_lintrs_compact_known_types`) for a type it does not hold.
 pub(crate) fn lintrs_get_type_by_id(host: &dyn CheckerHost, p: &Params) -> CheckerResult<Value> {
     let id = p.u32("id")?;
     let mut s = setup(host, p)?;
     let t = s.resolve_type(id)?;
     s.full_type_response(t)
+}
+
+/// lintrs: the full response for a signature id, for a client that received only its bare id
+/// for a signature it does not hold.
+pub(crate) fn lintrs_get_signature_by_id(host: &dyn CheckerHost, p: &Params) -> CheckerResult<Value> {
+    let id = p.u64("id")?;
+    let sd = SnapshotCtx::new(host, p.u64("snapshot")?, p.project()?)?;
+    let sig = sd.resolve_signature(id, None)?;
+    sd.full_signature_response(sd.registered_checker_id(), sig)
 }
 
 pub(crate) fn lintrs_get_contextual_types(

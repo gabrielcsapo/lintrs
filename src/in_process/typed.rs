@@ -36,6 +36,7 @@ unsafe extern "C" {
     fn napi_strict_equals(env: Env, left: Value, right: Value, result: *mut bool) -> i32;
     fn napi_get_null(env: Env, result: *mut Value) -> i32;
     fn napi_get_boolean(env: Env, value: bool, result: *mut Value) -> i32;
+    fn napi_create_int32(env: Env, value: i32, result: *mut Value) -> i32;
     fn napi_create_double(env: Env, value: f64, result: *mut Value) -> i32;
     fn napi_create_array_with_length(env: Env, size: usize, result: *mut Value) -> i32;
     fn napi_set_element(env: Env, value: Value, index: u32, element: Value) -> i32;
@@ -94,6 +95,111 @@ fn unsigned(env: Env, value: Value, max: f64) -> Result<u64, String> {
     Ok(result as u64)
 }
 
+pub(super) struct TypedCache {
+    object_proto: Value,
+    keys: HashMap<String, Value>,
+}
+
+impl Default for TypedCache {
+    fn default() -> Self {
+        Self {
+            object_proto: ptr::null_mut(),
+            keys: HashMap::new(),
+        }
+    }
+}
+
+impl TypedCache {
+    fn object_proto(&mut self, env: Env) -> Result<Value, String> {
+        if !self.object_proto.is_null() {
+            let mut value = ptr::null_mut();
+            // SAFETY: Reference belongs to this environment and is rooted by refcount 1.
+            checked(unsafe { napi_get_reference_value(env, self.object_proto, &mut value) })?;
+            return Ok(value);
+        }
+        let mut global = ptr::null_mut();
+        checked(unsafe { napi_get_global(env, &mut global) })?;
+        let proto = get(env, get(env, global, c"Object")?, c"prototype")?;
+        let mut reference = ptr::null_mut();
+        if unsafe { napi_create_reference(env, proto, 1, &mut reference) } == 0
+            && !reference.is_null()
+        {
+            self.object_proto = reference;
+        }
+        Ok(proto)
+    }
+
+    fn key(&mut self, env: Env, name: &str) -> Result<Value, String> {
+        if let Some(&reference) = self.keys.get(name) {
+            let mut value = ptr::null_mut();
+            // SAFETY: Reference belongs to this environment and is rooted by refcount 1.
+            checked(unsafe { napi_get_reference_value(env, reference, &mut value) })?;
+            return Ok(value);
+        }
+        let mut handle = ptr::null_mut();
+        // SAFETY: Node copies exactly name.len() bytes before returning.
+        checked(unsafe {
+            node_api_create_property_key_utf8(env, name.as_ptr().cast(), name.len(), &mut handle)
+        })?;
+        let mut reference = ptr::null_mut();
+        // Node-API 10 (Node >= 22.9) allows references to strings; ignore failure defensively.
+        if unsafe { napi_create_reference(env, handle, 1, &mut reference) } == 0
+            && !reference.is_null()
+        {
+            self.keys.insert(name.to_owned(), reference);
+        }
+        Ok(handle)
+    }
+
+    pub(super) fn clear(&mut self, env: Env) {
+        let proto = std::mem::replace(&mut self.object_proto, ptr::null_mut());
+        if !proto.is_null() {
+            // SAFETY: Reference was created in this environment above.
+            unsafe { napi_delete_reference(env, proto) };
+        }
+        for (_, reference) in self.keys.drain() {
+            if !reference.is_null() {
+                // SAFETY: Reference was created in this environment above.
+                unsafe { napi_delete_reference(env, reference) };
+            }
+        }
+    }
+}
+
+fn signed32(env: Env, value: Value) -> Result<i32, String> {
+    let result = number(env, value)?;
+    if result < f64::from(i32::MIN) || result > f64::from(i32::MAX) || result.fract() != 0.0 {
+        return Err("Expected a 32-bit integer in range".to_owned());
+    }
+    Ok(result as i32)
+}
+
+fn extra_int(env: Env, value: Value) -> Result<i64, String> {
+    let result = number(env, value)?;
+    if result < f64::from(i32::MIN) || result > f64::from(u32::MAX) || result.fract() != 0.0 {
+        return Err("Expected an integer in range".to_owned());
+    }
+    Ok(result as i64)
+}
+
+fn fast_str<'a>(
+    env: Env,
+    value: Value,
+    buf: &'a mut [u8; 256],
+    overflow: &'a mut String,
+) -> Result<&'a str, String> {
+    let mut written = 0;
+    checked(unsafe {
+        napi_get_value_string_utf8(env, value, buf.as_mut_ptr().cast(), buf.len(), &mut written)
+    })?;
+    if written < buf.len() - 1 {
+        return std::str::from_utf8(&buf[..written])
+            .map_err(|_| "Invalid UTF-8 string argument".to_owned());
+    }
+    *overflow = string(env, value)?;
+    Ok(overflow.as_str())
+}
+
 fn strict_string(env: Env, value: Value) -> Result<String, String> {
     let mut short = [0u16; 256];
     let mut length = 0;
@@ -101,7 +207,14 @@ fn strict_string(env: Env, value: Value) -> Result<String, String> {
         napi_get_value_string_utf16(env, value, short.as_mut_ptr(), short.len(), &mut length)
     })?;
     if length < short.len() - 1 {
-        return String::from_utf16(&short[..length])
+        let slice = &short[..length];
+        if slice.iter().all(|&unit| unit < 128) {
+            let mut bytes = Vec::with_capacity(length);
+            bytes.extend(slice.iter().map(|&unit| unit as u8));
+            // SAFETY: Every code unit is strictly < 128, so every byte is valid ASCII UTF-8.
+            return Ok(unsafe { String::from_utf8_unchecked(bytes) });
+        }
+        return String::from_utf16(slice)
             .map_err(|_| "Typed queries reject unpaired UTF-16 surrogates".to_owned());
     }
     checked(unsafe { napi_get_value_string_utf16(env, value, ptr::null_mut(), 0, &mut length) })?;
@@ -232,28 +345,28 @@ impl Decoder {
     }
 }
 
-fn decode(env: Env, value: Value) -> Result<Json, String> {
+fn decode(env: Env, value: Value, plain: Option<Value>) -> Result<Json, String> {
     Decoder {
         ancestors: [ptr::null_mut(); 65],
         depth: 0,
         remaining: 100_000,
-        plain: None,
+        plain,
     }
     .decode(env, value)
 }
 
 /// Builds a result's JS value. Responses are mostly arrays of same-shaped
-/// objects (types, symbols, nodes), so each distinct key is created once per
-/// result, as an internalized property key, and reused for every object.
-/// Handles stay valid for the whole callback: no handle scope closes inside.
-/// Small responses keep keys inline; wider responses retain hashed lookup.
-struct Encoder<'a> {
+/// objects (types, symbols, nodes), so each distinct key is reused from the
+/// session's persistent internalized property-key table and kept inline for
+/// the current response.
+struct Encoder<'a, 'c> {
     env: Env,
+    cache: Option<&'c mut TypedCache>,
     keys: [Option<(&'a str, Value)>; 8],
     overflow: HashMap<&'a str, Value>,
 }
 
-impl<'a> Encoder<'a> {
+impl<'a, 'c> Encoder<'a, 'c> {
     fn key(&mut self, key: &'a str) -> Result<Value, String> {
         for entry in &self.keys {
             match entry {
@@ -265,11 +378,22 @@ impl<'a> Encoder<'a> {
         if let Some(handle) = self.overflow.get(key) {
             return Ok(*handle);
         }
-        let mut handle = ptr::null_mut();
-        // SAFETY: Node copies exactly key.len() bytes before returning.
-        checked(unsafe {
-            node_api_create_property_key_utf8(self.env, key.as_ptr().cast(), key.len(), &mut handle)
-        })?;
+        let handle = match self.cache.as_deref_mut() {
+            Some(cache) => cache.key(self.env, key)?,
+            None => {
+                let mut handle = ptr::null_mut();
+                // SAFETY: Node copies exactly key.len() bytes before returning.
+                checked(unsafe {
+                    node_api_create_property_key_utf8(
+                        self.env,
+                        key.as_ptr().cast(),
+                        key.len(),
+                        &mut handle,
+                    )
+                })?;
+                handle
+            }
+        };
         if let Some(entry) = self.keys.iter_mut().find(|entry| entry.is_none()) {
             *entry = Some((key, handle));
         } else {
@@ -285,10 +409,21 @@ impl<'a> Encoder<'a> {
             Json::Null => checked(unsafe { napi_get_null(env, &mut result) })?,
             Json::Bool(value) => checked(unsafe { napi_get_boolean(env, *value, &mut result) })?,
             Json::Number(value) => {
-                checked(unsafe { napi_create_double(env, *value, &mut result) })?
+                if !value.is_sign_negative()
+                    && *value <= f64::from(i32::MAX)
+                    && value.fract() == 0.0
+                {
+                    checked(unsafe { napi_create_int32(env, *value as i32, &mut result) })?;
+                } else {
+                    checked(unsafe { napi_create_double(env, *value, &mut result) })?;
+                }
             }
             Json::Integer(value) => {
-                checked(unsafe { napi_create_double(env, *value as f64, &mut result) })?
+                if let Ok(small) = i32::try_from(*value) {
+                    checked(unsafe { napi_create_int32(env, small, &mut result) })?;
+                } else {
+                    checked(unsafe { napi_create_double(env, *value as f64, &mut result) })?;
+                }
             }
             Json::String(value) => return js_string(env, value),
             Json::Array(values) => {
@@ -318,24 +453,22 @@ impl<'a> Encoder<'a> {
     }
 }
 
-fn encode(env: Env, value: &Json) -> Result<Value, String> {
+fn encode(env: Env, value: &Json, cache: Option<&mut TypedCache>) -> Result<Value, String> {
     Encoder {
         env,
+        cache,
         keys: [None; 8],
         overflow: HashMap::new(),
     }
     .value(value)
 }
 
-fn with_session(
+fn with_session_state(
     env: Env,
-    this: Value,
+    state: &NativeSession,
     entered: Instant,
     action: impl FnOnce(&Session) -> Result<Json, tsrs_api::ApiError>,
 ) -> Result<Value, String> {
-    let pointer = session_pointer(env, this)?;
-    // SAFETY: The receiver is rooted by Node for this callback and has the validated session tag.
-    let state = unsafe { &*pointer };
     let session = state
         .session
         .borrow()
@@ -351,12 +484,31 @@ fn with_session(
     state.requests.set(state.requests.get() + 1);
     state.processing_ms.set(state.processing_ms.get() + elapsed);
     publish_compute(env, state, elapsed);
-    let value = encode(env, &response.map_err(|error| error.to_string())?)?;
+    let value = {
+        let mut cache = state.typed_cache.borrow_mut();
+        encode(
+            env,
+            &response.map_err(|error| error.to_string())?,
+            Some(&mut cache),
+        )?
+    };
     state
         .results_ms
         .set(state.results_ms.get() + encoding.elapsed().as_secs_f64() * 1000.0);
     publish_native(env, state, entered);
     Ok(value)
+}
+
+fn with_session(
+    env: Env,
+    this: Value,
+    entered: Instant,
+    action: impl FnOnce(&Session) -> Result<Json, tsrs_api::ApiError>,
+) -> Result<Value, String> {
+    let pointer = session_pointer(env, this)?;
+    // SAFETY: The receiver is rooted by Node for this callback and has the validated session tag.
+    let state = unsafe { &*pointer };
+    with_session_state(env, state, entered, action)
 }
 
 unsafe extern "C" fn typed_methods(env: Env, info: CallbackInfo) -> Value {
@@ -369,6 +521,7 @@ unsafe extern "C" fn typed_methods(env: Env, info: CallbackInfo) -> Value {
             .borrow()
             .clone()
             .ok_or("The in-process session is closed")?;
+        let mut cache = state.typed_cache.borrow_mut();
         encode(
             env,
             &Json::Array(
@@ -378,6 +531,7 @@ unsafe extern "C" fn typed_methods(env: Env, info: CallbackInfo) -> Value {
                     .map(|name| Json::String(name.to_owned()))
                     .collect(),
             ),
+            Some(&mut cache),
         )
     })
 }
@@ -386,15 +540,20 @@ unsafe extern "C" fn request_value(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
         let entered = Instant::now();
         let ([method, params], this) = arguments(env, info)?;
+        let pointer = session_pointer(env, this)?;
+        // SAFETY: The receiver is rooted by Node for this callback and has the validated session tag.
+        let state = unsafe { &*pointer };
         let method = strict_string(env, method)?;
         if kind(env, params)? != 6 {
             return Err("Typed query params must be a plain object".to_owned());
         }
-        let params = decode(env, params)?;
+        // Obtain the cached Object.prototype handle and drop the RefCell borrow before reading JS properties.
+        let plain = state.typed_cache.borrow_mut().object_proto(env)?;
+        let params = decode(env, params, Some(plain))?;
         if !matches!(params, Json::Object(_)) {
             return Err("Typed query params must be a plain object".to_owned());
         }
-        with_session(env, this, entered, |session| {
+        with_session_state(env, state, entered, |session| {
             session.lintrs_typed_query(&method, &params)
         })
     })
@@ -465,16 +624,19 @@ unsafe extern "C" fn node_facts(env: Env, info: CallbackInfo) -> Value {
 unsafe extern "C" fn object_property(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
         let entered = Instant::now();
-        let ([snapshot, project, kind, handle, property], this) = arguments(env, info)?;
+        let ([snapshot, project, kind_val, handle, property], this) = arguments(env, info)?;
+        let pointer = session_pointer(env, this)?;
+        let state = unsafe { &*pointer };
         let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
         let project = strict_string(env, project)?;
-        let kind = strict_string(env, kind)?;
-        let handle = decode(env, handle)?;
+        let kind_str = strict_string(env, kind_val)?;
+        let plain = state.typed_cache.borrow_mut().object_proto(env)?;
+        let handle = decode(env, handle, Some(plain))?;
         let property = strict_string(env, property)?;
         let mut missing = false;
-        let result = with_session(env, this, entered, |session| {
+        let result = with_session_state(env, state, entered, |session| {
             session
-                .lintrs_object_property(snapshot, &project, &kind, &handle, &property)
+                .lintrs_object_property(snapshot, &project, &kind_str, &handle, &property)
                 .map(|value| {
                     missing = value.is_none();
                     value.unwrap_or(Json::Null)
@@ -488,13 +650,16 @@ unsafe extern "C" fn node_facts_planned(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
         let entered = Instant::now();
         let ([snapshot, project, file, nodes, mask, fields], this) = arguments(env, info)?;
+        let pointer = session_pointer(env, this)?;
+        let state = unsafe { &*pointer };
         let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
         let project = strict_string(env, project)?;
         let file = strict_string(env, file)?;
         let nodes = indices(env, nodes)?;
         let mask = u32::try_from(unsigned(env, mask, f64::from(u32::MAX))?)
             .map_err(|error| error.to_string())?;
-        let Json::Array(fields) = decode(env, fields)? else {
+        let plain = state.typed_cache.borrow_mut().object_proto(env)?;
+        let Json::Array(fields) = decode(env, fields, Some(plain))? else {
             return Err("nodeFactsPlanned symbol fields must be a string array".to_owned());
         };
         let fields = fields
@@ -504,8 +669,261 @@ unsafe extern "C" fn node_facts_planned(env: Env, info: CallbackInfo) -> Value {
                 _ => Err("nodeFactsPlanned symbol fields must be strings".to_owned()),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        with_session(env, this, entered, |session| {
+        with_session_state(env, state, entered, |session| {
             session.lintrs_node_facts_planned(snapshot, &project, &file, &nodes, mask, &fields)
+        })
+    })
+}
+
+unsafe extern "C" fn fast_locations(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([op, snapshot, project, locations_val], this) = arguments(env, info)?;
+        let op = u32::try_from(unsigned(env, op, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let mut is_array = false;
+        checked(unsafe { napi_is_array(env, locations_val, &mut is_array) })?;
+        if !is_array {
+            return Err("locations must be a string array".to_owned());
+        }
+        let count = length(env, locations_val)?;
+        let mut storage = Vec::<u8>::with_capacity((count as usize).saturating_mul(32));
+        let mut spans = Vec::<(usize, usize)>::with_capacity(count as usize);
+        let mut elem_buf = [0u8; 256];
+        for index in 0..count {
+            let elem = element(env, locations_val, index)?;
+            if kind(env, elem)? != 4 {
+                return Err("location must be a string".to_owned());
+            }
+            let start = storage.len();
+            let mut written = 0;
+            checked(unsafe {
+                napi_get_value_string_utf8(
+                    env,
+                    elem,
+                    elem_buf.as_mut_ptr().cast(),
+                    elem_buf.len(),
+                    &mut written,
+                )
+            })?;
+            if written < elem_buf.len() - 1 {
+                storage.extend_from_slice(&elem_buf[..written]);
+            } else {
+                let full = string(env, elem)?;
+                storage.extend_from_slice(full.as_bytes());
+            }
+            spans.push((start, storage.len()));
+        }
+        let storage_str =
+            std::str::from_utf8(&storage).map_err(|_| "Invalid UTF-8 location".to_owned())?;
+        let locations: Vec<&str> = spans.iter().map(|&(s, e)| &storage_str[s..e]).collect();
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_locations(op, snapshot, project, &locations)
+        })
+    })
+}
+
+unsafe extern "C" fn fast_node(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([op, snapshot, project, location, index], this) = arguments(env, info)?;
+        let op = u32::try_from(unsigned(env, op, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let mut loc_buf = [0u8; 256];
+        let mut loc_overflow = String::new();
+        let location = fast_str(env, location, &mut loc_buf, &mut loc_overflow)?;
+        let index = signed32(env, index)?;
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_node(op, snapshot, project, location, index)
+        })
+    })
+}
+
+unsafe extern "C" fn fast_type(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([op, snapshot, project, type_id, extra_num, extra_str], this) = arguments(env, info)?;
+        let op = u32::try_from(unsigned(env, op, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let type_id = u32::try_from(unsigned(env, type_id, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let extra_num = extra_int(env, extra_num)?;
+        let mut str_buf = [0u8; 256];
+        let mut str_overflow = String::new();
+        let extra_str = if op == 0 {
+            fast_str(env, extra_str, &mut str_buf, &mut str_overflow)?
+        } else {
+            ""
+        };
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_type(op, snapshot, project, type_id, extra_num, extra_str)
+        })
+    })
+}
+
+unsafe extern "C" fn fast_signature(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([op, snapshot, project, sig_id], this) = arguments(env, info)?;
+        let op = u32::try_from(unsigned(env, op, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let sig_id = unsigned(env, sig_id, 9_007_199_254_740_991.0)?;
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_signature(op, snapshot, project, sig_id)
+        })
+    })
+}
+
+unsafe extern "C" fn fast_type_of_symbol_at_location(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let (
+            [
+                snapshot,
+                project,
+                sym_kind,
+                sym_id,
+                sym_snapshot,
+                sym_project,
+                file_path,
+                file_name,
+                content_hash,
+                parse_options_key,
+                script_kind,
+                node_id,
+                location,
+            ],
+            this,
+        ) = arguments(env, info)?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let sym_kind = u32::try_from(unsigned(env, sym_kind, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let sym_id = unsigned(env, sym_id, 9_007_199_254_740_991.0)?;
+        let sym_snapshot = unsigned(env, sym_snapshot, 9_007_199_254_740_991.0)?;
+        let mut sp_buf = [0u8; 256];
+        let mut sp_overflow = String::new();
+        let sym_project = if sym_kind == 1 {
+            fast_str(env, sym_project, &mut sp_buf, &mut sp_overflow)?
+        } else {
+            ""
+        };
+        let mut fp_buf = [0u8; 256];
+        let mut fp_overflow = String::new();
+        let mut fn_buf = [0u8; 256];
+        let mut fn_overflow = String::new();
+        let mut ch_buf = [0u8; 256];
+        let mut ch_overflow = String::new();
+        let mut pok_buf = [0u8; 256];
+        let mut pok_overflow = String::new();
+        let mut nid_buf = [0u8; 256];
+        let mut nid_overflow = String::new();
+        let (file_path, file_name, content_hash, parse_options_key, script_kind, node_id) =
+            if sym_kind == 0 {
+                (
+                    fast_str(env, file_path, &mut fp_buf, &mut fp_overflow)?,
+                    fast_str(env, file_name, &mut fn_buf, &mut fn_overflow)?,
+                    fast_str(env, content_hash, &mut ch_buf, &mut ch_overflow)?,
+                    fast_str(env, parse_options_key, &mut pok_buf, &mut pok_overflow)?,
+                    signed32(env, script_kind)?,
+                    fast_str(env, node_id, &mut nid_buf, &mut nid_overflow)?,
+                )
+            } else {
+                ("", "", "", "", 0, "")
+            };
+        let mut loc_buf = [0u8; 256];
+        let mut loc_overflow = String::new();
+        let location = fast_str(env, location, &mut loc_buf, &mut loc_overflow)?;
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_type_of_symbol_at_location(
+                snapshot,
+                project,
+                sym_kind,
+                sym_id,
+                sym_snapshot,
+                sym_project,
+                file_path,
+                file_name,
+                content_hash,
+                parse_options_key,
+                script_kind,
+                node_id,
+                location,
+            )
+        })
+    })
+}
+
+unsafe extern "C" fn fast_node_indices(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([op, snapshot, project, file_path, nodes_val], this) = arguments(env, info)?;
+        let op = u32::try_from(unsigned(env, op, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let mut file_buf = [0u8; 256];
+        let mut file_overflow = String::new();
+        let file_path = fast_str(env, file_path, &mut file_buf, &mut file_overflow)?;
+        let mut typed = false;
+        checked(unsafe { napi_is_typedarray(env, nodes_val, &mut typed) })?;
+        if !typed {
+            return Err("fastNodeIndices requires a Uint32Array".to_owned());
+        }
+        let (mut ta_kind, mut count, mut data, mut buffer, mut offset) =
+            (0, 0, ptr::null_mut(), ptr::null_mut(), 0);
+        checked(unsafe {
+            napi_get_typedarray_info(
+                env,
+                nodes_val,
+                &mut ta_kind,
+                &mut count,
+                &mut data,
+                &mut buffer,
+                &mut offset,
+            )
+        })?;
+        if ta_kind != 6 {
+            return Err("fastNodeIndices requires a Uint32Array".to_owned());
+        }
+        let mut ordinary = false;
+        checked(unsafe { napi_is_arraybuffer(env, buffer, &mut ordinary) })?;
+        if !ordinary {
+            return Err("Shared indices are unsupported".to_owned());
+        }
+        let mut detached = false;
+        checked(unsafe { napi_is_detached_arraybuffer(env, buffer, &mut detached) })?;
+        if detached || (count > 0 && data.is_null()) {
+            return Err("fastNodeIndices buffer is detached".to_owned());
+        }
+        // SAFETY: Ordinary, non-shared, attached Uint32Array; no JS runs during this callback.
+        let slice = if count == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(data.cast::<u32>(), count) }
+        };
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_node_indices(op, snapshot, project, file_path, slice)
         })
     })
 }
@@ -515,5 +933,16 @@ pub(super) fn install(env: Env, object: Value) -> Result<(), String> {
     method(env, object, c"requestValue", request_value)?;
     method(env, object, c"nodeFacts", node_facts)?;
     method(env, object, c"nodeFactsPlanned", node_facts_planned)?;
-    method(env, object, c"objectProperty", object_property)
+    method(env, object, c"objectProperty", object_property)?;
+    method(env, object, c"fastLocations", fast_locations)?;
+    method(env, object, c"fastNode", fast_node)?;
+    method(env, object, c"fastType", fast_type)?;
+    method(env, object, c"fastSignature", fast_signature)?;
+    method(
+        env,
+        object,
+        c"fastTypeOfSymbolAtLocation",
+        fast_type_of_symbol_at_location,
+    )?;
+    method(env, object, c"fastNodeIndices", fast_node_indices)
 }

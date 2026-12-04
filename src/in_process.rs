@@ -152,6 +152,8 @@ struct NativeSession {
     /// after a checker call to split the call into Rust compute, Node-API
     /// conversion and the rest, with no extra call across the boundary.
     clock: Cell<Value>,
+    #[cfg(feature = "typed-native")]
+    typed_cache: RefCell<typed::TypedCache>,
 }
 
 impl NativeSession {
@@ -298,6 +300,8 @@ unsafe extern "C" fn finalize(env: Env, data: *mut c_void, _hint: *mut c_void) {
                 #[cfg(feature = "typed-native")]
                 crate::native::profiler_registered(false);
             }
+            #[cfg(feature = "typed-native")]
+            state.typed_cache.borrow_mut().clear(env);
             drop(state);
         }
     });
@@ -453,6 +457,8 @@ fn wrap_session(env: Env, shared: Arc<SharedSession>, attached: bool) -> Result<
         arguments_ms: Cell::new(0.0),
         results_ms: Cell::new(0.0),
         clock: Cell::new(ptr::null_mut()),
+        #[cfg(feature = "typed-native")]
+        typed_cache: RefCell::new(typed::TypedCache::default()),
     });
     let mut object = ptr::null_mut();
     // SAFETY: Node writes the new object handle to a live output slot.

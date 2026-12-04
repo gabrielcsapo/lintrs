@@ -25,28 +25,81 @@ function releaseSourceFile(api, snapshotId, projectId, path) {
   cache.snapshotProjectPaths?.get(snapshotId)?.get(projectId)?.delete(path);
 }
 
-// With compact known types (see in-process-client.mjs), a type this registry
-// already holds arrives as {id} only, and getOrCreateType returns the held
-// object. Should one arrive for a type the registry lacks, fetch it in full
-// instead of building an object without its fields.
+// With compact known types (see in-process-client.mjs), a type or signature
+// this registry already holds arrives as its bare integer id (or legacy {id}),
+// and getOrCreateType / getOrCreateSignature returns the held object directly.
+// Should one arrive for an id the registry lacks, fetch it in full instead.
 function fetchCompactTypes(api, snapshot, project) {
   const registry = project.checker.objectRegistry;
   const getOrCreateType = registry.getOrCreateType;
-  if (typeof getOrCreateType !== "function") return;
-  registry.getOrCreateType = function (data) {
-    if (
-      data !== null &&
-      typeof data === "object" &&
-      data.flags === undefined &&
-      this.getType(data.id) === undefined
-    )
-      data = api.client.apiRequest("lintrsGetTypeById", {
-        snapshot: snapshot.id,
-        project: project.id,
-        id: data.id,
-      });
-    return getOrCreateType.call(this, data);
-  };
+  if (typeof getOrCreateType === "function") {
+    registry.getOrCreateType = function (data) {
+      if (typeof data === "number") {
+        const existing = this.getType(data);
+        if (existing !== undefined) return existing;
+        data = api.client.apiRequest("lintrsGetTypeById", {
+          snapshot: snapshot.id,
+          project: project.id,
+          id: data,
+        });
+      } else if (
+        data !== null &&
+        typeof data === "object" &&
+        data.flags === undefined &&
+        this.getType(data.id) === undefined
+      ) {
+        data = api.client.apiRequest("lintrsGetTypeById", {
+          snapshot: snapshot.id,
+          project: project.id,
+          id: data.id,
+        });
+      }
+      return getOrCreateType.call(this, data);
+    };
+  }
+  const getOrCreateSignature = registry.getOrCreateSignature;
+  if (typeof getOrCreateSignature === "function") {
+    registry.getOrCreateSignature = function (data) {
+      if (typeof data === "number") {
+        const existing = this.getSignature(data);
+        if (existing !== undefined) return existing;
+        data = api.client.apiRequest("lintrsGetSignatureById", {
+          snapshot: snapshot.id,
+          project: project.id,
+          id: data,
+        });
+      }
+      return getOrCreateSignature.call(this, data);
+    };
+  }
+  const getOrCreateSymbol = registry.getOrCreateSymbol;
+  if (typeof getOrCreateSymbol === "function") {
+    registry.getOrCreateSymbol = function (data) {
+      if (typeof data === "number") {
+        const existing = this.snapshotRegistry?.getSymbol(data);
+        if (existing !== undefined) return existing;
+        data = api.client.apiRequest("lintrsGetSymbolByRef", {
+          snapshot: snapshot.id,
+          project: project.id,
+          id: data,
+        });
+      } else if (Array.isArray(data)) {
+        const record = this.sourceFileCache?.findRecord(data[0]);
+        const existing = record?.symbols.get(data[1]);
+        if (record && existing !== undefined) {
+          this.sourceFileCache.retainRecord(record, snapshot.id, project.id);
+          return existing;
+        }
+        data = api.client.apiRequest("lintrsGetSymbolByRef", {
+          snapshot: snapshot.id,
+          project: project.id,
+          file: data[0],
+          id: data[1],
+        });
+      }
+      return getOrCreateSymbol.call(this, data);
+    };
+  }
 }
 
 export async function createTypeServices({ configs, files, root }) {
@@ -144,6 +197,7 @@ export async function createTypeServices({ configs, files, root }) {
       "direct",
       "nodeFacts",
       "objectProperty",
+      "fastNodeIndices",
     ]) {
       const method = api.client[name];
       if (typeof method !== "function") continue;
@@ -224,6 +278,41 @@ export async function createTypeServices({ configs, files, root }) {
       if (project === undefined)
         throw new Error(`tsrs did not open ${projectName(projectPath)}`);
       fetchCompactTypes(api, snapshot, project);
+      const canFastIndices =
+        process.env.LINTRS_TYPED_NATIVE === "1" &&
+        typeof api.client.fastNodeIndices === "function" &&
+        typeof api.client.session?.fastNodeIndices === "function";
+      const batchIndices = canFastIndices ? new Uint32Array(256) : undefined;
+      const runFastTypeBatch = (method, op, nodes) => {
+        if (!canFastIndices || nodes.length === 0 || nodes.length > 256)
+          return undefined;
+        const sf = nodes[0]._sourceFile;
+        if (sf === undefined) return undefined;
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
+          if (
+            n._sourceFile !== sf ||
+            typeof n.index !== "number" ||
+            n.index < 1
+          )
+            return undefined;
+          batchIndices[i] = n.index;
+        }
+        const raw = api.client.fastNodeIndices(
+          method,
+          op,
+          snapshot.id,
+          project.id,
+          sf.path,
+          batchIndices.subarray(0, nodes.length),
+        );
+        const registry = project.checker.objectRegistry;
+        for (let i = 0; i < raw.length; i++) {
+          const d = raw[i];
+          raw[i] = d == null ? undefined : registry.getOrCreateType(d);
+        }
+        return raw;
+      };
       entry = {
         project,
         snapshot,
@@ -277,8 +366,14 @@ export async function createTypeServices({ configs, files, root }) {
               }
             : undefined,
           contextualBatch
-            ? nodes =>
-                api.client
+            ? nodes => {
+                const fast = runFastTypeBatch(
+                  "lintrsGetContextualTypes",
+                  1,
+                  nodes,
+                );
+                if (fast !== undefined) return fast;
+                return api.client
                   .apiRequest("lintrsGetContextualTypes", {
                     snapshot: snapshot.id,
                     project: project.id,
@@ -288,7 +383,8 @@ export async function createTypeServices({ configs, files, root }) {
                     data == null
                       ? undefined
                       : project.checker.objectRegistry.getOrCreateType(data),
-                  )
+                  );
+              }
             : undefined,
           compactDeclarations || fusedSymbols
             ? {
@@ -312,6 +408,9 @@ export async function createTypeServices({ configs, files, root }) {
             : undefined,
           targetTypeScript,
           typeof projectPath === "string" ? undefined : parsed.options,
+          canFastIndices
+            ? nodes => runFastTypeBatch("getTypeAtLocations", 0, nodes)
+            : undefined,
         ),
       };
       snapshots.set(projectPath, entry);

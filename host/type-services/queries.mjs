@@ -273,9 +273,11 @@ export function createQueries(ctx) {
         const values =
           key === "getContextualType"
             ? contextualTypes(group)
-            : symbolFacts !== undefined && key === "getSymbolAtLocation"
-              ? readSymbols(group)
-              : fn.call(owner, group);
+            : key === "getTypeAtLocation" && ctx.typesAtNodes !== undefined
+              ? (ctx.typesAtNodes(group) ?? fn.call(owner, group))
+              : symbolFacts !== undefined && key === "getSymbolAtLocation"
+                ? readSymbols(group)
+                : fn.call(owner, group);
         if (!Array.isArray(values) || values.length !== group.length)
           throw new Error("Invalid batched checker response");
         for (let index = 0; index < group.length; index++) {
