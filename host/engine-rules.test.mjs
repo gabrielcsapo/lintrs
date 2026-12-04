@@ -475,9 +475,15 @@ test("each file gets a new rule context that keeps answering for its own file", 
   writeFileSync(second, "const second = 2;\n");
   const { ESLint } = await import("eslint");
   const eslint = new ESLint({ cwd: f.dir, overrideConfigFile: f.config });
-  const expected = (await eslint.lintFiles([f.file, second])).map(result =>
-    result.messages.map(message => message.message),
-  );
+  // One file at a time, in lintrs's (sorted) order: given several files,
+  // ESLint does not promise an order, and the probe counts files.
+  const expected = [];
+  for (const file of [f.file, second].sort())
+    expected.push(
+      (await eslint.lintFiles([file]))[0].messages.map(
+        message => message.message,
+      ),
+    );
   delete globalThis.__probeContexts;
   const actual = run(f, [second]);
   assert.equal(actual.status, 0, actual.stderr);
