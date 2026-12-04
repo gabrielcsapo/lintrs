@@ -1,6 +1,6 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { createAccessPlans } from "./access-plans.mjs";
 import { profiler } from "./profile.mjs";
@@ -102,6 +102,42 @@ function fetchCompactTypes(api, snapshot, project) {
   }
 }
 
+/**
+ * The number of `files` in each tsconfig project, keyed by project name, as
+ * the files' type services resolve them. Files with untyped configs, or
+ * whose project cannot be resolved, are not counted. Work-stealing threads
+ * share these counts to release a project once none of its files are left.
+ */
+export function countProjectFiles(files, configs, root) {
+  const counts = new Map();
+  const nativeProjects = new Map();
+  // A project-service project depends only on the file's directory.
+  const byDirectory = new Map();
+  for (const file of files) {
+    const config = configs.getConfig(file);
+    if (!isTypedConfig(config)) continue;
+    const options = config.languageOptions.parserOptions;
+    const directoryKey =
+      options.projectService || options.project === true
+        ? dirname(file)
+        : undefined;
+    let key =
+      directoryKey === undefined ? undefined : byDirectory.get(directoryKey);
+    if (key === undefined) {
+      try {
+        const project = projectForFile(file, options, root, nativeProjects);
+        if (project === undefined) continue;
+        key = projectName(project);
+      } catch {
+        continue;
+      }
+      if (directoryKey !== undefined) byDirectory.set(directoryKey, key);
+    }
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
 export function isTypedConfig(config) {
   const options = config?.languageOptions?.parserOptions;
   return Boolean(
@@ -117,8 +153,18 @@ export async function createTypeServices({
   files = [],
   root,
   dynamic = false,
+  sharedProjects,
 }) {
   const projects = new Map();
+  // Work-stealing threads: each project's count of files left in the whole
+  // run (see countProjectFiles), by project name.
+  const shared =
+    sharedProjects === undefined
+      ? undefined
+      : {
+          slots: new Map(sharedProjects.keys.map((key, index) => [key, index])),
+          remaining: new Int32Array(sharedProjects.buffer),
+        };
   const nativeProjects = new Map();
   const resolveProject = (file, config = configs.getConfig(file)) => {
     if (projects.has(file)) return projects.get(file);
@@ -555,7 +601,23 @@ export async function createTypeServices({
       if (finished.hasAdapter()) finished.adapter.releaseFile(file, path);
       releaseSourceFile(api, finished.snapshot.id, finished.project.id, path);
     }
-    if (dynamic) return;
+    if (dynamic) {
+      if (shared === undefined) return;
+      // This file is done: release every project this thread holds that no
+      // thread has files left in. A file whose project the counts do not
+      // know leaves its project open until close().
+      const slot = shared.slots.get(projectName(project));
+      if (slot !== undefined) Atomics.sub(shared.remaining, slot, 1);
+      for (const open of [...snapshots.keys()]) {
+        const openSlot = shared.slots.get(projectName(open));
+        if (
+          openSlot !== undefined &&
+          Atomics.load(shared.remaining, openSlot) <= 0
+        )
+          disposeProject(open);
+      }
+      return;
+    }
     const count = remaining.get(project) - 1;
     remaining.set(project, count);
     if (count === 0) disposeProject(project);

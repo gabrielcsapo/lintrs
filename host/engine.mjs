@@ -363,6 +363,7 @@ export async function runHost({
   inlineSources,
   finalizer,
   isAborted,
+  sharedProjects,
 }) {
   const profile = profiler();
   const {
@@ -530,6 +531,7 @@ export async function runHost({
     let reportWarn;
     let reportError;
     let within;
+    let withinServices;
     let withinReady = false;
     wrappedRules[index] = function create(context) {
       const ruleSetting = current.cached.ruleSettings[index];
@@ -629,8 +631,11 @@ export async function runHost({
       );
       // Listeners run inside the access-plan scope (adaptive facts) and/or
       // a profiler rule frame (TIMING); without either, they run as is.
-      if (!withinReady) {
+      // Services can be replaced during a run (typed ones created after
+      // untyped ones), so `within` follows the services in use.
+      if (!withinReady || withinServices !== services) {
         withinReady = true;
+        withinServices = services;
         const withRule = services?.withRule;
         within =
           profile === undefined
@@ -1073,14 +1078,25 @@ export async function runHost({
               configs: baseConfigs,
               root,
               dynamic: true,
+              sharedProjects,
             }),
         ) ??
           createTypeServices({
             configs: baseConfigs,
             root,
             dynamic: true,
+            sharedProjects,
           }));
       };
+      // Decide before the first file is parsed: creating type services can
+      // fork (emitting the tsrs SDK, or a type server without the in-process
+      // binding), which Linux refuses (ENOMEM) once the parser holds its
+      // raw-transfer buffers. Claimed files only ever use these configs.
+      for (const config of baseConfigs)
+        if (isTypedConfig(config)) {
+          await ensureTypedServices();
+          break;
+        }
       const pendingJs = [];
       let pendingHead = 0;
       let streamingParser = false;
@@ -1272,6 +1288,7 @@ export async function runHost({
   if (aborted) {
     closeServices();
     return {
+      aborted: true,
       finalized: finalizer !== undefined,
       hasIllFormedFix,
       count: lintedCount,

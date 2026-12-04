@@ -21,7 +21,8 @@ import { temporaryDirectory } from "./test-support/temporary.mjs";
 
 import { tsrsSdkRoot } from "./type-services/sdk.mjs";
 
-import { workerCount } from "./parallel.mjs";
+import { checkStolenOutcomes, workerCount } from "./parallel.mjs";
+import { countProjectFiles } from "./type-services.mjs";
 
 test("parallel selection evaluates each file configuration once and tolerates empty slices", t => {
   // Resolved: lintrs reports paths against its working directory, which the
@@ -211,6 +212,151 @@ export default [
       const invalid = run(["--concurrency", value, "src"]);
       assert.equal(invalid.status, 2, `value ${value}`);
       assert.match(invalid.stderr, /concurrency/iu);
+    }
+  },
+);
+
+test("work-stealing runs fail unless every file was claimed and linted", () => {
+  const outcome = (claimed, count = claimed, extra = {}) => ({
+    claimed,
+    count,
+    selectedCount: count,
+    ...extra,
+  });
+  assert.equal(checkStolenOutcomes([outcome(3), outcome(2)], 5), 5);
+  // A thread stopped early (abort flag set between batches): even with
+  // matching counts, files nobody claimed were never linted.
+  assert.throws(
+    () =>
+      checkStolenOutcomes([outcome(3), outcome(1, 1, { aborted: true })], 5),
+    /stopped before linting every input file/u,
+  );
+  assert.throws(
+    () => checkStolenOutcomes([outcome(3), outcome(1)], 5),
+    /every input file exactly once/u,
+  );
+  assert.throws(
+    () =>
+      checkStolenOutcomes(
+        [outcome(3), { claimed: 2, count: 1, selectedCount: 2 }],
+        5,
+      ),
+    /every input file exactly once/u,
+  );
+});
+
+test("project file counts follow each file's tsconfig project", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lintrs-project-counts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const files = [];
+  for (const project of ["a", "b"]) {
+    mkdirSync(join(dir, project, "nested"), { recursive: true });
+    writeFileSync(join(dir, project, "tsconfig.json"), "{}");
+    for (const name of ["one.ts", "nested/two.ts"])
+      files.push(join(dir, project, name));
+  }
+  files.push(join(dir, "untyped.js"));
+  const typed = {
+    languageOptions: { parserOptions: { projectService: true } },
+  };
+  const configs = {
+    getConfig: file => (file.endsWith(".js") ? { languageOptions: {} } : typed),
+  };
+  assert.deepEqual(Object.fromEntries(countProjectFiles(files, configs, dir)), {
+    [join(dir, "a", "tsconfig.json")]: 2,
+    [join(dir, "b", "tsconfig.json")]: 2,
+  });
+});
+
+test(
+  "--concurrency matches off across projects and untyped files",
+  { skip: skipNative },
+  t => {
+    // Two tsconfig projects and untyped JavaScript: threads claim files of
+    // every kind in size order, open both projects, and release each once
+    // no thread has files of it left.
+    const dir = mkdtempSync(join(tmpdir(), "lintrs-concurrency-projects-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const cache = temporaryDirectory("lintrs-cache-");
+    t.after(() => rmSync(cache, { recursive: true, force: true }));
+    mkdirSync(join(dir, "node_modules"), { recursive: true });
+    for (const entry of readdirSync(join(root, "node_modules"))) {
+      if (entry.startsWith(".")) continue;
+      try {
+        symlinkSync(
+          join(root, "node_modules", entry),
+          join(dir, "node_modules", entry),
+          "dir",
+        );
+      } catch {}
+    }
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ type: "commonjs" }),
+    );
+    for (const project of ["one", "two"]) {
+      mkdirSync(join(dir, project), { recursive: true });
+      writeFileSync(
+        join(dir, project, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            strict: true,
+            target: "es2022",
+            skipLibCheck: true,
+          },
+          include: ["*.ts"],
+        }),
+      );
+      for (let i = 0; i < 12; i += 1)
+        writeFileSync(
+          join(dir, project, `f${i}.ts`),
+          `export const v${i} = Promise.resolve(${i});\n` +
+            `${"// padding\n".repeat(i * 3)}async function run() { await v${i}; }\nrun();\n`,
+        );
+    }
+    mkdirSync(join(dir, "plain"), { recursive: true });
+    for (let i = 0; i < 12; i += 1)
+      writeFileSync(join(dir, "plain", `p${i}.js`), "debugger;\n");
+    writeFileSync(
+      join(dir, "eslint.config.mjs"),
+      `import ts from 'typescript-eslint';
+export default [
+ { files: ['**/*.ts'], plugins: { '@typescript-eslint': ts.plugin },
+   languageOptions: { parser: ts.parser, parserOptions: { projectService: true } },
+   rules: { '@typescript-eslint/no-floating-promises': 'error' } },
+ { files: ['**/*.js'], rules: { 'no-debugger': 'error' } },
+];\n`,
+    );
+    const env = {
+      ...process.env,
+      LINTRS_TSRS_SDK: sdk,
+      LINTRS_IN_PROCESS_BINDING: nativeBinding,
+      LINTRS_TYPED_NATIVE: "1",
+      LINTRS_CACHE_DIR: cache,
+    };
+    const run = args =>
+      spawnSync(nativeBin, args, {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      });
+    const off = run(["-f", "json", "one", "two", "plain"]);
+    assert.equal(off.status, 1, `${off.stderr}\n${off.stdout}`);
+    const baseline = JSON.parse(off.stdout);
+    assert.equal(baseline.length, 36);
+    for (const value of ["2", "3"]) {
+      const result = run([
+        "-f",
+        "json",
+        "--concurrency",
+        value,
+        "one",
+        "two",
+        "plain",
+      ]);
+      assert.equal(result.status, 1, `concurrency ${value}: ${result.stderr}`);
+      assert.deepEqual(JSON.parse(result.stdout), baseline);
     }
   },
 );

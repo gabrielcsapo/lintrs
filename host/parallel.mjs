@@ -183,7 +183,16 @@ function orderBySizeDescending(files) {
 function createBatchClaimer(files, sizes, cursor, workers, workerIndex) {
   let seeded = false;
   const total = files.length;
-  return () => {
+  const claim = () => {
+    const batch = next();
+    if (batch !== undefined) claim.claimed += batch.length;
+    return batch;
+  };
+  // The number of files this thread claimed, so the caller can check that
+  // every file was claimed by some thread.
+  claim.claimed = 0;
+  return claim;
+  function next() {
     if (Atomics.load(cursor, 1) !== 0) return undefined;
     if (!seeded) {
       seeded = true;
@@ -210,7 +219,24 @@ function createBatchClaimer(files, sizes, cursor, workers, workerIndex) {
     if (start >= total) return undefined;
     const end = Math.min(start + count, total);
     return files.slice(start, end);
-  };
+  }
+}
+
+// Throws unless the work-stealing threads linted every file: each was
+// claimed by one thread, no thread stopped early, and every thread
+// finalized what it selected.
+export function checkStolenOutcomes(outcomes, total) {
+  if (outcomes.some(outcome => outcome.aborted))
+    throw new Error("lintrs stopped before linting every input file");
+  const claimed = outcomes.reduce((sum, outcome) => sum + outcome.claimed, 0);
+  const count = outcomes.reduce((sum, outcome) => sum + outcome.count, 0);
+  const selected = outcomes.reduce(
+    (sum, outcome) => sum + outcome.selectedCount,
+    0,
+  );
+  if (claimed !== total || count !== selected)
+    throw new Error("lintrs did not return every input file exactly once");
+  return selected;
 }
 
 function compareUtf16(a, b) {
@@ -283,6 +309,7 @@ async function lintIntoShared({
   inlineSources,
   finalizer,
   isAborted,
+  sharedProjects,
 }) {
   const { runHost } = await import("./engine.mjs");
   if (nextBatch === undefined && files.length === 0) {
@@ -299,12 +326,17 @@ async function lintIntoShared({
     inlineSources,
     finalizer,
     isAborted,
+    sharedProjects,
   });
+  const claimed = nextBatch?.claimed;
+  const aborted = result.aborted === true;
   if (finalizer !== undefined) {
     return {
       count: result.count,
       selectedCount: result.selectedCount,
       hasIllFormedFix: result.hasIllFormedFix,
+      claimed,
+      aborted,
     };
   }
   const results = result.files.length === 0 ? [] : finalizeHost(result);
@@ -313,6 +345,8 @@ async function lintIntoShared({
     selectedCount: result.selectedCount,
     hasIllFormedFix: false,
     results,
+    claimed,
+    aborted,
   };
 }
 
@@ -405,7 +439,12 @@ async function attached(token, action) {
 }
 
 function finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix) {
-  if (directOutput !== undefined && !anyIllFormedFix) {
+  // As in lintFiles: text still queued on process.stdout goes first.
+  if (
+    directOutput !== undefined &&
+    !anyIllFormedFix &&
+    process.stdout.writableLength === 0
+  ) {
     const hasErrors = finalizer.finishToOutput(
       directOutput.format,
       directOutput.quiet,
@@ -508,8 +547,11 @@ export async function lint({
     if (files.length === 0) throw new Error("No configured files selected");
     const workers = workerCount(files.length, concurrency);
     if (workers === 1) {
-      for (const item of eagerRunning)
+      // A cancelled worker's failure is its own: it must not stop the run.
+      for (const item of eagerRunning) {
+        item.setOnAbort(undefined);
         item.worker.postMessage({ mode: "cancel" });
+      }
       return await lintFiles({
         configPath,
         files,
@@ -548,6 +590,7 @@ export async function lint({
     const neededWorkers = workers - 1;
     const running = eagerRunning.slice(0, neededWorkers);
     for (const excess of eagerRunning.slice(neededWorkers)) {
+      excess.setOnAbort(undefined);
       excess.worker.postMessage({ mode: "cancel" });
     }
     if (running.length < neededWorkers) {
@@ -572,6 +615,22 @@ export async function lint({
     }
 
     const useNativeBarrier = requireNative || hasAnyNativeRules(loadedConfig);
+    const typed = hasTypedConfigs(configs);
+    // Emitting the tsrs SDK forks node, which Linux refuses (ENOMEM) once a
+    // thread's parser holds its raw-transfer buffers. Emit it here, before
+    // any thread is given files, so later loads (warmRuntime, type
+    // services) find it emitted.
+    if (typed) {
+      const { ensureCompiledSdk, tsrsSdkRoot } =
+        await import("./type-services/sdk.mjs");
+      try {
+        ensureCompiledSdk(
+          workerEnv.LINTRS_TSRS_SDK ?? tsrsSdkRoot(process.cwd()),
+        );
+      } catch {
+        // Typed services report a missing or broken SDK where they need it.
+      }
+    }
 
     if (!useNativeBarrier) {
       Atomics.store(cursor, 0, workers);
@@ -582,6 +641,24 @@ export async function lint({
         profile?.phase("Inline configuration", () =>
           scanInlineComments(orderedFiles),
         ) ?? scanInlineComments(orderedFiles);
+      // Each thread opens the projects of the files it claims. Shared counts
+      // of every project's files left let a thread release a project once no
+      // thread has any of its files left, as single-thread runs do.
+      let sharedProjects;
+      if (typed) {
+        const { countProjectFiles } = await import("./type-services.mjs");
+        const counts = countProjectFiles(
+          orderedFiles,
+          configs,
+          loadedConfig.root,
+        );
+        const keys = [...counts.keys()];
+        const buffer = new SharedArrayBuffer(4 * Math.max(1, keys.length));
+        const remaining = new Int32Array(buffer);
+        for (let index = 0; index < keys.length; index++)
+          remaining[index] = counts.get(keys[index]);
+        sharedProjects = { keys, buffer };
+      }
       const work = {
         mode: "steal",
         files: orderedFiles,
@@ -589,6 +666,7 @@ export async function lint({
         inlineSources,
         workers,
         finalizerToken,
+        sharedProjects,
       };
       for (const item of running) item.worker.postMessage(work);
 
@@ -615,6 +693,7 @@ export async function lint({
             inlineSources,
             finalizer,
             isAborted: () => Atomics.load(cursor, 1) !== 0,
+            sharedProjects,
           }),
         );
       } catch (error) {
@@ -626,14 +705,11 @@ export async function lint({
         running.map(item => item.completed),
       );
       const allOutcomes = [ownOutcome, ...workerOutcomes];
-      const totalSelected = allOutcomes.reduce(
-        (sum, item) => sum + item.selectedCount,
-        0,
+      const totalSelected = checkStolenOutcomes(
+        allOutcomes,
+        orderedFiles.length,
       );
       if (totalSelected === 0) throw new Error("No configured files selected");
-      const totalCount = allOutcomes.reduce((sum, item) => sum + item.count, 0);
-      if (totalCount !== totalSelected)
-        throw new Error("lintrs did not return every input file exactly once");
       if (finalizer !== undefined) {
         const anyIllFormedFix = allOutcomes.some(item => item.hasIllFormedFix);
         return finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix);
@@ -766,6 +842,10 @@ if (!isMainThread) {
         () => scopeConfig(loaded, files),
       ) ?? scopeConfig(loaded, files));
       attachedFinalizer = attachStreamingFinalizer(work.finalizerToken);
+      if (work.finalizerToken !== undefined && attachedFinalizer === undefined)
+        throw new Error(
+          "lintrs worker could not attach to the shared finalizer",
+        );
       const outcome = await lintIntoShared({
         configPath: workerData.configPath,
         nextBatch: createBatchClaimer(
@@ -781,6 +861,7 @@ if (!isMainThread) {
         inlineSources,
         finalizer: attachedFinalizer,
         isAborted: () => Atomics.load(workerCursor, 1) !== 0,
+        sharedProjects: work.sharedProjects,
       });
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     } else {
@@ -800,6 +881,10 @@ if (!isMainThread) {
       });
       await start;
       attachedFinalizer = attachStreamingFinalizer(work.finalizerToken);
+      if (work.finalizerToken !== undefined && attachedFinalizer === undefined)
+        throw new Error(
+          "lintrs worker could not attach to the shared finalizer",
+        );
       const outcome = await lintIntoShared({
         ...workerData,
         files,
