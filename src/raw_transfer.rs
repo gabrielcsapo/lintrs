@@ -205,8 +205,7 @@ impl Driver {
     pub(crate) fn start_streaming() -> Result<Arc<Self>, String> {
         let threads = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
-            .min(MAX_THREADS)
-            .max(1);
+            .clamp(1, MAX_THREADS);
         Self::start_inner(Vec::new(), threads, false)
     }
 
