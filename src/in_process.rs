@@ -1132,7 +1132,9 @@ pub unsafe extern "C" fn lintrs_napi_register_module_v1(env: Env, exports: Value
     })
 }
 
+/// Node-API 10 (Node >= 22.14, so every supported Node): among other things,
+/// references to strings, which the typed property-key cache relies on.
 #[unsafe(no_mangle)]
 pub extern "C" fn node_api_module_get_api_version_v1() -> i32 {
-    8
+    10
 }

@@ -923,6 +923,37 @@ test(
       ),
       null,
     );
+    // Unpaired surrogates fail as on the generic path, not as U+FFFD.
+    const surrogate = "pr\uD800op";
+    assert.throws(
+      () =>
+        session.fastPropertyOfType(
+          context.snapshot,
+          context.project,
+          objType.id,
+          surrogate,
+        ),
+      /unpaired UTF-16 surrogates/u,
+    );
+    assert.throws(
+      () =>
+        session.requestValue("getPropertyOfType", {
+          ...context,
+          type: objType.id,
+          name: surrogate,
+        }),
+      /unpaired UTF-16 surrogates/u,
+    );
+    // A real U+FFFD is still accepted.
+    assert.equal(
+      session.fastPropertyOfType(
+        context.snapshot,
+        context.project,
+        objType.id,
+        "pr\uFFFDop",
+      ),
+      null,
+    );
 
     const fnType = session.requestValue("getTypeOfPropertyOfType", {
       ...context,
