@@ -1,5 +1,6 @@
 import { profiler } from "../profile.mjs";
 import { IdentityMap } from "./state.mjs";
+import { MISSING } from "./wrappers.mjs";
 
 // Checker-query routing: memoization, per-kind batching, native node-fact
 // batches, the assignability bulk extension, and fused symbol reads.
@@ -277,8 +278,15 @@ export function createQueries(ctx) {
               : fn.call(owner, group);
         if (!Array.isArray(values) || values.length !== group.length)
           throw new Error("Invalid batched checker response");
-        for (const [index, candidate] of group.entries())
-          results.set(candidate, values[index]);
+        for (let index = 0; index < group.length; index++) {
+          const candidate = group[index];
+          const value = values[index];
+          results.set(candidate, value);
+          if (key === "getTypeAtLocation") candidate[ctx.TYPE_SLOT] = value;
+          else if (key === "getContextualType")
+            candidate[ctx.CTX_TYPE_SLOT] =
+              value === undefined ? MISSING : value;
+        }
       }
     }
     return results.get(node);

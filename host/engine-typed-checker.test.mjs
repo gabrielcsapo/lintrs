@@ -70,6 +70,31 @@ export function count(value: number) { value++; --value; return [data, value]; }
   assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
 });
 
+test("nodes whose kind TypeScript lacks can be wrapped and counted", async t => {
+  // tsrs's JSDocUnknownTag has no TypeScript SyntaxKind. Reading such a
+  // node's kind fails, but reaching it in an array must not.
+  const f = fixture(t, {
+    typed: true,
+    rules: {},
+    source: "/** @custom thing */\nexport function tagged() {}\n",
+    extraConfig: `{plugins: {probe: {rules: {tags: {meta: {schema: []}, create(context) {
+      const map = context.sourceCode.parserServices.esTreeNodeToTSNodeMap;
+      return {FunctionDeclaration(node) {
+        const tags = map.get(node).jsDoc?.[0]?.tags;
+        context.report({node: node.id, message: tags.length + ' ' + tags[0].tagName.text});
+      }};
+    }}}}}, rules: {'probe/tags': 'warn'}}`,
+  });
+  const expected = await oracle(f);
+  assert.deepEqual(
+    expected.messages.map(message => message.message),
+    ["1 custom"],
+  );
+  const actual = run(f);
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
+});
+
 test("nodes returned inside callback objects preserve identity and synthetic children", async t => {
   const f = fixture(t, {
     typed: true,

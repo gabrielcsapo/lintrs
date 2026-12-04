@@ -1,9 +1,13 @@
 import { profiler } from "../profile.mjs";
 import { createGetHandler } from "./proxy-get.mjs";
+import { RAW } from "./wrappers.mjs";
 
-// `wrap` is the identity-preserving front door to the tsc-compatible proxies:
-// lazy handles, compact declaration handles, source files, and cached proxy
-// identity are all resolved here before the generic get/has traps apply.
+const SF_PATH = Symbol("lintrs.sfPath");
+
+// `wrap` is the identity-preserving front door to the tsc-compatible wrappers:
+// prototype wrappers handle hot SDK objects (Type, Symbol, Signature,
+// RemoteNode, Array, Map) without V8 Proxy overhead, falling back to Proxy
+// only for rare/dynamic objects (Program, synthetic tokens, large NodeLists).
 export function createWrap(ctx) {
   const {
     sdk,
@@ -19,10 +23,27 @@ export function createWrap(ctx) {
     sourceFile,
     handleId,
     compactDeclaration,
+    wrappers,
+    WRAPPER,
   } = ctx;
   const handlerFor = createGetHandler(ctx);
   const profile = profiler();
-  // TIMING: wrapping SDK objects into compatible proxies is adapter work.
+  const SyntaxKind = sdk.ast.SyntaxKind;
+  const SourceFileKind = SyntaxKind.SourceFile;
+  const TypeReferenceKind = SyntaxKind.TypeReference;
+  const QualifiedNameKind = SyntaxKind.QualifiedName;
+  const HeritageClauseKind = SyntaxKind.HeritageClause;
+  const SymbolClass = sdk.api.Symbol;
+  const SignatureClass = sdk.api.Signature;
+  const NodeHandleClass = sdk.api.NodeHandle;
+  const compact = symbolFacts?.compact === true;
+  // Whether a raw node keeps its wrapper in its WRAPPER slot. Not with lazy
+  // objects, nor with compact declarations: there a node has two wrappers
+  // (its compact declaration and the full node the declaration falls back
+  // to), which identity tracks through nodeProxies and the cache instead.
+  const nodeSlots = lazy === undefined && !compact;
+
+  // TIMING: wrapping SDK objects into compatible wrappers is adapter work.
   // Recursive calls inside run under the outer charge.
   if (profile !== undefined)
     return (...args) =>
@@ -30,6 +51,16 @@ export function createWrap(ctx) {
         ? wrap(...args)
         : profile.charge("adapter", "wrap", () => wrap(...args));
   return wrap;
+
+  function heritageExpression(node) {
+    let parent = node.parent;
+    while (parent?.kind === QualifiedNameKind) parent = parent.parent;
+    return (
+      parent?.kind === TypeReferenceKind &&
+      parent.parent?.kind === HeritageClauseKind
+    );
+  }
+
   function wrap(
     value,
     legacy = false,
@@ -37,80 +68,150 @@ export function createWrap(ctx) {
     sourceFileBody = false,
   ) {
     if (value === null || typeof value !== "object") return value;
-    if (originals.has(value)) return value;
+    // Proxies that resolve unknown keys (lazy handles, source files, compact
+    // declarations) are recognized by identity first: reading RAW from one
+    // would hydrate it.
+    if (lazy !== undefined && !legacy && lazy.originals.has(value))
+      return value;
     if (sourceFileResolvers.has(value)) return value;
-    if (symbolFacts?.compact && compactOriginals.has(value)) return value;
-    if (lazy !== undefined && !legacy) {
-      if (lazy.originals.has(value)) return value;
-      if (typeof value.isUnionType === "function")
+    if (compact && compactOriginals.has(value)) return value;
+    if (value[RAW] !== undefined) return value;
+    if (lazy === undefined && !sourceFileBody && !resolvedCompact) {
+      const fast = value[WRAPPER];
+      if (fast !== undefined) return fast;
+    }
+    if (originals.has(value)) return value;
+
+    // Fast paths for Type, Symbol, Signature, Array, Map (never Nodes).
+    if (typeof value.isUnionType === "function") {
+      if (lazy !== undefined && !legacy) {
+        if (lazy.originals.has(value)) return value;
         return lazy.type({ id: value.id, flags: value.flags }, value);
-      if (value instanceof sdk.api.Symbol)
+      }
+      return wrappers.wrapType(value);
+    }
+    if (value instanceof SymbolClass) {
+      if (lazy !== undefined && !legacy) {
+        if (lazy.originals.has(value)) return value;
         return lazy.symbol(
           { reference: value.reference, flags: value.flags },
           value,
         );
+      }
+      return wrappers.wrapSymbol(value);
     }
-    if (value instanceof sdk.api.NodeHandle)
-      return symbolFacts?.compact && declarationHeaders.has(handleId(value))
+    if (value instanceof SignatureClass) {
+      return wrappers.wrapSignature(value);
+    }
+    if (value instanceof NodeHandleClass)
+      return compact && declarationHeaders.has(handleId(value))
         ? compactDeclaration(value)
         : wrap(value.resolve());
+
+    if (Array.isArray(value)) {
+      const wrapped = wrappers.wrapArray(value);
+      if (wrapped !== undefined) return wrapped;
+    } else if (value instanceof Map) {
+      return wrappers.wrapMap(value);
+    }
+
     if (
       !sourceFileBody &&
-      value.kind === sdk.ast.SyntaxKind.SourceFile &&
+      value.kind === SourceFileKind &&
       typeof value.fileName === "string"
     )
       return sourceFile(value.fileName, value);
-    if (!symbolFacts?.compact && cache.has(value)) return cache.get(value);
+    if (!compact) {
+      const cached = cache.get(value);
+      if (cached !== undefined) return cached;
+    }
+
     const isNode =
       typeof value.kind === "number" && typeof value.pos === "number";
     // Node identity by (file path, index); see NodeProxies. The id string is
     // only built when needed (no path/index, or compact declarations).
     const tracked = isNode && value.pos >= 0 && !resolvedCompact;
-    const path = tracked ? value.sourceFile?.path : undefined;
-    const index = tracked ? value.index : undefined;
+    let path;
+    let index;
+    if (tracked) {
+      const sf = value.sourceFile;
+      if (sf !== undefined) {
+        path = sf[SF_PATH];
+        if (path === undefined) path = sf[SF_PATH] = sf.path;
+      }
+      index = value.index;
+    }
     const id = () => value.id;
     if (tracked) {
       const existing = nodeProxies.get(path, index, id);
-      if (existing !== undefined) return existing;
-      if (symbolFacts?.compact) {
+      if (existing !== undefined) {
+        if (nodeSlots && !sourceFileBody) value[WRAPPER] = existing;
+        return existing;
+      }
+      if (compact) {
         const full = id();
-        if (declarationHeaders.has(full))
-          return compactDeclaration(new sdk.api.NodeHandle(full, project));
+        if (declarationHeaders.has(full)) {
+          const decl = compactDeclaration(new NodeHandleClass(full, project));
+          return decl;
+        }
       }
     }
-    if (cache.has(value)) return cache.get(value);
-    const isHeritageType =
-      isNode &&
-      value.kind === sdk.ast.SyntaxKind.TypeReference &&
-      value.parent?.kind === sdk.ast.SyntaxKind.HeritageClause;
-    const heritageExpression = node => {
-      if (node.kind !== sdk.ast.SyntaxKind.QualifiedName) return false;
-      let parent = node.parent;
-      while (parent?.kind === sdk.ast.SyntaxKind.QualifiedName)
-        parent = parent.parent;
-      return (
-        parent?.kind === sdk.ast.SyntaxKind.TypeReference &&
-        parent.parent?.kind === sdk.ast.SyntaxKind.HeritageClause
+    const cached = cache.get(value);
+    if (cached !== undefined) return cached;
+
+    if (isNode) {
+      const rawKind = value.kind;
+      const isHeritageType =
+        rawKind === TypeReferenceKind &&
+        value.parent?.kind === HeritageClauseKind;
+      const isHeritageExpression =
+        rawKind === QualifiedNameKind && heritageExpression(value);
+      const wrapped = wrappers.wrapNode(
+        value,
+        isHeritageType,
+        isHeritageExpression,
       );
-    };
-    const isHeritageExpression = isNode && heritageExpression(value);
-    const isType = typeof value.isUnionType === "function";
-    const isSymbol = value instanceof sdk.api.Symbol;
-    const isSignature = value instanceof sdk.api.Signature;
+      if (wrapped !== undefined) {
+        if (nodeSlots && !sourceFileBody) {
+          value[WRAPPER] = wrapped;
+        } else {
+          cache.set(value, wrapped);
+          originals.set(wrapped, value);
+        }
+        if (tracked) nodeProxies.set(path, index, id, wrapped);
+        return wrapped;
+      }
+      const proxy = new Proxy(
+        value,
+        handlerFor({
+          isNode: true,
+          isType: false,
+          isSymbol: false,
+          isSignature: false,
+          isHeritageType,
+          isHeritageExpression,
+        }),
+      );
+      if (nodeSlots && !sourceFileBody) value[WRAPPER] = proxy;
+      cache.set(value, proxy);
+      originals.set(proxy, value);
+      if (tracked) nodeProxies.set(path, index, id, proxy);
+      return proxy;
+    }
+
     const proxy = new Proxy(
       value,
       handlerFor({
-        isNode,
-        isType,
-        isSymbol,
-        isSignature,
-        isHeritageType,
-        isHeritageExpression,
+        isNode: false,
+        isType: false,
+        isSymbol: false,
+        isSignature: false,
+        isHeritageType: false,
+        isHeritageExpression: false,
       }),
     );
     cache.set(value, proxy);
     originals.set(proxy, value);
-    if (tracked) nodeProxies.set(path, index, id, proxy);
     return proxy;
   }
 }
