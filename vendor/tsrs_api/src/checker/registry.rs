@@ -115,7 +115,6 @@ impl CachedFileDescriptor {
     }
 
     #[inline]
-    #[allow(clippy::too_many_arguments)]
     fn matches(
         &self,
         file_name: &str,
@@ -289,9 +288,8 @@ impl CheckerRegistry {
             st.file_symbols = FxHashMap::default();
             st.known_symbols = FxHashMap::default();
             st.compact_declaration_positions = FxHashMap::default();
-            for (_, checker) in st.lanes.drain() {
-                all.push(checker);
-            }
+            // Order-independent: every lane checker is disposed.
+            all.extend(st.lanes.drain().map(|(_, checker)| checker));
         };
 
         for slot in &self.inline_lanes {
