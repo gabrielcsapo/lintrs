@@ -1,0 +1,27 @@
+docs/docs/guide/configuration.md
+  s_3069026b831056::t_32e13e7efb3839 91-95,181
+host/directive-options.mjs
+  s_3069026b831056::t_f7031daa98dafa 32,50-52
+host/engine-typed-projects.test.mjs
+  s_3069026b831056::t_6847aa4b89d1cf 249-288
+host/oxlint-directives.test.mjs
+  s_3069026b831056::t_84bd36ecda12d6 349-362,365-372,375-386,453-462,464
+host/type-services/wrapping.mjs
+  s_3069026b831056::t_2bee09c9eede44 60-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.9",
+  "base_commit_sha": "1c4e01e3f6596ca54f098c72bd1bd27bd1a5c9a8",
+  "prompts": {},
+  "sessions": {
+    "s_3069026b831056": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "s_3069026b831056",
+        "model": "unknown"
+      },
+      "human_author": "Gabriel Csapo <gabecsapo@gmail.com>"
+    }
+  }
+}
