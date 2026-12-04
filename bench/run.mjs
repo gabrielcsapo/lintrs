@@ -54,30 +54,13 @@ const nativeEnv = {
   RUSTUP_TOOLCHAIN: toolchain,
 };
 const eslint = join(repo, "node_modules/.bin/eslint");
-// oxlint, compared as another linter: a pinned toolchain bench/setup.mjs
-// installs, running each suite's config as @oxlint/migrate converted it.
-// Typed rules run in oxlint-tsgolint, a separate process.
+// oxlint is compared only where it runs the same rule code as ESLint and
+// lintrs: JS plugins (the n8n JS-plugin suite), and the custom typed rule it
+// cannot run. Its own rewrites of typescript-eslint's rules report different
+// findings, so they are not a like-for-like comparison. bench/setup.mjs
+// installs a pinned oxlint.
 const oxlintDir = join(bench, "oxlint/node_modules");
 const oxlint = join(oxlintDir, ".bin/oxlint");
-const oxlintEnv = { OXLINT_TSGOLINT_PATH: join(oxlintDir, ".bin/tsgolint") };
-const oxlintScenario = tsconfig => ({
-  id: "oxlint",
-  name: "oxlint",
-  description:
-    "oxlint --type-aware with the config @oxlint/migrate converted: oxlint's own implementations of the rules it supports, typed rules in oxlint-tsgolint, other plugins as JS plugins",
-  command: oxlint,
-  args: [
-    "--tsconfig",
-    tsconfig,
-    "-c",
-    ".oxlintrc.bench.json",
-    "-f",
-    "json",
-    "src",
-  ],
-  env: oxlintEnv,
-  output: "oxlint",
-});
 const eslintArgs = config => [
   "--no-config-lookup",
   "-c",
@@ -106,13 +89,13 @@ const suites = [
       },
       {
         id: "lintrs-in-process",
-        name: "lintrs",
-        description: "lintrs CLI, as the npm package runs it",
+        name: "lintrs (JS rules)",
+        description:
+          "lintrs CLI, as the npm package runs it: typescript-eslint's own rules, in JavaScript",
         command: join(native, "bin/lintrs"),
         args: lintrsArgs("eslint.config.mjs"),
         env: inProcess(join(native, "lib/liblintrs.node")),
       },
-      oxlintScenario("tsconfig.bench.json"),
     ],
   },
   {
@@ -141,7 +124,7 @@ const suites = [
       },
       {
         id: "lintrs-rust",
-        name: "lintrs (Rust rule)",
+        name: "lintrs (native rule)",
         description:
           "lintrs in-process running the rule written in Rust (library already built and cached)",
         command: join(native, "bin/lintrs"),
@@ -154,7 +137,6 @@ const suites = [
         description: "oxlint running the JS rule as a JS plugin",
         command: oxlint,
         args: ["-c", ".oxlintrc.calls-js.json", "-f", "json", "src"],
-        env: oxlintEnv,
         output: "oxlint",
         unsupported: {
           pattern: /Error running JS plugin[\s\S]*getTypeChecker/u,
@@ -258,12 +240,12 @@ function once(s, cwd) {
     results,
   };
 }
-// Total memory over the run whose peak memory is the median: at most 120
-// points of [seconds, MB], each the largest in its time slice so peaks
-// survive.
+// Total memory over the run whose wall time is the median, so the chart's
+// time axis matches the reported times: at most 120 points of [seconds, MB],
+// each the largest in its time slice so peaks survive.
 const timeline = runs => {
-  const byPeak = [...runs].sort((a, b) => a.peakMemoryMB - b.peakMemoryMB);
-  const { memory } = byPeak[Math.floor(byPeak.length / 2)];
+  const byWall = [...runs].sort((a, b) => a.wallMs - b.wallMs);
+  const { memory } = byWall[Math.floor(byWall.length / 2)];
   if (memory.length === 0) return [];
   const end = memory.at(-1)[0];
   const slices = Math.min(120, memory.length);
@@ -494,22 +476,79 @@ suites.push({
     },
     {
       id: "lintrs-in-process",
-      name: "lintrs",
-      description: "lintrs CLI, as the npm package runs it, 16 GB heap limit",
+      name: "lintrs (JS rules)",
+      description:
+        "lintrs CLI, as the npm package runs it: n8n's rules, in JavaScript, 16 GB heap limit",
       command: join(native, "bin/lintrs"),
       args: ["-f", "json", "src"],
       env: { ...inProcess(join(native, "lib/liblintrs.node")), ...largeHeap },
     },
     {
       id: "lintrs-native-cycle",
-      name: "lintrs + native no-cycle",
+      name: "lintrs (native no-cycle)",
       description:
         "lintrs in-process with import-x/no-cycle swapped for a benchmark-only Rust port (bench/rules/import-cycle; not shipped, library built before timing), 16 GB heap limit",
       command: join(native, "bin/lintrs"),
       args: ["-c", "eslint.lintrs-native-cycle.mjs", "-f", "json", "src"],
       env: { ...nativeEnv, ...largeHeap },
     },
-    oxlintScenario("tsconfig.json"),
+  ],
+});
+// The rules of n8n's config that oxlint runs as JS plugins, which all three
+// tools can run as the same JavaScript (bench/n8n/eslint.js-plugins.mjs).
+suites.push({
+  id: "n8n-js-plugins",
+  title: "n8n's JS-plugin rules: ESLint, lintrs and oxlint on the same rules",
+  description:
+    "The rules of n8n's config that oxlint can only run as JS plugins (lodash, @stylistic, unused-imports and n8n's own rules), on every non-test file of packages/cli/src, untyped: the same JavaScript rule code in all three tools.",
+  config:
+    "n8n packages/cli: 33 rules from n8n's config, bench/n8n/eslint.js-plugins.mjs and .oxlintrc.js-plugins.json",
+  cwd: n8nCli,
+  large: true,
+  versions: () => ({
+    eslint: JSON.parse(
+      readFileSync(
+        createRequire(
+          join(n8nDir, "packages/@n8n/eslint-config/package.json"),
+        ).resolve("eslint/package.json"),
+        "utf8",
+      ),
+    ).version,
+    oxlint: JSON.parse(
+      readFileSync(join(oxlintDir, "oxlint/package.json"), "utf8"),
+    ).version,
+  }),
+  target: () => ({
+    repo: "https://github.com/n8n-io/n8n",
+    ref: "n8n@3.4.1",
+    commit: git(n8nDir, "rev-parse", "HEAD"),
+  }),
+  scenarios: [
+    {
+      id: "eslint",
+      name: "ESLint",
+      description: "n8n's own eslint CLI, no cache",
+      command: join(n8nDir, "node_modules/.bin/eslint"),
+      args: ["-c", "eslint.js-plugins.mjs", "-f", "json", "src"],
+      env: {},
+    },
+    {
+      id: "lintrs-in-process",
+      name: "lintrs (JS rules)",
+      description: "lintrs CLI, as the npm package runs it",
+      command: join(native, "bin/lintrs"),
+      args: ["-c", "eslint.js-plugins.mjs", "-f", "json", "src"],
+      env: inProcess(join(native, "lib/liblintrs.node")),
+    },
+    {
+      id: "oxlint",
+      name: "oxlint (JS plugins)",
+      description: "oxlint running the same rules as JS plugins",
+      command: oxlint,
+      args: ["-c", ".oxlintrc.js-plugins.json", "-f", "json", "src"],
+      env: {},
+      output: "oxlint",
+    },
   ],
 });
 // Without --suite, the date-fns suites; large suites need their own setup.
@@ -558,11 +597,17 @@ const out = {
     eslint: pkg("eslint"),
     "typescript-eslint": pkg("typescript-eslint"),
     typescript: pkg("typescript"),
-    oxlint: pkg("oxlint"),
+    // The oxlint JS plugin runtime lintrs vendors (vendor/oxlint-runtime).
+    "oxlint runtime": JSON.parse(
+      readFileSync(
+        join(repo, "vendor/oxlint-runtime/build/upstream.json"),
+        "utf8",
+      ),
+    ).tag,
     tsrs: "c21a36ef",
     // The oxlint compared against, separate from the one lintrs runs on.
     ...Object.fromEntries(
-      ["oxlint", "oxlint-tsgolint", "@oxlint/migrate"].map(name => [
+      ["oxlint", "@oxlint/migrate"].map(name => [
         `${name} (compared)`,
         JSON.parse(readFileSync(join(oxlintDir, name, "package.json"), "utf8"))
           .version,
