@@ -36,14 +36,14 @@ import MemoryTimeline from "../components/MemoryTimeline";
 
 - **A large project, n8n's server package**: lintrs (JS rules), with n8n's
   own config and its
-  4,551 files, lintrs takes over 40% less wall time and over 60% less CPU than
-  ESLint and peaks lower in memory. Every ESLint finding is reported at the
-  same location by the same rule. 53 messages print a long type differently
-  (TypeScript's truncation, such as `{ ...; }` against `...`, or property
-  order), and lintrs reports 3 findings ESLint does not. n8n uses TypeScript
-  6, while lintrs's checker follows TypeScript 7. Most of lintrs's peak memory
-  here is `eslint-plugin-import-x`'s module cache: its import rules re-parse
-  every imported file and keep the result for the whole run.
+  4,551 files, lintrs takes 70% less wall time (over 3× faster) and nearly
+  80% less CPU than ESLint and peaks lower in memory. Every ESLint finding is
+  reported at the same location by the same rule. 53 messages print a long type
+  differently (TypeScript's truncation, such as `{ ...; }` against `...`, or
+  property order), and lintrs reports 3 findings ESLint does not. n8n uses
+  TypeScript 6, while lintrs's checker follows TypeScript 7. Most of lintrs's
+  peak memory here is `eslint-plugin-import-x`'s module cache: its import rules
+  re-parse every imported file and keep the result for the whole run.
 - **lintrs (native no-cycle)** shows what moving that work out of JavaScript
   saves. It swaps `import-x/no-cycle` for a Rust port that walks the import
   graph lintrs's type checker has already resolved, instead of re-parsing
@@ -52,16 +52,16 @@ import MemoryTimeline from "../components/MemoryTimeline";
   options and n8n's suppression comments, and its findings compare with
   ESLint's like the other scenarios. Its findings are identical to lintrs's
   with the JavaScript rule, and it cuts lintrs's time on this suite by over a
-  quarter and its peak memory by over 40%.
+  third (over 5× faster than ESLint) and its peak memory by over 40%.
 
 - **n8n's JS-plugin rules** is the comparison where all three tools run the
   same rule code: the 33 rules of n8n's config that oxlint can only run as JS
   plugins (lodash, @stylistic, unused-imports and n8n's own rules), untyped,
-  on every non-test file. lintrs reports exactly ESLint's findings in less
-  than half its time. oxlint reports the same rule findings and is a little
-  faster than lintrs. Its 155 fewer messages are ESLint's reports about
-  disable comments, not rule findings: 137 name a rule this suite does not
-  enable, and 18 are unused.
+  on every non-test file. lintrs reports exactly ESLint's findings in under a
+  third of its time, slightly faster than oxlint while using less CPU and less
+  memory. oxlint reports the same rule findings; its 155 fewer messages are
+  ESLint's reports about disable comments, not rule findings: 137 name a rule
+  this suite does not enable, and 18 are unused.
 - **oxlint (JS rule)**: oxlint cannot run the custom typed rule. Its JS
   plugins get no type information (`parserServices` is an empty object), so
   a rule that asks a type checker fails on every file. Running your own typed
@@ -86,14 +86,14 @@ lintrs's checker resolved while building the program, so it has nothing to
 parse and almost nothing to keep.
 
 On that suite, swapping that one rule cuts lintrs's peak memory by 44%, from
-9.0 GB to 5.1 GB, and its peak JavaScript heap by 61%, from 5.7 GB to 2.3 GB.
-ESLint, running the same configuration, peaks at 15.1 GB, 13.5 GB of it
+9.0 GB to 5.0 GB, and its peak JavaScript heap by 59%, from 5.5 GB to 2.2 GB.
+ESLint, running the same configuration, peaks at 14.9 GB, 13.3 GB of it
 JavaScript heap. Both lintrs runs report identical findings, including every
 ESLint finding (see the suite notes above).
 
 The chart shows each tool's memory over one run, summed across every process
 it starts (see [Methodology](#methodology)). ESLint's grows for the whole run,
-to about 14.5 GB, and lintrs's to about 9 GB, as the import rules re-parse
+to about 15 GB, and lintrs's to about 9 GB, as the import rules re-parse
 more of the project; with the native rule it grows too, but peaks at about
 5 GB.
 
@@ -194,7 +194,7 @@ Complete lint and contention gains remain inconclusive.
 What changes the picture:
 
 - **Rules written in Rust** skip both costs: they query the checker directly.
-  The same custom typed rule is about 3× faster than under ESLint (see
+  The same custom typed rule is about 4× faster than under ESLint (see
   [Benchmarks](/benchmarks) and [Rust rules](/guide/rust-rules)).
 - **Profiling** shows where a given config spends its time:
   `TIMING=1 lintrs …` splits each rule into its own code, adapter, checker
