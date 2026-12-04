@@ -1,6 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, bail};
 use oxc_allocator::Allocator;
@@ -72,6 +75,334 @@ pub fn finalize(output: HostOutput) -> anyhow::Result<Vec<LintResult>> {
             .collect::<anyhow::Result<Vec<_>>>()
     })?;
     Ok(results.concat())
+}
+
+struct FinalizerQueue {
+    pending: VecDeque<FinalizerJob>,
+    closed: bool,
+    results: Vec<LintResult>,
+    error: Option<String>,
+}
+
+enum FinalizerJob {
+    Single(String),
+    Batch(String),
+}
+
+/// Streams `HostFile` JSON payloads onto a background finalizer thread so JS
+/// can drop per-file source text immediately instead of retaining every file
+/// until the end of the run.
+pub struct StreamingFinalizer {
+    known_rules: Arc<HashSet<String>>,
+    keep_source: bool,
+    queue: Arc<(Mutex<FinalizerQueue>, Condvar)>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl StreamingFinalizer {
+    pub fn new(known_rules: HashSet<String>, keep_source: bool) -> Self {
+        let known_rules = Arc::new(known_rules);
+        let queue = Arc::new((
+            Mutex::new(FinalizerQueue {
+                pending: VecDeque::new(),
+                closed: false,
+                results: Vec::new(),
+                error: None,
+            }),
+            Condvar::new(),
+        ));
+        let worker_rules = Arc::clone(&known_rules);
+        let worker_queue = Arc::clone(&queue);
+        let worker = thread::spawn(move || {
+            drain_finalizer(&worker_queue, &worker_rules, keep_source, true);
+        });
+        Self {
+            known_rules,
+            keep_source,
+            queue,
+            worker: Mutex::new(Some(worker)),
+        }
+    }
+
+    pub fn push_json(&self, file_json: String) -> anyhow::Result<()> {
+        self.push_job(FinalizerJob::Single(file_json))
+    }
+
+    pub fn push_batch_json(&self, files_json: String) -> anyhow::Result<()> {
+        self.push_job(FinalizerJob::Batch(files_json))
+    }
+
+    fn push_job(&self, job: FinalizerJob) -> anyhow::Result<()> {
+        let (lock, signal) = &*self.queue;
+        let mut state = lock.lock().expect("finalizer lock poisoned");
+        if let Some(error) = &state.error {
+            bail!("{error}");
+        }
+        if state.closed {
+            bail!("Streaming finalizer has already finished");
+        }
+        state.pending.push_back(job);
+        signal.notify_one();
+        Ok(())
+    }
+
+    pub fn finish(&self) -> anyhow::Result<Vec<LintResult>> {
+        {
+            let (lock, signal) = &*self.queue;
+            let mut state = lock.lock().expect("finalizer lock poisoned");
+            state.closed = true;
+            signal.notify_all();
+        }
+        // Help drain any remaining queued items on this thread while the
+        // background worker finishes its current item.
+        drain_finalizer(&self.queue, &self.known_rules, self.keep_source, false);
+        if let Some(worker) = self.worker.lock().expect("finalizer worker lock").take() {
+            worker.join().expect("finalize worker panicked");
+        }
+        let mut state = self.queue.0.lock().expect("finalizer lock poisoned");
+        if let Some(error) = state.error.take() {
+            bail!("{error}");
+        }
+        let mut results = std::mem::take(&mut state.results);
+        results.sort_by(|a, b| cmp_utf16(&a.file_path, &b.file_path));
+        Ok(results)
+    }
+
+    pub fn finish_json(&self) -> anyhow::Result<String> {
+        let results = self.finish()?;
+        crate::output::json(&results)
+    }
+
+    /// Finalizes, writes optional `--files-report`, filters `--quiet`, and
+    /// streams the formatted output directly to stdout. Returns whether any
+    /// emitted result has errors (`error_count > 0`).
+    pub fn finish_to_output(
+        &self,
+        format: &str,
+        quiet: bool,
+        files_report: Option<&Path>,
+    ) -> anyhow::Result<bool> {
+        let mut results = self.finish()?;
+        if let Some(path) = files_report {
+            let paths: Vec<&str> = results
+                .iter()
+                .map(|result| result.file_path.as_str())
+                .collect();
+            let mut report = serde_json::to_string(&paths)?;
+            report.push('\n');
+            std::fs::write(path, report)
+                .with_context(|| format!("failed to write files report {}", path.display()))?;
+        }
+        if quiet {
+            results.retain(|result| result.error_count > 0);
+        }
+        let has_errors = results.iter().any(|result| result.error_count > 0);
+        let stdout = std::io::stdout();
+        let mut out = BufWriter::with_capacity(64 * 1024, BlockingStdout(stdout.lock()));
+        if format == "json" {
+            serde_json::to_writer(&mut out, &results)?;
+            out.write_all(b"\n")?;
+        } else {
+            write_unix(&results, &mut out)?;
+        }
+        out.flush()?;
+        Ok(has_errors)
+    }
+
+    pub fn close(&self) {
+        {
+            let (lock, signal) = &*self.queue;
+            let mut state = lock.lock().expect("finalizer lock poisoned");
+            state.closed = true;
+            state.pending.clear();
+            signal.notify_all();
+        }
+        if let Some(worker) = self.worker.lock().expect("finalizer worker lock").take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for StreamingFinalizer {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn drain_finalizer(
+    queue: &(Mutex<FinalizerQueue>, Condvar),
+    known_rules: &HashSet<String>,
+    keep_source: bool,
+    wait: bool,
+) {
+    let (lock, signal) = queue;
+    loop {
+        let next = {
+            let mut state = lock.lock().expect("finalizer lock poisoned");
+            loop {
+                if state.error.is_some() {
+                    return;
+                }
+                if let Some(item) = state.pending.pop_front() {
+                    break Some(item);
+                }
+                if state.closed || !wait {
+                    break None;
+                }
+                state = signal.wait(state).expect("finalizer condvar poisoned");
+            }
+        };
+        let Some(job) = next else {
+            return;
+        };
+        let finalized: anyhow::Result<Vec<LintResult>> = match job {
+            FinalizerJob::Single(file_json) => serde_json::from_str::<HostFile>(&file_json)
+                .context("invalid host file JSON")
+                .and_then(|file| finalize_file(file, known_rules))
+                .map(|result| vec![result]),
+            FinalizerJob::Batch(files_json) => serde_json::from_str::<Vec<HostFile>>(&files_json)
+                .context("invalid host file batch JSON")
+                .and_then(|files| {
+                    files
+                        .into_iter()
+                        .map(|file| finalize_file(file, known_rules))
+                        .collect()
+                }),
+        };
+        let mut state = lock.lock().expect("finalizer lock poisoned");
+        match finalized {
+            Ok(mut batch) => {
+                if !keep_source {
+                    for result in &mut batch {
+                        result.source = None;
+                    }
+                }
+                state.results.extend(batch);
+            }
+            Err(error) => {
+                state.error.get_or_insert_with(|| format!("{error:#}"));
+                state.pending.clear();
+                signal.notify_all();
+                return;
+            }
+        }
+    }
+}
+
+/// Node marks piped `stdout` as `O_NONBLOCK`, so large synchronous writes from
+/// a native addon hit `EAGAIN` (`WouldBlock`) once the OS pipe buffer fills.
+/// Waiting for writability lets Rust stream directly without copying the whole
+/// payload back into V8.
+struct BlockingStdout<'a>(std::io::StdoutLock<'a>);
+
+impl Write for BlockingStdout<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        loop {
+            match self.0.write(buf) {
+                Ok(n) => return Ok(n),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    wait_stdout_writable();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        loop {
+            match self.0.flush() {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    wait_stdout_writable();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_stdout_writable() {
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    const POLLOUT: i16 = 0x0004;
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, nfds: u32, timeout: i32) -> i32;
+    }
+    let mut pfd = PollFd {
+        fd: 1,
+        events: POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: pfd is a valid single-element PollFd for stdout (fd 1).
+    unsafe {
+        poll(&mut pfd, 1, 50);
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_stdout_writable() {
+    thread::yield_now();
+}
+
+fn cmp_utf16(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.cmp(b)
+    } else {
+        a.encode_utf16().cmp(b.encode_utf16())
+    }
+}
+
+/// Formats `LintResult`s in ESLint's `unix` format, matching `host/results.mjs`.
+pub fn write_unix(results: &[LintResult], out: &mut impl Write) -> std::io::Result<()> {
+    let mut total: usize = 0;
+    for result in results {
+        for message in &result.messages {
+            if total > 0 {
+                out.write_all(b"\n")?;
+            }
+            total += 1;
+            let severity = if message.severity == crate::diagnostic::ERROR {
+                "Error"
+            } else {
+                "Warning"
+            };
+            let line = if message.line == crate::diagnostic::UNLOCATED {
+                0
+            } else {
+                message.line
+            };
+            let column = if message.column == crate::diagnostic::UNLOCATED {
+                0
+            } else {
+                message.column
+            };
+            match &message.rule_id {
+                Some(rule_id) => write!(
+                    out,
+                    "{}:{line}:{column}: {} [{severity}/{rule_id}]",
+                    result.file_path, message.message
+                )?,
+                None => write!(
+                    out,
+                    "{}:{line}:{column}: {} [{severity}]",
+                    result.file_path, message.message
+                )?,
+            }
+        }
+    }
+    if total > 0 {
+        let plural = if total == 1 { "" } else { "s" };
+        write!(out, "\n\n{total} problem{plural}\n")
+    } else {
+        out.write_all(b"\n")
+    }
 }
 
 /// A file's comments, or `None` if oxc rejects it: such a file gets ESLint's
@@ -543,6 +874,109 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("definitely-missing")
+        );
+    }
+
+    #[test]
+    fn streaming_finalizer_sorts_results_and_respects_keep_source() {
+        let known_rules: std::collections::HashSet<String> =
+            ["demo/rule".to_owned()].into_iter().collect();
+        let finalizer = super::StreamingFinalizer::new(known_rules, false);
+        let b = serde_json::json!({
+            "filePath": "/tmp/b.js",
+            "text": "const x = 1;\n",
+            "messages": [{
+                "ruleId": "demo/rule",
+                "severity": 2,
+                "message": "bad b",
+                "line": 1,
+                "column": 1,
+                "nodeType": "Identifier",
+                "suggestions": [],
+            }],
+            "usedDeprecatedRules": [],
+            "skippedRules": [],
+            "noInlineConfig": false,
+            "reportUnusedDisableDirectives": 1,
+            "reportUnusedInlineConfigs": 0,
+        });
+        let a = serde_json::json!({
+            "filePath": "/tmp/a.js",
+            "text": "/* eslint-disable demo/rule */\nconst y = 2;\n",
+            "messages": [{
+                "ruleId": "demo/rule",
+                "severity": 2,
+                "message": "suppressed a",
+                "line": 2,
+                "column": 1,
+                "nodeType": "Identifier",
+                "suggestions": [],
+            }],
+            "usedDeprecatedRules": [],
+            "skippedRules": [],
+            "noInlineConfig": false,
+            "reportUnusedDisableDirectives": 1,
+            "reportUnusedInlineConfigs": 0,
+        });
+        finalizer.push_json(b.to_string()).unwrap();
+        finalizer.push_json(a.to_string()).unwrap();
+        let results = finalizer.finish().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].file_path, "/tmp/a.js");
+        assert!(results[0].messages.is_empty());
+        assert_eq!(results[1].file_path, "/tmp/b.js");
+        assert_eq!(results[1].messages.len(), 1);
+        assert_eq!(results[1].source, None);
+    }
+
+    #[test]
+    fn write_unix_matches_eslint_unix_format() {
+        let mut empty = Vec::new();
+        super::write_unix(&[], &mut empty).unwrap();
+        assert_eq!(String::from_utf8(empty).unwrap(), "\n");
+
+        let single = crate::diagnostic::LintResult::new(
+            "a.ts".to_owned(),
+            "",
+            vec![crate::diagnostic::LintMessage {
+                rule_id: Some("no-debugger".to_owned()),
+                severity: 2,
+                message: "Unexpected 'debugger' statement.".to_owned(),
+                line: 1,
+                column: 1,
+                node_type: None,
+                message_id: None,
+                end_line: None,
+                end_column: None,
+                fatal: false,
+                fix: None,
+                suggestions: Vec::new(),
+                suppressions: None,
+            }],
+            Vec::new(),
+        );
+        let mut one = Vec::new();
+        super::write_unix(std::slice::from_ref(&single), &mut one).unwrap();
+        assert_eq!(
+            String::from_utf8(one).unwrap(),
+            "a.ts:1:1: Unexpected 'debugger' statement. [Error/no-debugger]\n\n1 problem\n"
+        );
+
+        let unlocated = crate::diagnostic::LintResult::new(
+            "b.ts".to_owned(),
+            "",
+            vec![crate::diagnostic::LintMessage::fatal(
+                "Parsing error".to_owned(),
+                crate::diagnostic::UNLOCATED,
+                crate::diagnostic::UNLOCATED,
+            )],
+            Vec::new(),
+        );
+        let mut two = Vec::new();
+        super::write_unix(&[single, unlocated], &mut two).unwrap();
+        assert_eq!(
+            String::from_utf8(two).unwrap(),
+            "a.ts:1:1: Unexpected 'debugger' statement. [Error/no-debugger]\nb.ts:0:0: Parsing error [Error]\n\n2 problems\n"
         );
     }
 }

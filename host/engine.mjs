@@ -19,6 +19,7 @@ import {
   inlineGlobalsForConfig,
 } from "./inline-config.mjs";
 import { profiler } from "./profile.mjs";
+import { encodeIllFormedFixes } from "./results.mjs";
 import { tracer } from "./trace.mjs";
 import { createTypeServices } from "./type-services.mjs";
 
@@ -360,6 +361,7 @@ export async function runHost({
   services,
   loadedConfig,
   inlineOverrides,
+  finalizer,
 }) {
   const profile = profiler();
   const {
@@ -402,16 +404,41 @@ export async function runHost({
       );
   }
   const directiveRules = new Set(knownRules);
-  const skippedRulesFor = config =>
-    skippedDirectiveRules(config, quiet, directiveRules);
   const scriptFiles = files.filter(file => !file.endsWith(".graphql"));
   const graphqlFiles = files.filter(file => file.endsWith(".graphql"));
   const registrationId = registrationFor(rules);
   const output = [];
   const failures = [];
   let current;
-  // The last linted file's length, for LINTRS_TRACE.
+  let lintedCount = 0;
+  let hasIllFormedFix = false;
+  // The last linted file's stats, for LINTRS_TRACE.
   let lastFileBytes = 0;
+  let lastFilePath;
+  let lastFileMessages = 0;
+  const finalizerBatch = [];
+  let finalizerBatchBytes = 0;
+  const flushFinalizer = () => {
+    if (finalizerBatch.length === 0) return;
+    finalizer.pushBatch(JSON.stringify(finalizerBatch));
+    finalizerBatch.length = 0;
+    finalizerBatchBytes = 0;
+  };
+  const emit = entry => {
+    lintedCount++;
+    lastFilePath = entry.filePath;
+    lastFileMessages = entry.messages.length;
+    if (finalizer !== undefined) {
+      if (entry.messages.length > 0 && encodeIllFormedFixes(entry.messages))
+        hasIllFormedFix = true;
+      finalizerBatch.push(entry);
+      finalizerBatchBytes += entry.text.length;
+      if (finalizerBatch.length >= 32 || finalizerBatchBytes >= 256 * 1024)
+        flushFinalizer();
+    } else {
+      output.push(entry);
+    }
+  };
   const ruleNames = new Map();
   const registeredIds = new Map();
   const wrappedRules = {};
@@ -627,27 +654,55 @@ export async function runHost({
       };
     });
   };
-  const hasEnabledJsRules = config =>
-    Object.entries(config.rules ?? {}).some(([ruleId, setting]) => {
+  const configCache = new WeakMap();
+  const cachedConfig = config => {
+    let entry = configCache.get(config);
+    if (entry !== undefined) return entry;
+    const ruleEntries = Object.entries(config.rules ?? {});
+    const hasJsRules = ruleEntries.some(([ruleId, setting]) => {
       if (nativeRules.has(ruleId)) return false;
       const severity = setting[0] ?? 0;
       return severity > 0 && (!quiet || severity === 2);
     });
+    entry = {
+      hasJsRules,
+      enabled: undefined,
+      optionsIds: undefined,
+      settingsJSON: undefined,
+      globalsJSON: undefined,
+      usedDeprecatedRules: undefined,
+      prefixes: undefined,
+      skippedRules: undefined,
+      noInlineConfig: config.linterOptions?.noInlineConfig === true,
+      handledInlineGlobals: hasInlineGlobals(config),
+      reportUnusedDisableDirectives:
+        config.linterOptions?.reportUnusedDisableDirectives ?? 1,
+      reportUnusedInlineConfigs:
+        config.linterOptions?.reportUnusedInlineConfigs ?? 0,
+      sourceType: config.languageOptions?.sourceType ?? null,
+      earlyErrors: reportsEarlyErrors(config),
+    };
+    configCache.set(config, entry);
+    return entry;
+  };
+  const fileConfigs = new Map();
+  let jsFiles = [];
+  let nativeOnlyFiles = [];
   // Files whose enabled rules are all native skip the JS plugin runtime
   // entirely; they are linted through the native session after it.
-  let jsFiles = scriptFiles.filter(file =>
-    hasEnabledJsRules(configs.getConfig(file)),
-  );
-  let nativeOnlyFiles = scriptFiles.filter(
-    file => !hasEnabledJsRules(configs.getConfig(file)),
-  );
+  for (const file of scriptFiles) {
+    const config = configs.getConfig(file);
+    fileConfigs.set(file, config);
+    if (cachedConfig(config).hasJsRules) jsFiles.push(file);
+    else nativeOnlyFiles.push(file);
+  }
   // Resolve every native rule library now, building local crates, before
   // the parser allocates its raw-transfer buffers: a build forks cargo,
   // which Linux refuses (ENOMEM) while the host holds those buffers.
   // Resolution is cached, so the per-file lookups during linting reuse these
   // results.
   if (nativeRules.size > 0)
-    for (const file of scriptFiles) nativeSpecsFor(configs.getConfig(file));
+    for (const file of scriptFiles) nativeSpecsFor(fileConfigs.get(file));
 
   if (
     jsFiles.length > 0 &&
@@ -668,9 +723,7 @@ export async function runHost({
     if (message === undefined) continue;
     unparsed.add(filePath);
     // No line or column, as in ESLint.
-    output.push(
-      parseFailure(filePath, configs.getConfig(filePath), rules, message),
-    );
+    emit(parseFailure(filePath, fileConfigs.get(filePath), rules, message));
   }
   if (unparsed.size > 0) {
     jsFiles = jsFiles.filter(file => !unparsed.has(file));
@@ -711,9 +764,39 @@ export async function runHost({
     );
   }
   const runtimeIds = [...registeredIds.keys()];
+  const finalizeConfigFor = config => {
+    const entry = cachedConfig(config);
+    if (entry.usedDeprecatedRules === undefined) {
+      entry.usedDeprecatedRules = deprecatedRules(config, rules);
+      entry.prefixes = directivePrefixes(config);
+      entry.skippedRules = skippedDirectiveRules(config, quiet, directiveRules);
+    }
+    return entry;
+  };
+  const runtimeConfigFor = config => {
+    const entry = finalizeConfigFor(config);
+    if (entry.enabled === undefined) {
+      const order = new Map(
+        Object.keys(config.rules ?? {}).map((id, index) => [id, index]),
+      );
+      entry.enabled = runtimeIds
+        .filter(id => {
+          const severity = config.rules?.[registeredIds.get(id)]?.[0] ?? 0;
+          return severity > 0 && (!quiet || severity === 2);
+        })
+        .sort(
+          (a, b) =>
+            order.get(registeredIds.get(a)) - order.get(registeredIds.get(b)),
+        );
+      entry.optionsIds = entry.enabled.map(() => 0);
+      entry.settingsJSON = JSON.stringify(config.settings ?? {});
+      entry.globalsJSON = globalsForConfig(config);
+    }
+    return entry;
+  };
   // `parsed` is `[bufferId, buffer]`, or the file's parsing error as JSON.
   const lintFileBody = (filePath, parsed) => {
-    const config = configs.getConfig(filePath);
+    const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
     if (config.processor !== undefined)
       throw new Error(
         `Processors are not implemented by the compatibility host: ${filePath}`,
@@ -729,32 +812,21 @@ export async function runHost({
         { line, column },
       );
       lastFileBytes = failure.text.length;
-      output.push(failure);
+      emit(failure);
       services?.finish?.(filePath);
       return;
     }
     const [bufferId, buffer] = parsed;
+    const cached = runtimeConfigFor(config);
     current = { config, filePath, reports: [] };
-    const order = new Map(
-      Object.keys(config.rules ?? {}).map((id, index) => [id, index]),
-    );
-    const enabled = runtimeIds
-      .filter(id => {
-        const severity = config.rules?.[registeredIds.get(id)]?.[0] ?? 0;
-        return severity > 0 && (!quiet || severity === 2);
-      })
-      .sort(
-        (a, b) =>
-          order.get(registeredIds.get(a)) - order.get(registeredIds.get(b)),
-      );
     const result = runtime.lintFile(
       filePath,
       bufferId,
       buffer,
-      enabled,
-      enabled.map(() => 0),
-      JSON.stringify(config.settings ?? {}),
-      globalsForConfig(config),
+      cached.enabled,
+      cached.optionsIds,
+      cached.settingsJSON,
+      cached.globalsJSON,
       // lintrs times rules itself (TIMING); the runtime's timings stay off.
       false,
       null,
@@ -828,20 +900,17 @@ export async function runHost({
     });
     messages.push(...nativeMessages);
     messages.sort((a, b) => a.line - b.line || a.column - b.column);
-    const prefixes = directivePrefixes(config);
-    output.push({
+    emit({
       filePath,
-      text: finalizeText(text, messages, prefixes),
+      text: finalizeText(text, messages, cached.prefixes),
       messages,
-      usedDeprecatedRules: deprecatedRules(config, rules),
-      noInlineConfig: config.linterOptions?.noInlineConfig === true,
-      handledInlineGlobals: hasInlineGlobals(config),
-      reportUnusedDisableDirectives:
-        config.linterOptions?.reportUnusedDisableDirectives ?? 1,
-      reportUnusedInlineConfigs:
-        config.linterOptions?.reportUnusedInlineConfigs ?? 0,
-      skippedRules: skippedRulesFor(config),
-      directivePrefixes: prefixes,
+      usedDeprecatedRules: cached.usedDeprecatedRules,
+      noInlineConfig: cached.noInlineConfig,
+      handledInlineGlobals: cached.handledInlineGlobals,
+      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      skippedRules: cached.skippedRules,
+      directivePrefixes: cached.prefixes,
     });
     services?.finish?.(filePath);
     current = undefined;
@@ -865,10 +934,9 @@ export async function runHost({
               "memory.rss": memory.rss,
               "memory.heap_used": memory.heapUsed,
             };
-            const last = output.at(-1);
-            if (last?.filePath === filePath) {
+            if (lastFilePath === filePath) {
               attributes["file.bytes"] = lastFileBytes;
-              attributes["file.messages"] = last.messages.length;
+              attributes["file.messages"] = lastFileMessages;
             }
             if (before !== undefined) {
               const rules = {};
@@ -894,11 +962,13 @@ export async function runHost({
       parser = binding.rawParse(
         JSON.stringify(
           jsFiles.map(path => {
-            const config = configs.getConfig(path);
+            const cached = cachedConfig(
+              fileConfigs.get(path) ?? configs.getConfig(path),
+            );
             return {
               path,
-              sourceType: config.languageOptions?.sourceType ?? null,
-              earlyErrors: reportsEarlyErrors(config),
+              sourceType: cached.sourceType,
+              earlyErrors: cached.earlyErrors,
             };
           }),
         ),
@@ -929,7 +999,8 @@ export async function runHost({
       cause: failures[0],
     });
   for (const filePath of nativeOnlyFiles) {
-    const config = configs.getConfig(filePath);
+    const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
+    const cached = finalizeConfigFor(config);
     const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
     const messages = nativeMessagesFor(
       filePath,
@@ -938,20 +1009,17 @@ export async function runHost({
       true,
     );
     messages.sort((a, b) => a.line - b.line || a.column - b.column);
-    const prefixes = directivePrefixes(config);
-    output.push({
+    emit({
       filePath,
-      text: finalizeText(text, messages, prefixes),
+      text: finalizeText(text, messages, cached.prefixes),
       messages,
-      usedDeprecatedRules: deprecatedRules(config, rules),
-      noInlineConfig: config.linterOptions?.noInlineConfig === true,
-      handledInlineGlobals: hasInlineGlobals(config),
-      reportUnusedDisableDirectives:
-        config.linterOptions?.reportUnusedDisableDirectives ?? 1,
-      reportUnusedInlineConfigs:
-        config.linterOptions?.reportUnusedInlineConfigs ?? 0,
-      skippedRules: skippedRulesFor(config),
-      directivePrefixes: prefixes,
+      usedDeprecatedRules: cached.usedDeprecatedRules,
+      noInlineConfig: cached.noInlineConfig,
+      handledInlineGlobals: cached.handledInlineGlobals,
+      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      skippedRules: cached.skippedRules,
+      directivePrefixes: cached.prefixes,
     });
     services?.finish?.(filePath);
   }
@@ -968,27 +1036,36 @@ export async function runHost({
         const config = configs.getConfig(filePath);
         if (config.processor !== undefined)
           throw new Error(`GraphQL processors are unsupported: ${filePath}`);
-        output.push({
+        const cached = finalizeConfigFor(config);
+        emit({
           filePath,
           text,
           messages: lintGraphQL({ filePath, text, config, rules, quiet }),
-          usedDeprecatedRules: deprecatedRules(config, rules),
-          noInlineConfig: config.linterOptions?.noInlineConfig === true,
-          reportUnusedDisableDirectives:
-            config.linterOptions?.reportUnusedDisableDirectives ?? 1,
-          reportUnusedInlineConfigs:
-            config.linterOptions?.reportUnusedInlineConfigs ?? 0,
-          skippedRules: skippedRulesFor(config),
+          usedDeprecatedRules: cached.usedDeprecatedRules,
+          noInlineConfig: cached.noInlineConfig,
+          reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+          reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+          skippedRules: cached.skippedRules,
         });
       }
     }
   }
-  if (output.length !== files.length)
+  if (lintedCount !== files.length)
     throw new Error(
-      `Incomplete host run: ${output.length} of ${files.length} files`,
+      `Incomplete host run: ${lintedCount} of ${files.length} files`,
     );
-  if (output.length === 0)
+  if (lintedCount === 0)
     throw new Error("The compatibility host did not lint any configured files");
+  if (finalizer !== undefined) {
+    flushFinalizer();
+    return {
+      finalized: true,
+      hasIllFormedFix,
+      count: lintedCount,
+      knownRules,
+      root,
+    };
+  }
   return {
     files: output.sort((a, b) => {
       if (a.filePath < b.filePath) return -1;

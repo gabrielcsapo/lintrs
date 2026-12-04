@@ -1,5 +1,5 @@
 import { nativeFixText } from "./native/fix-text.mjs";
-import { hostCommand } from "./host-command.mjs";
+import { hostCommand, inProcessBinding } from "./host-command.mjs";
 
 export function formatUnix(results) {
   let total = 0;
@@ -22,30 +22,81 @@ export function formatUnix(results) {
   return `${output}\n`;
 }
 
+function toUtf16Fix(fix) {
+  return {
+    ...fix,
+    text: "",
+    textUtf16: Array.from({ length: fix.text.length }, (_, index) =>
+      fix.text.charCodeAt(index),
+    ),
+  };
+}
+
+function isIllFormedFix(fix) {
+  return typeof fix?.text === "string" && !fix.text.isWellFormed();
+}
+
+/** Encodes any ill-formed UTF-16 `fix.text` (unpaired surrogates) into
+ * `textUtf16` in place so Rust UTF-8 JSON deserialization preserves exact
+ * code units. Returns whether any fix needed encoding. */
+export function encodeIllFormedFixes(messages) {
+  let found = false;
+  for (const message of messages) {
+    if (isIllFormedFix(message.fix)) {
+      message.fix = toUtf16Fix(message.fix);
+      found = true;
+    }
+    if (message.suggestions !== undefined) {
+      for (const suggestion of message.suggestions) {
+        if (isIllFormedFix(suggestion.fix)) {
+          suggestion.fix = toUtf16Fix(suggestion.fix);
+          found = true;
+        }
+      }
+    }
+  }
+  return found;
+}
+
+function hasIllFormedFixesInOutput(output) {
+  for (const file of output.files ?? []) {
+    for (const message of file.messages ?? []) {
+      if (isIllFormedFix(message.fix)) return true;
+      if (message.suggestions !== undefined) {
+        for (const suggestion of message.suggestions)
+          if (isIllFormedFix(suggestion.fix)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function reviveUtf16Fix(key, value) {
+  if (key !== "fix" || value?.textUtf16 === undefined) return value;
+  const { text: placeholder, textUtf16, ...rest } = value;
+  if (placeholder !== "") throw new TypeError("Invalid UTF-16 fix placeholder");
+  return { ...rest, text: nativeFixText({ textUtf16 }) };
+}
+
+export function parseFinalizedJson(json, hasIllFormedFix) {
+  return hasIllFormedFix ? JSON.parse(json, reviveUtf16Fix) : JSON.parse(json);
+}
+
+export function createStreamingFinalizer(knownRules, keepSource = true) {
+  const binding = inProcessBinding();
+  if (typeof binding?.createFinalizer !== "function") return undefined;
+  return binding.createFinalizer(JSON.stringify(knownRules), keepSource);
+}
+
 export function finalizeHost(output) {
-  const encoded = JSON.stringify(output, (key, value) => {
-    if (
-      key !== "fix" ||
-      typeof value?.text !== "string" ||
-      value.text.isWellFormed()
-    )
-      return value;
-    return {
-      ...value,
-      text: "",
-      textUtf16: Array.from({ length: value.text.length }, (_, index) =>
-        value.text.charCodeAt(index),
-      ),
-    };
-  });
-  return JSON.parse(
+  const illFormed = hasIllFormedFixesInOutput(output);
+  const encoded = illFormed
+    ? JSON.stringify(output, (key, value) =>
+        key === "fix" && isIllFormedFix(value) ? toUtf16Fix(value) : value,
+      )
+    : JSON.stringify(output);
+  return parseFinalizedJson(
     hostCommand("finalize-host", encoded, 256 * 1024 * 1024),
-    (key, value) => {
-      if (key !== "fix" || value?.textUtf16 === undefined) return value;
-      const { text: placeholder, textUtf16, ...rest } = value;
-      if (placeholder !== "")
-        throw new TypeError("Invalid UTF-16 fix placeholder");
-      return { ...rest, text: nativeFixText({ textUtf16 }) };
-    },
+    illFormed,
   );
 }

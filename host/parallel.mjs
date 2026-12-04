@@ -43,17 +43,57 @@ export function workerCount(files, concurrency, cpus = availableParallelism()) {
 
 async function lintFiles(options) {
   const { runHost } = await import("./engine.mjs");
-  const { finalizeHost } = await import("./results.mjs");
-  return finalizeHost(
-    await runHost({
+  const { createStreamingFinalizer, finalizeHost, parseFinalizedJson } =
+    await import("./results.mjs");
+  const { directOutput } = options;
+  const keepSource =
+    directOutput === undefined || directOutput.format === "json";
+  const finalizer =
+    options.loadedConfig?.knownRules !== undefined
+      ? createStreamingFinalizer(options.loadedConfig.knownRules, keepSource)
+      : undefined;
+  if (finalizer === undefined) {
+    return finalizeHost(
+      await runHost({
+        configPath: options.configPath,
+        paths: options.files,
+        quiet: options.quiet,
+        requireNative: options.requireNative,
+        loadedConfig: options.loadedConfig,
+        inlineOverrides: options.inlineOverrides,
+      }),
+    );
+  }
+  try {
+    const result = await runHost({
       configPath: options.configPath,
       paths: options.files,
       quiet: options.quiet,
       requireNative: options.requireNative,
       loadedConfig: options.loadedConfig,
       inlineOverrides: options.inlineOverrides,
-    }),
-  );
+      finalizer,
+    });
+    // Rust writes the report straight to fd 1, past Node's `process.stdout`
+    // queue. Where that stream writes asynchronously (pipes on macOS), text
+    // a plugin printed while linting can still be queued there, so the
+    // report goes through `process.stdout` too, keeping the order.
+    if (
+      directOutput !== undefined &&
+      !result.hasIllFormedFix &&
+      process.stdout.writableLength === 0
+    ) {
+      const hasErrors = finalizer.finishToOutput(
+        directOutput.format,
+        directOutput.quiet,
+        directOutput.filesReport ?? null,
+      );
+      return { written: true, hasErrors };
+    }
+    return parseFinalizedJson(finalizer.finishJson(), result.hasIllFormedFix);
+  } finally {
+    finalizer.close();
+  }
 }
 
 function runWorker(options, env, threads, profiles) {
@@ -143,6 +183,7 @@ export async function lint({
   requireNative,
   concurrency,
   profiles,
+  directOutput,
 }) {
   const profile = profiler();
   const loadedConfig = await (profile?.phaseAsync("Configuration load", () =>
@@ -160,6 +201,7 @@ export async function lint({
       files,
       quiet,
       requireNative,
+      directOutput,
       loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
         scopeConfig(loadedConfig, files),
       ) ?? scopeConfig(loadedConfig, files)),
