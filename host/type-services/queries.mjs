@@ -125,6 +125,70 @@ export function createQueries(ctx) {
       : []),
   ]);
   const ADAPTIVE_THRESHOLD = 16;
+  const singleIndexBuf = new Uint32Array(1);
+  const batchIndexBuf = new Uint32Array(256);
+  const checker = project.checker;
+  const canApiBatch =
+    typeof checker?.client?.apiRequest === "function" &&
+    checker?.objectRegistry !== undefined &&
+    checker?.project !== undefined;
+  const canFastIndices =
+    process.env.LINTRS_TYPED_NATIVE === "1" &&
+    checker?.objectRegistry !== undefined &&
+    checker?.project !== undefined &&
+    typeof checker?.client?.fastNodeIndices === "function" &&
+    typeof checker?.client?.session?.fastNodeIndices === "function";
+  const runSingle = (owner, key, fn, args, node) => {
+    if (symbolFacts !== undefined && key === "getSymbolAtLocation")
+      return readSymbols([node])[0];
+    if (
+      canFastIndices &&
+      node != null &&
+      node._sourceFile !== undefined &&
+      typeof node.index === "number" &&
+      node.index >= 1
+    ) {
+      singleIndexBuf[0] = node.index;
+      if (key === "getSymbolAtLocation") {
+        const data = owner.client.fastNodeIndices(
+          "getSymbolAtLocation",
+          2,
+          owner.snapshotId,
+          owner.project.id,
+          node._sourceFile.path,
+          singleIndexBuf,
+        );
+        return data[0]
+          ? owner.objectRegistry.getOrCreateSymbol(data[0])
+          : undefined;
+      }
+      if (key === "getTypeAtLocation") {
+        const data = owner.client.fastNodeIndices(
+          "getTypeAtLocation",
+          0,
+          owner.snapshotId,
+          owner.project.id,
+          node._sourceFile.path,
+          singleIndexBuf,
+        );
+        return owner.objectRegistry.getOrCreateType(data[0]);
+      }
+      if (key === "getContextualType") {
+        const data = owner.client.fastNodeIndices(
+          "getContextualType",
+          1,
+          owner.snapshotId,
+          owner.project.id,
+          node._sourceFile.path,
+          singleIndexBuf,
+        );
+        return data[0] == null
+          ? undefined
+          : owner.objectRegistry.getOrCreateType(data[0]);
+      }
+    }
+    return fn.apply(owner, args);
+  };
   let asked = new Map();
   const prepareFile = nodes => {
     nodesByKind = nodes;
@@ -240,18 +304,11 @@ export function createQueries(ctx) {
     )
       return fn.apply(owner, args);
     const node = args[0];
-    const single = () =>
-      symbolFacts !== undefined && key === "getSymbolAtLocation"
-        ? readSymbols([node])[0]
-        : fn.apply(owner, args);
     const candidates = nodesByKind.get(node?.kind);
-    if (candidates === undefined || !candidates.has(node)) return single();
-    if (
-      candidates._indices !== undefined &&
-      typeof owner.client?.apiRequest === "function" &&
-      owner.objectRegistry !== undefined &&
-      owner.project !== undefined
-    ) {
+    if (candidates === undefined || !candidates.has(node))
+      return runSingle(owner, key, fn, args, node);
+    const isSymbolQuery = key === "getSymbolAtLocation";
+    if (candidates._indices !== undefined && canApiBatch) {
       const rawFile = candidates._rawFile;
       let indexResults = indexBatches.get(key);
       if (indexResults === undefined) {
@@ -261,37 +318,41 @@ export function createQueries(ctx) {
       const nodeIndex = node.index;
       const hit = indexResults[nodeIndex];
       if (hit !== undefined) return hit === MISSING ? undefined : hit;
+      const parentKind = isSymbolQuery
+        ? candidates.parentKindOfIndex(nodeIndex)
+        : undefined;
       if (adaptiveQueries.has(key)) {
         let byKind = asked.get(key);
         if (byKind === undefined) {
           byKind = new Map();
           asked.set(key, byKind);
         }
-        const count = (byKind.get(node.kind) ?? 0) + 1;
-        byKind.set(node.kind, count);
+        const scopeKey = isSymbolQuery
+          ? parentKind < 65536
+            ? node.kind * 65536 + parentKind
+            : `${node.kind}:${parentKind}`
+          : node.kind;
+        const count = (byKind.get(scopeKey) ?? 0) + 1;
+        byKind.set(scopeKey, count);
         if (count <= ADAPTIVE_THRESHOLD) {
-          const value = single();
+          const value = runSingle(owner, key, fn, args, node);
           indexResults[nodeIndex] = value === undefined ? MISSING : value;
           return value;
         }
       }
-      const indices = candidates._indices;
+      const indices = isSymbolQuery
+        ? candidates.indicesForParentKind(parentKind)
+        : candidates._indices;
       const pending = [];
       for (let i = 0; i < indices.length; i++) {
         const idx = indices[i];
         if (indexResults[idx] === undefined) pending.push(idx);
       }
       const rawNodes = rawFile.nodes;
-      const canFastIndices =
-        process.env.LINTRS_TYPED_NATIVE === "1" &&
-        typeof owner.client.fastNodeIndices === "function" &&
-        typeof owner.client.session?.fastNodeIndices === "function";
       const suffix = canFastIndices
         ? undefined
         : `.${candidates._kind}.${rawFile.path}`;
-      const fastBuf = canFastIndices
-        ? new Uint32Array(Math.min(256, pending.length))
-        : undefined;
+      const fastBuf = canFastIndices ? batchIndexBuf : undefined;
       for (let start = 0; start < pending.length; start += 256) {
         const end = Math.min(start + 256, pending.length);
         const len = end - start;
@@ -407,16 +468,22 @@ export function createQueries(ctx) {
       results = new IdentityMap();
       batches.set(key, results);
     }
+    const parentKind = isSymbolQuery ? (node.parent?.kind ?? 0) : undefined;
     if (!results.has(node) && adaptiveQueries.has(key)) {
       let byKind = asked.get(key);
       if (byKind === undefined) {
         byKind = new Map();
         asked.set(key, byKind);
       }
-      const count = (byKind.get(node.kind) ?? 0) + 1;
-      byKind.set(node.kind, count);
+      const scopeKey = isSymbolQuery
+        ? parentKind < 65536
+          ? node.kind * 65536 + parentKind
+          : `${node.kind}:${parentKind}`
+        : node.kind;
+      const count = (byKind.get(scopeKey) ?? 0) + 1;
+      byKind.set(scopeKey, count);
       if (count <= ADAPTIVE_THRESHOLD) {
-        const value = single();
+        const value = runSingle(owner, key, fn, args, node);
         results.set(node, value);
         return value;
       }
@@ -424,7 +491,9 @@ export function createQueries(ctx) {
     if (!results.has(node)) {
       // Nodes already answered keep their answers (and identities).
       const nodes = [...candidates].filter(
-        candidate => !results.has(candidate),
+        candidate =>
+          !results.has(candidate) &&
+          (!isSymbolQuery || (candidate.parent?.kind ?? 0) === parentKind),
       );
       for (let start = 0; start < nodes.length; start += 256) {
         const group = nodes.slice(start, start + 256);

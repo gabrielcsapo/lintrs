@@ -844,3 +844,126 @@ test(
     assert.throws(() => planned(fields));
   },
 );
+
+test(
+  "positional fast paths match requestValue for properties, signatures, and contextual arguments",
+  { skip: !enabled },
+  t => {
+    const source = [
+      "class Box { constructor(x: number) {} }",
+      "function call(fn: (a: string) => number) { return fn('hi'); }",
+      "export const obj = { prop: 42, fn: call, ctor: Box };",
+      "export const result = call((x) => x.length);",
+      "",
+    ].join("\n");
+    const { session, request, context, file } = fixture(t, source);
+    const binary = session.request(
+      "getSourceFile",
+      JSON.stringify({
+        ...context,
+        file,
+      }),
+    );
+    const offsetNodes = binary.readUInt32LE(40);
+    const totalNodes = (binary.byteLength - offsetNodes) / 28;
+    const objSym = request("getSymbolAtPosition", {
+      ...context,
+      file,
+      position: source.indexOf("obj ="),
+    });
+    const objDeclId = objSym.declarations[0];
+    const firstDot = objDeclId.indexOf(".");
+    const secondDot = objDeclId.indexOf(".", firstDot + 1);
+    const objIndex = Number(objDeclId.slice(0, firstDot));
+    const objKind = Number(objDeclId.slice(firstDot + 1, secondDot));
+    const sfPath = objDeclId.slice(secondDot + 1);
+    // Locate the `call((x) => x.length)` CallExpression in the binary AST.
+    let callIndex = 0;
+    let callKind = 0;
+    for (let i = 1; i < totalNodes; i++) {
+      const record = offsetNodes + i * 28;
+      const kind = binary.readUInt32LE(record);
+      if (kind === 0xffffffff) continue;
+      const pos = binary.readUInt32LE(record + 4);
+      const end = binary.readUInt32LE(record + 8);
+      if (source.slice(pos, end).trim() === "call((x) => x.length)") {
+        callIndex = i;
+        callKind = kind;
+        break;
+      }
+    }
+    assert.ok(objIndex > 0, "found obj declaration");
+    assert.ok(callIndex > 0, "found call expression");
+
+    const objType = session.fastNodeIndices(
+      0,
+      context.snapshot,
+      context.project,
+      sfPath,
+      new Uint32Array([objIndex]),
+    )[0];
+    const propFast = session.fastPropertyOfType(
+      context.snapshot,
+      context.project,
+      objType.id,
+      "prop",
+    );
+    const propRef = session.requestValue("getPropertyOfType", {
+      ...context,
+      type: objType.id,
+      name: "prop",
+    });
+    assert.deepEqual(propFast, propRef);
+    assert.equal(
+      session.fastPropertyOfType(
+        context.snapshot,
+        context.project,
+        objType.id,
+        "missing",
+      ),
+      null,
+    );
+
+    const fnType = session.requestValue("getTypeOfPropertyOfType", {
+      ...context,
+      type: objType.id,
+      name: "fn",
+    });
+    const sigsFast = session.fastSignaturesOfType(
+      context.snapshot,
+      context.project,
+      fnType.id,
+      0,
+    );
+    const sigsRef = session.requestValue("getSignaturesOfType", {
+      ...context,
+      type: fnType.id,
+      kind: 0,
+    });
+    assert.deepEqual(sigsFast, sigsRef);
+
+    const ctxArgFast = session.fastContextualTypeForArgument(
+      context.snapshot,
+      context.project,
+      sfPath,
+      callIndex,
+      0,
+    );
+    const ctxArgRef = session.requestValue("getContextualTypeForArgument", {
+      ...context,
+      location: `${callIndex}.${callKind}.${sfPath}`,
+      index: 0,
+    });
+    assert.deepEqual(ctxArgFast, ctxArgRef);
+
+    request("release", { snapshot: context.snapshot });
+    assert.throws(() =>
+      session.fastPropertyOfType(
+        context.snapshot,
+        context.project,
+        objType.id,
+        "prop",
+      ),
+    );
+  },
+);

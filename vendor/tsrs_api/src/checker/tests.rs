@@ -168,7 +168,7 @@ impl CheckerHost for TestHost {
         self.snapshot_host.retain_snapshot(&self.snapshot);
         let snapshot = self.snapshot.clone();
         let release_snapshot = snapshot.clone();
-        Ok(SnapshotScope { handle, snapshot, registry: self.registry.clone(), release: Some(Box::new(move || release_snapshot.deref())) })
+        Ok(SnapshotScope { handle, snapshot, registry: self.registry.clone(), release: Some(Box::new(move || release_snapshot.deref())), pin: None })
     }
 
     fn acquire_cached_source_file(&self, descriptor: &Value) -> CheckerResult<CachedFileScope> {

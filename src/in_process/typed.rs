@@ -371,7 +371,7 @@ struct Encoder<'a, 'c> {
     env: Env,
     cache: Option<&'c mut TypedCache>,
     keys: [Option<(&'a str, Value)>; 8],
-    overflow: HashMap<&'a str, Value>,
+    overflow: Option<HashMap<&'a str, Value>>,
 }
 
 impl<'a, 'c> Encoder<'a, 'c> {
@@ -383,7 +383,7 @@ impl<'a, 'c> Encoder<'a, 'c> {
                 _ => {}
             }
         }
-        if let Some(handle) = self.overflow.get(key) {
+        if let Some(handle) = self.overflow.as_ref().and_then(|map| map.get(key)) {
             return Ok(*handle);
         }
         let handle = match self.cache.as_deref_mut() {
@@ -405,7 +405,9 @@ impl<'a, 'c> Encoder<'a, 'c> {
         if let Some(entry) = self.keys.iter_mut().find(|entry| entry.is_none()) {
             *entry = Some((key, handle));
         } else {
-            self.overflow.insert(key, handle);
+            self.overflow
+                .get_or_insert_with(HashMap::new)
+                .insert(key, handle);
         }
         Ok(handle)
     }
@@ -461,12 +463,43 @@ impl<'a, 'c> Encoder<'a, 'c> {
     }
 }
 
+fn encode_scalar(env: Env, value: &Json) -> Option<Result<Value, String>> {
+    let mut result = ptr::null_mut();
+    match value {
+        Json::Null => Some(checked(unsafe { napi_get_null(env, &mut result) }).map(|()| result)),
+        Json::Bool(v) => {
+            Some(checked(unsafe { napi_get_boolean(env, *v, &mut result) }).map(|()| result))
+        }
+        Json::Number(v) => {
+            let status = if !v.is_sign_negative() && *v <= f64::from(i32::MAX) && v.fract() == 0.0 {
+                unsafe { napi_create_int32(env, *v as i32, &mut result) }
+            } else {
+                unsafe { napi_create_double(env, *v, &mut result) }
+            };
+            Some(checked(status).map(|()| result))
+        }
+        Json::Integer(v) => {
+            let status = if let Ok(small) = i32::try_from(*v) {
+                unsafe { napi_create_int32(env, small, &mut result) }
+            } else {
+                unsafe { napi_create_double(env, *v as f64, &mut result) }
+            };
+            Some(checked(status).map(|()| result))
+        }
+        Json::String(v) => Some(js_string(env, v)),
+        Json::Array(_) | Json::Object(_) => None,
+    }
+}
+
 fn encode(env: Env, value: &Json, cache: Option<&mut TypedCache>) -> Result<Value, String> {
+    if let Some(scalar) = encode_scalar(env, value) {
+        return scalar;
+    }
     Encoder {
         env,
         cache,
         keys: [None; 8],
-        overflow: HashMap::new(),
+        overflow: None,
     }
     .value(value)
 }
@@ -477,28 +510,29 @@ fn with_session_state(
     entered: Instant,
     action: impl FnOnce(&Session) -> Result<Json, tsrs_api::ApiError>,
 ) -> Result<Value, String> {
-    let session = state
-        .session
-        .borrow()
-        .clone()
-        .ok_or("The in-process session is closed")?;
     let start = Instant::now();
     state
         .arguments_ms
         .set(state.arguments_ms.get() + (start - entered).as_secs_f64() * 1000.0);
-    let response = tsrs_api::with_lintrs_checker_lane(state.lane, || action(&session));
+    let response = {
+        let borrow = state.session.borrow();
+        let session = borrow
+            .as_deref()
+            .ok_or("The in-process session is closed")?;
+        tsrs_api::with_lintrs_checker_lane(state.lane, || action(session))
+    };
     let encoding = Instant::now();
     let elapsed = (encoding - start).as_secs_f64() * 1000.0;
     state.requests.set(state.requests.get() + 1);
     state.processing_ms.set(state.processing_ms.get() + elapsed);
     publish_compute(env, state, elapsed);
-    let value = {
-        let mut cache = state.typed_cache.borrow_mut();
-        encode(
-            env,
-            &response.map_err(|error| error.to_string())?,
-            Some(&mut cache),
-        )?
+    let response = response.map_err(|error| error.to_string())?;
+    let value = match encode_scalar(env, &response) {
+        Some(scalar) => scalar?,
+        None => {
+            let mut cache = state.typed_cache.borrow_mut();
+            encode(env, &response, Some(&mut cache))?
+        }
     };
     state
         .results_ms
@@ -936,6 +970,64 @@ unsafe extern "C" fn fast_node_indices(env: Env, info: CallbackInfo) -> Value {
     })
 }
 
+unsafe extern "C" fn fast_property_of_type(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([snapshot, project, type_id, name], this) = arguments(env, info)?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let type_id = u32::try_from(unsigned(env, type_id, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let mut name_buf = [0u8; 256];
+        let mut name_overflow = String::new();
+        let name = fast_str(env, name, &mut name_buf, &mut name_overflow)?;
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_type(0, snapshot, project, type_id, 0, name)
+        })
+    })
+}
+
+unsafe extern "C" fn fast_contextual_type_for_argument(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([snapshot, project, file_path, node_index, arg_index], this) = arguments(env, info)?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let mut file_buf = [0u8; 256];
+        let mut file_overflow = String::new();
+        let file_path = fast_str(env, file_path, &mut file_buf, &mut file_overflow)?;
+        let node_index = u32::try_from(unsigned(env, node_index, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let arg_index = signed32(env, arg_index)?;
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_contextual_type_for_argument(
+                snapshot, project, file_path, node_index, arg_index,
+            )
+        })
+    })
+}
+
+unsafe extern "C" fn fast_signatures_of_type(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let entered = Instant::now();
+        let ([snapshot, project, type_id, sig_kind], this) = arguments(env, info)?;
+        let snapshot = unsigned(env, snapshot, 9_007_199_254_740_991.0)?;
+        let mut proj_buf = [0u8; 256];
+        let mut proj_overflow = String::new();
+        let project = fast_str(env, project, &mut proj_buf, &mut proj_overflow)?;
+        let type_id = u32::try_from(unsigned(env, type_id, f64::from(u32::MAX))?)
+            .map_err(|error| error.to_string())?;
+        let sig_kind = extra_int(env, sig_kind)?;
+        with_session(env, this, entered, |session| {
+            session.lintrs_fast_type(2, snapshot, project, type_id, sig_kind, "")
+        })
+    })
+}
+
 pub(super) fn install(env: Env, object: Value) -> Result<(), String> {
     method(env, object, c"typedMethods", typed_methods)?;
     method(env, object, c"requestValue", request_value)?;
@@ -952,5 +1044,18 @@ pub(super) fn install(env: Env, object: Value) -> Result<(), String> {
         c"fastTypeOfSymbolAtLocation",
         fast_type_of_symbol_at_location,
     )?;
-    method(env, object, c"fastNodeIndices", fast_node_indices)
+    method(env, object, c"fastNodeIndices", fast_node_indices)?;
+    method(env, object, c"fastPropertyOfType", fast_property_of_type)?;
+    method(
+        env,
+        object,
+        c"fastContextualTypeForArgument",
+        fast_contextual_type_for_argument,
+    )?;
+    method(
+        env,
+        object,
+        c"fastSignaturesOfType",
+        fast_signatures_of_type,
+    )
 }

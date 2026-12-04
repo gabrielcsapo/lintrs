@@ -46,6 +46,22 @@ export function createWrappers(ctx) {
   const SymbolFlags = sdk.api.SymbolFlags;
   const SyntaxKind = sdk.ast.SyntaxKind;
 
+  const rawProjectChecker = project.checker;
+  const fastClient =
+    lazy === undefined &&
+    process.env.LINTRS_TYPED_NATIVE === "1" &&
+    rawProjectChecker?.objectRegistry !== undefined &&
+    rawProjectChecker?.project !== undefined &&
+    typeof rawProjectChecker?.client?.fastPropertyOfType === "function" &&
+    typeof rawProjectChecker?.client?.session?.fastPropertyOfType === "function"
+      ? rawProjectChecker.client
+      : undefined;
+  const fastRegistry = fastClient
+    ? rawProjectChecker.objectRegistry
+    : undefined;
+  const fastSnapshotId = fastClient ? rawProjectChecker.snapshotId : 0;
+  const fastProjectId = fastClient ? rawProjectChecker.project.id : "";
+
   const OPERAND_TYPE_FLAGS = TypeFlags.Index | TypeFlags.StringMapping;
   const BOOLEAN_LITERAL_FLAG = TypeFlags.BooleanLiteral;
   const UNIQUE_ES_SYMBOL_FLAG = TypeFlags.UniqueESSymbol;
@@ -197,6 +213,7 @@ export function createWrappers(ctx) {
       this._symbol = UNSET;
       this._types = UNSET;
       this._callSigs = UNSET;
+      this._constructSigs = UNSET;
       this._props = UNSET;
       this._typeArgs = UNSET;
       this._propMap = undefined;
@@ -363,7 +380,25 @@ export function createWrappers(ctx) {
       }
       const hit = map.get(name);
       if (hit !== undefined) return hit === MISSING ? undefined : hit;
-      const value = ctx.wrap(this[RAW].getProperty(name));
+      const rawType = this[RAW];
+      let rawProp;
+      if (
+        fastClient !== undefined &&
+        typeof name === "string" &&
+        typeof rawType.id === "number" &&
+        rawType.objectRegistry === fastRegistry
+      ) {
+        const data = fastClient.fastPropertyOfType(
+          fastSnapshotId,
+          fastProjectId,
+          rawType.id,
+          name,
+        );
+        rawProp = data ? fastRegistry.getOrCreateSymbol(data) : undefined;
+      } else {
+        rawProp = rawType.getProperty(name);
+      }
+      const value = ctx.wrap(rawProp);
       map.set(name, value === undefined ? MISSING : value);
       return value;
     }
@@ -376,15 +411,63 @@ export function createWrappers(ctx) {
     getCallSignatures() {
       let v = this._callSigs;
       if (v === UNSET) {
-        const raw = this[RAW].getCallSignatures();
+        const rawType = this[RAW];
+        let raw;
+        if (
+          fastClient !== undefined &&
+          typeof rawType.id === "number" &&
+          rawType.objectRegistry === fastRegistry
+        ) {
+          if (rawType.callSignatures === false) {
+            const data = fastClient.fastSignaturesOfType(
+              fastSnapshotId,
+              fastProjectId,
+              rawType.id,
+              0,
+            );
+            const sigs = new Array(data.length);
+            for (let i = 0; i < data.length; i++)
+              sigs[i] = fastRegistry.getOrCreateSignature(data[i]);
+            rawType.callSignatures = sigs;
+          }
+          raw = rawType.callSignatures;
+        } else {
+          raw = rawType.getCallSignatures();
+        }
         this._callSigs = v = wrapArray(raw) ?? ctx.wrap(raw);
       }
       return v;
     }
 
     getConstructSignatures() {
-      const raw = this[RAW].getConstructSignatures();
-      return wrapArray(raw) ?? ctx.wrap(raw);
+      let v = this._constructSigs;
+      if (v === UNSET) {
+        const rawType = this[RAW];
+        let raw;
+        if (
+          fastClient !== undefined &&
+          typeof rawType.id === "number" &&
+          rawType.objectRegistry === fastRegistry
+        ) {
+          if (rawType.constructSignatures === false) {
+            const data = fastClient.fastSignaturesOfType(
+              fastSnapshotId,
+              fastProjectId,
+              rawType.id,
+              1,
+            );
+            const sigs = new Array(data.length);
+            for (let i = 0; i < data.length; i++)
+              sigs[i] = fastRegistry.getOrCreateSignature(data[i]);
+            rawType.constructSignatures = sigs;
+          }
+          raw = rawType.constructSignatures;
+        } else {
+          raw = rawType.getConstructSignatures();
+        }
+        this._constructSigs = v = wrapArray(raw) ?? ctx.wrap(raw);
+      }
+      return v;
     }
 
     getNonNullableType() {
@@ -1640,7 +1723,27 @@ export function createWrappers(ctx) {
           }
           let res = rawInner.get(index);
           if (res === undefined) {
-            const computed = ctx.wrap(fn.call(rawChecker, raw0, index));
+            let rawResult;
+            if (
+              fastClient !== undefined &&
+              typeof index === "number" &&
+              raw0._sourceFile !== undefined &&
+              typeof raw0.index === "number" &&
+              raw0.index >= 1
+            ) {
+              const data = fastClient.fastContextualTypeForArgument(
+                fastSnapshotId,
+                fastProjectId,
+                raw0._sourceFile.path,
+                raw0.index,
+                index,
+              );
+              rawResult =
+                data == null ? undefined : fastRegistry.getOrCreateType(data);
+            } else {
+              rawResult = fn.call(rawChecker, raw0, index);
+            }
+            const computed = ctx.wrap(rawResult);
             res = computed === undefined ? MISSING : computed;
             rawInner.set(index, res);
           }
@@ -1654,13 +1757,80 @@ export function createWrappers(ctx) {
         },
       );
     }
-    for (const name of [
-      "getPropertyOfType",
-      "getTypeOfPropertyOfType",
-      "getSignaturesOfType",
-    ]) {
-      const fn = rawChecker[name];
-      if (typeof fn === "function") checker[name] = fastObjPrim(name, fn);
+    if (typeof rawChecker.getPropertyOfType === "function") {
+      const fn = rawChecker.getPropertyOfType;
+      checker.getPropertyOfType = fastObjPrim(
+        "getPropertyOfType",
+        fastClient !== undefined
+          ? function (rawType, name) {
+              if (
+                typeof name === "string" &&
+                typeof rawType.id === "number" &&
+                rawType.objectRegistry === fastRegistry
+              ) {
+                const data = fastClient.fastPropertyOfType(
+                  fastSnapshotId,
+                  fastProjectId,
+                  rawType.id,
+                  name,
+                );
+                return data ? fastRegistry.getOrCreateSymbol(data) : undefined;
+              }
+              return fn.call(rawChecker, rawType, name);
+            }
+          : fn,
+      );
+    }
+    if (typeof rawChecker.getTypeOfPropertyOfType === "function") {
+      checker.getTypeOfPropertyOfType = fastObjPrim(
+        "getTypeOfPropertyOfType",
+        rawChecker.getTypeOfPropertyOfType,
+      );
+    }
+    if (typeof rawChecker.getSignaturesOfType === "function") {
+      const fn = rawChecker.getSignaturesOfType;
+      checker.getSignaturesOfType = fastObjPrim(
+        "getSignaturesOfType",
+        fastClient !== undefined
+          ? function (rawType, kind) {
+              if (
+                (kind === 0 || kind === 1) &&
+                typeof rawType.id === "number" &&
+                rawType.objectRegistry === fastRegistry
+              ) {
+                if (kind === 0) {
+                  if (rawType.callSignatures === false) {
+                    const data = fastClient.fastSignaturesOfType(
+                      fastSnapshotId,
+                      fastProjectId,
+                      rawType.id,
+                      0,
+                    );
+                    const sigs = new Array(data.length);
+                    for (let i = 0; i < data.length; i++)
+                      sigs[i] = fastRegistry.getOrCreateSignature(data[i]);
+                    rawType.callSignatures = sigs;
+                  }
+                  return rawType.callSignatures;
+                }
+                if (rawType.constructSignatures === false) {
+                  const data = fastClient.fastSignaturesOfType(
+                    fastSnapshotId,
+                    fastProjectId,
+                    rawType.id,
+                    1,
+                  );
+                  const sigs = new Array(data.length);
+                  for (let i = 0; i < data.length; i++)
+                    sigs[i] = fastRegistry.getOrCreateSignature(data[i]);
+                  rawType.constructSignatures = sigs;
+                }
+                return rawType.constructSignatures;
+              }
+              return fn.call(rawChecker, rawType, kind);
+            }
+          : fn,
+      );
     }
 
     // isTypeAssignableTo preserves literalGroups batching inside ctx.query!

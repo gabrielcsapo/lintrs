@@ -41,11 +41,16 @@ pub(crate) fn current() -> u32 {
     LANE.with(Cell::get)
 }
 
+struct LaneCheckerState {
+    checker: Option<PooledChecker>,
+    region: Option<Region>,
+    held: bool,
+    waiters: u32,
+}
+
 /// One lane's checker for one program.
 pub(crate) struct LaneChecker {
-    checker: Mutex<Option<PooledChecker>>,
-    region: Mutex<Option<Region>>,
-    held: Mutex<bool>,
+    state: Mutex<LaneCheckerState>,
     released: Condvar,
 }
 
@@ -57,9 +62,12 @@ impl LaneChecker {
             PooledChecker::new(tsrs_checker::new_checker(program))
         };
         LaneChecker {
-            checker: Mutex::new(Some(checker)),
-            region: Mutex::new(Some(region)),
-            held: Mutex::new(false),
+            state: Mutex::new(LaneCheckerState {
+                checker: Some(checker),
+                region: Some(region),
+                held: false,
+                waiters: 0,
+            }),
             released: Condvar::new(),
         }
     }
@@ -67,25 +75,30 @@ impl LaneChecker {
     /// Holds the checker until the handle is dropped. A lane belongs to one thread, so this waits only if
     /// the lane is misused from two threads at once.
     pub(crate) fn acquire(self: &Arc<Self>) -> CheckerHandle {
-        let mut held = self.held.lock().unwrap_or_else(|error| error.into_inner());
-        while *held {
-            held = self.released.wait(held).unwrap_or_else(|error| error.into_inner());
-        }
-        *held = true;
-        drop(held);
-        let checker = self
-            .checker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_mut()
-            .expect("lane checker used after its registry was released")
-            .as_non_null();
-        let scope = self.region.lock().unwrap_or_else(|error| error.into_inner()).as_ref().map(Region::enter);
+        let (checker, scope) = {
+            let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            while st.held {
+                st.waiters += 1;
+                st = self.released.wait(st).unwrap_or_else(|error| error.into_inner());
+                st.waiters -= 1;
+            }
+            st.held = true;
+            let checker = st
+                .checker
+                .as_mut()
+                .expect("lane checker used after its registry was released")
+                .as_non_null();
+            let scope = st.region.as_ref().map(Region::enter);
+            (checker, scope)
+        };
         let lane = Arc::clone(self);
         let release = move || {
             drop(scope);
-            *lane.held.lock().unwrap_or_else(|error| error.into_inner()) = false;
-            lane.released.notify_one();
+            let mut st = lane.state.lock().unwrap_or_else(|error| error.into_inner());
+            st.held = false;
+            if st.waiters > 0 {
+                lane.released.notify_one();
+            }
         };
         // SAFETY: `held` gives this handle the checker exclusively until `release` runs, and the registry
         // keeps the checker alive until it is released, which no request can outlive.
@@ -94,7 +107,8 @@ impl LaneChecker {
 
     /// Drops the checker and hands back its region, to be dropped once the program is gone.
     pub(crate) fn dispose(&self) -> Option<Region> {
-        drop(self.checker.lock().unwrap_or_else(|error| error.into_inner()).take());
-        self.region.lock().unwrap_or_else(|error| error.into_inner()).take()
+        let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        drop(st.checker.take());
+        st.region.take()
     }
 }

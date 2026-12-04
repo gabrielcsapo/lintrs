@@ -177,19 +177,24 @@ impl<'h> Setup<'h> {
     /// once and never call back into anything that acquires the API checker again.
     pub(crate) fn new(host: &'h dyn CheckerHost, snapshot: u64, project: &str) -> CheckerResult<Setup<'h>> {
         let sd = SnapshotCtx::new(host, snapshot, project)?;
-        let program = sd.program()?;
         let lane = super::lane::current();
-        let (lease, checker) = if lane != 0 {
-            let checker = sd.scope.registry.lane_checker(program, lane, || host.lintrs_retain_snapshot(&sd.scope.snapshot))?;
-            (None, checker.acquire())
+        let (program, lease, checker) = if lane != 0 {
+            let (program, checker) = sd.scope.registry.lane_program_and_checker(
+                &sd.project,
+                lane,
+                || sd.program(),
+                || host.lintrs_retain_snapshot(&sd.scope.snapshot),
+            )?;
+            (program, None, checker.acquire())
         } else {
+            let program = sd.scope.registry.lane_program(&sd.project, || sd.program())?;
             let lease = if super::lease::reuse_enabled() {
                 sd.scope.registry.acquire_checker_gate(program)?
             } else {
                 super::lease::acquire(program)?
             };
             let ctx = with_checker_lifetime(&host.context(), CheckerLifetime::API);
-            (Some(lease), program.get_type_checker(&ctx))
+            (program, Some(lease), program.get_type_checker(&ctx))
         };
         let checker_id = checker.id;
         Ok(Setup { checker, _lease: lease, checker_id, program, sd })
