@@ -2,7 +2,6 @@
 //! runtime (`crate::raw_transfer`): `rawParse` and `rawTransferLayout`.
 
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -143,26 +142,16 @@ unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) 
     });
 }
 
-/// `rawParse(paths, earlyErrors)`: `paths` a JSON array of file paths;
-/// `earlyErrors` one "1" (report early errors as parsing errors) or "0" per
-/// path. Returns a parser with `next()` and `close()`; parsing starts at once.
+/// `rawParse(files)`: `files` a JSON array of `{ path, sourceType,
+/// earlyErrors }`, in the order to parse them: `sourceType` is the file's
+/// `languageOptions.sourceType` (or null), `earlyErrors` whether early
+/// errors are parsing errors. Returns a parser with `next()` and `close()`;
+/// parsing starts at once.
 pub(super) unsafe extern "C" fn start(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
-        let ([paths, early_errors], _) = arguments(env, info)?;
-        let paths: Vec<PathBuf> =
-            serde_json::from_str(&string(env, paths)?).map_err(|error| error.to_string())?;
-        let early_errors = string(env, early_errors)?;
-        if early_errors.len() != paths.len() {
-            return Err("rawParse needs one early-error flag per path".to_owned());
-        }
-        let jobs = paths
-            .into_iter()
-            .zip(early_errors.bytes())
-            .map(|(path, flag)| Job {
-                path,
-                early_errors: flag == b'1',
-            })
-            .collect();
+        let ([files], _) = arguments(env, info)?;
+        let jobs: Vec<Job> =
+            serde_json::from_str(&string(env, files)?).map_err(|error| error.to_string())?;
         let driver = Driver::start(jobs)?;
         let mut object = ptr::null_mut();
         // SAFETY: Node writes the new object handle to a live output slot.

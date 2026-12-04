@@ -69,7 +69,7 @@ const SPARE_BUFFERS: usize = 1;
 /// (src-js/generated/constants.ts and plugins/tokens.ts). The host compares
 /// each with the vendored runtime before linting.
 pub(crate) fn layout() -> Vec<(&'static str, u64)> {
-    let pairs: [(&'static str, usize); 18] = [
+    let pairs: [(&'static str, usize); 19] = [
         ("BLOCK_ALIGN", BLOCK_ALIGN),
         ("BUFFER_SIZE", BUFFER_SIZE),
         ("ACTIVE_SIZE", ACTIVE_SIZE),
@@ -79,6 +79,9 @@ pub(crate) fn layout() -> Vec<(&'static str, u64)> {
         ("IS_TS_FLAG_POS", IS_TS_FLAG_POS),
         ("IS_JSX_FLAG_POS", IS_JSX_FLAG_POS),
         ("HAS_BOM_FLAG_POS", HAS_BOM_FLAG_POS),
+        // The data pointer is the `Program`'s address: correct only while
+        // `Program` starts the runtime's `RawTransferData`.
+        ("PROGRAM_OFFSET", 0),
         ("SOURCE_START_OFFSET", offset_of!(Program, source_text)),
         // `&str` is a pointer, then a length.
         ("SOURCE_LEN_OFFSET", offset_of!(Program, source_text) + 8),
@@ -114,8 +117,23 @@ pub(crate) enum Failure {
     Read(String),
 }
 
+/// A file's `languageOptions.sourceType`, which decides whether it parses
+/// as a module (strict, `import`/`export`) or a script, as in ESLint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ModuleType {
+    Module,
+    Script,
+    Commonjs,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Job {
     pub path: PathBuf,
+    /// `None` when the config sets none: oxc decides from the extension
+    /// and the file's own `import`/`export`s.
+    pub source_type: Option<ModuleType>,
     /// Report early errors (redeclarations, `break` outside a loop, ...) as
     /// parsing errors, as ESLint's default parser does. Parsers that, like
     /// typescript-eslint's, leave them to rules get `false`.
@@ -136,6 +154,9 @@ struct Queue {
     /// The allocator of the file JS is linting.
     current: Option<AllocatorGuard<'static>>,
     closed: bool,
+    /// Parser threads that have not exited. Once none is left, a result
+    /// still missing will never come.
+    running: usize,
 }
 
 pub(crate) struct Driver {
@@ -147,6 +168,17 @@ pub(crate) struct Driver {
     /// Boxed so the guards' `&'static` borrows stay valid while it is owned
     /// here; freed by `close` once no guard is left.
     pool: Mutex<Option<Box<AllocatorPool>>>,
+}
+
+/// Counts a parser thread out of `Queue::running` when it ends, normally or
+/// by a panic, and wakes `next` so it never waits on a thread that is gone.
+struct ThreadExit<'a>(&'a Driver);
+
+impl Drop for ThreadExit<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.queue).running -= 1;
+        self.0.changed.notify_all();
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -176,6 +208,7 @@ impl Driver {
                 consumed: 0,
                 current: None,
                 closed: false,
+                running: threads,
             }),
             changed: Condvar::new(),
             threads: Mutex::new(Vec::new()),
@@ -185,10 +218,15 @@ impl Driver {
             let worker = Arc::clone(&driver);
             let spawned = std::thread::Builder::new()
                 .name("lintrs-parse".to_owned())
-                .spawn(move || worker.parse_files(pool_ref));
+                .spawn(move || {
+                    // Counts the thread out however it ends, panics included.
+                    let _exit = ThreadExit(&worker);
+                    worker.parse_files(pool_ref);
+                });
             match spawned {
                 Ok(handle) => lock(&driver.threads).push(handle),
                 Err(error) => {
+                    lock(&driver.queue).running -= 1;
                     driver.close();
                     return Err(format!("cannot start a parser thread: {error}"));
                 }
@@ -217,7 +255,7 @@ impl Driver {
             // pools hold an allocator for every permit; on Windows the pool
             // may hold fewer, and `get` waits for one.
             let guard = pool.get();
-            let (index, path, early_errors) = {
+            let (index, path, module_type, early_errors) = {
                 let mut queue = lock(&self.queue);
                 if queue.closed || queue.next >= queue.jobs.len() {
                     queue.available += 1;
@@ -229,11 +267,17 @@ impl Driver {
                 let index = queue.next;
                 queue.next += 1;
                 let job = &queue.jobs[index];
-                (index, job.path.clone(), job.early_errors)
+                (index, job.path.clone(), job.source_type, job.early_errors)
             };
+            // Tests: a panic outside `parse_into`, which nothing catches.
+            #[cfg(test)]
+            assert!(
+                !path.ends_with("panic-in-driver"),
+                "parser thread panicked on purpose"
+            );
             // A panic must still leave a result, or JS would wait on it forever.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                parse_into(&guard, &path, early_errors)
+                parse_into(&guard, &path, module_type, early_errors)
             }))
             .unwrap_or_else(|_| {
                 Err(Failure::Read(format!(
@@ -287,6 +331,12 @@ impl Driver {
                 let parsed = queue.results.pop_front().flatten();
                 queue.consumed += 1;
                 return Ok(parsed);
+            }
+            // Every parser thread exited, and this file has no result: it
+            // never will (a thread panicked outside `parse_into`).
+            if queue.running == 0 {
+                let path = queue.jobs[queue.consumed].path.display().to_string();
+                return Err(format!("{path}: the parser thread stopped"));
             }
             queue = self.changed.wait(queue).unwrap_or_else(|e| e.into_inner());
         }
@@ -360,7 +410,12 @@ fn syntax_error(text: &str, diagnostics: &[OxcDiagnostic]) -> SyntaxError {
 
 /// Parses `path` into `allocator` and writes the raw-transfer metadata the
 /// runtime reads (offset of `Program`, tokens, TS/JSX/BOM flags).
-fn parse_into(allocator: &Allocator, path: &Path, early_errors: bool) -> Result<(), Failure> {
+fn parse_into(
+    allocator: &Allocator,
+    path: &Path,
+    module_type: Option<ModuleType>,
+    early_errors: bool,
+) -> Result<(), Failure> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?;
     // ESLint parses the text without its BOM (`sourceCode.hasBOM` says
@@ -376,6 +431,12 @@ fn parse_into(allocator: &Allocator, path: &Path, early_errors: bool) -> Result<
     if source_type.is_javascript() {
         source_type = source_type.with_jsx(true);
     }
+    source_type = match module_type {
+        Some(ModuleType::Module) => source_type.with_module(true),
+        Some(ModuleType::Script) => source_type.with_script(true),
+        Some(ModuleType::Commonjs) => source_type.with_commonjs(true),
+        None => source_type,
+    };
     let ret = Parser::new(allocator, source_text, source_type)
         .with_options(ParseOptions {
             parse_regular_expression: true,
@@ -536,12 +597,21 @@ mod tests {
     }
 
     fn parse_error(name: &str, source: &str, early_errors: bool) -> Option<SyntaxError> {
+        parse_error_as(name, source, None, early_errors)
+    }
+
+    fn parse_error_as(
+        name: &str,
+        source: &str,
+        module_type: Option<ModuleType>,
+        early_errors: bool,
+    ) -> Option<SyntaxError> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(name);
         std::fs::write(&path, source).unwrap();
         let pool = AllocatorPool::new_fixed_size(1);
         let allocator = pool.get();
-        match parse_into(&allocator, &path, early_errors) {
+        match parse_into(&allocator, &path, module_type, early_errors) {
             Ok(()) => None,
             Err(Failure::Syntax(error)) => Some(error),
             Err(Failure::Read(message)) => panic!("{message}"),
@@ -578,6 +648,65 @@ mod tests {
         assert_eq!((error.line, error.column), (2, 5));
     }
 
+    #[test]
+    fn the_configured_source_type_decides_module_syntax() {
+        // Sloppy-mode syntax: valid in a script, a parsing error in a module.
+        let sloppy = "with (o) {}\nvar n = 010;\n";
+        assert_eq!(
+            parse_error_as("a.js", sloppy, Some(ModuleType::Script), true),
+            None
+        );
+        assert_eq!(
+            parse_error_as("a.js", sloppy, Some(ModuleType::Commonjs), true),
+            None
+        );
+        let error = parse_error_as("a.js", sloppy, Some(ModuleType::Module), true).unwrap();
+        assert_eq!((error.line, error.column), (1, 1));
+        // `import` is only valid in a module, whatever the extension.
+        let module = "import x from 'x';\nx;\n";
+        assert_eq!(
+            parse_error_as("a.cjs", module, Some(ModuleType::Module), true),
+            None
+        );
+        assert!(parse_error_as("a.js", module, Some(ModuleType::Script), true).is_some());
+        // CommonJS allows a top-level `return`.
+        assert_eq!(
+            parse_error_as("a.js", "return;\n", Some(ModuleType::Commonjs), true),
+            None
+        );
+    }
+
+    #[test]
+    fn a_parser_thread_that_dies_without_a_result_fails_next_instead_of_hanging() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = jobs(dir.path(), 4);
+        let panicking = dir.path().join("panic-in-driver");
+        std::fs::write(&panicking, "x;\n").unwrap();
+        files.insert(
+            1,
+            Job {
+                path: panicking,
+                source_type: None,
+                early_errors: false,
+            },
+        );
+        let driver = Driver::start(files).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(&driver);
+        std::thread::spawn(move || {
+            let first = matches!(waiter.next(), Ok(Some(Ok(_))));
+            let second = waiter.next().map(|_| ()).unwrap_err();
+            sender.send((first, second)).unwrap();
+        });
+        let (first, second) = receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("next() hung after the parser thread panicked");
+        assert!(first);
+        assert!(second.contains("panic-in-driver"), "{second}");
+        assert!(second.contains("parser thread stopped"), "{second}");
+        driver.close();
+    }
+
     /// Files whose index `i` is odd fail to parse on line `i`; even ones parse.
     fn jobs(dir: &Path, count: usize) -> Vec<Job> {
         (0..count)
@@ -591,6 +720,7 @@ mod tests {
                 std::fs::write(&path, source).unwrap();
                 Job {
                     path,
+                    source_type: None,
                     early_errors: false,
                 }
             })
@@ -627,6 +757,7 @@ mod tests {
             3,
             Job {
                 path: dir.path().join("missing.ts"),
+                source_type: None,
                 early_errors: false,
             },
         );

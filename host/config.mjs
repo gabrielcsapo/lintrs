@@ -104,13 +104,5 @@ export async function loadConfig(
     }
     rules.set(id, rule);
   }
-  return {
-    configs,
-    rules,
-    knownRules: [...knownRules],
-    root: dirname(entry),
-    // ESLint's default parser, which the configs use unless they name
-    // another: it reports early errors as parsing errors.
-    defaultParser: eslintRequire("espree"),
-  };
+  return { configs, rules, knownRules: [...knownRules], root: dirname(entry) };
 }

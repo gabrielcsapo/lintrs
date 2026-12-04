@@ -13,14 +13,17 @@ lintrs is experimental. It never falls back to ESLint: a failed run exits `2`.
   project-reference declarations; freshness isn't checked.
 - **Unsupported config**: see [Configuration](./configuration#not-supported).
 - **Parsing errors**: oxc parses every file, whatever `parser` the config
-  names. A file it rejects gets ESLint's fatal parsing error at oxc's
-  position, with oxc's message. Columns are one-based, as with ESLint's
-  default parser; typescript-eslint reports its parsing errors one column
-  lower. Early errors, such as a redeclared `let`, are parsing errors only
-  for files that use ESLint's default parser, which rejects them;
-  typescript-eslint's parser leaves them to rules. Files with no enabled
-  JavaScript rule (only native rules, or none) are not parsed by oxc and get
-  no parsing error.
+  names, as a module or a script as its `sourceType` says. A file it
+  rejects gets ESLint's fatal parsing error at oxc's position, with oxc's
+  message. Columns are one-based, as with ESLint's default parser;
+  typescript-eslint reports its parsing errors one column lower. Early
+  errors, such as a redeclared `let`, are parsing errors except under
+  typescript-eslint's parser, which leaves them to rules, as ESLint does.
+  oxc accepts JSX in every `.js` file and the latest syntax whatever the
+  `ecmaVersion`, where ESLint's default parser may reject the file.
+- **Files with no enabled JavaScript rule** (only native rules, or none) are
+  not parsed by oxc and get no parsing error. If one does not parse, its
+  directive comments are ignored.
 
 ## Native rules
 

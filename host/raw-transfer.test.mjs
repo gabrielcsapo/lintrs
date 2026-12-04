@@ -2,7 +2,14 @@
 // JS plugin runtime: what rules see, syntax errors, and cleanup.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -59,10 +66,16 @@ test("a file that does not parse gets ESLint's fatal parsing error, and the rest
     // Its inline configuration and directives do not apply.
     "directives.js":
       "/* eslint no-debugger: off */\n// eslint-disable-next-line no-debugger\ndebugger;\nconst = ;\n",
-    // An early error: ESLint's default parser rejects the file, while
-    // typescript-eslint's parses it and leaves it to rules.
+    // An early error: ESLint's default parser rejects the file, as does any
+    // other JavaScript parser (here espree behind a parser of its own),
+    // while typescript-eslint's parses it and leaves it to rules.
     "early.js": "let y;\nlet y;\ndebugger;\n",
+    "early.mjs": "let y;\nlet y;\ndebugger;\n",
     "early.ts": "let y;\nlet y;\ndebugger;\n",
+    // Sloppy-mode syntax parses where the configured sourceType is a
+    // script, and is a parsing error in a module.
+    "script.cjs": "with (o) {}\nvar n = 010;\ndebugger;\n",
+    "module.js": "with (o) {}\ndebugger;\n",
     // A hashbang after a BOM is valid: ESLint parses the text without it.
     "bom.js": "\uFEFF#!/usr/bin/env node\r\ndebugger;\r\n",
     "valid.ts": "debugger;\n",
@@ -74,9 +87,13 @@ test("a file that does not parse gets ESLint's fatal parsing error, and the rest
   writeFileSync(
     config,
     `import ts from 'typescript-eslint';
+import * as espree from 'espree';
+const wrapped = { meta: { name: 'wrapped-espree' }, parse: (code, options) => espree.parse(code, options) };
 export default [
   { files: ['**/*.ts'], languageOptions: { parser: ts.parser } },
-  { files: ['**/*.js', '**/*.ts'],
+  { files: ['**/*.mjs'], languageOptions: { parser: wrapped } },
+  { files: ['**/*.cjs'], languageOptions: { sourceType: 'script' } },
+  { files: ['**/*.js', '**/*.cjs', '**/*.mjs', '**/*.ts'],
     linterOptions: { reportUnusedDisableDirectives: 'error' },
     rules: { 'no-debugger': 'error', 'no-redeclare': 'error' } },
 ];
@@ -95,7 +112,14 @@ export default [
   const actual = Object.fromEntries(
     JSON.parse(result.stdout).map(file => [file.filePath, file]),
   );
-  const fatal = ["syntax.js", "syntax.ts", "directives.js", "early.js"];
+  const fatal = [
+    "syntax.js",
+    "syntax.ts",
+    "directives.js",
+    "early.js",
+    "early.mjs",
+    "module.js",
+  ];
   for (const name of Object.keys(sources)) {
     const file = join(dir, name);
     const { messages, suppressedMessages, errorCount, fatalErrorCount } =
@@ -138,11 +162,67 @@ export default [
       name,
     );
   }
-  assert.equal(
-    actual[join(dir, "early.js")].messages[0].message,
-    "Parsing error: Identifier `y` has already been declared",
-  );
+  for (const name of ["early.js", "early.mjs"])
+    assert.equal(
+      actual[join(dir, name)].messages[0].message,
+      "Parsing error: Identifier `y` has already been declared",
+    );
 });
+
+test("a file with a processor fails the run, parsing error or not", t => {
+  const dir = directory(t);
+  writeFileSync(join(dir, "broken.js"), "const = ;\n");
+  writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}\n');
+  const config = join(dir, "eslint.config.mjs");
+  writeFileSync(
+    config,
+    `export default [{ files: ['**/*.js'],
+  processor: { preprocess: text => [text], postprocess: messages => messages[0] },
+  rules: { 'no-debugger': 'error' } }];
+`,
+  );
+  const result = lint(config, [join(dir, "broken.js")]);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /Processors are not implemented/u);
+});
+
+// A native layout without the .node binding, such as a partial build, and a
+// binary with none next to it (as `cargo build` makes).
+const debugBinary = join(root, "target/debug/lintrs");
+test(
+  "JavaScript rules without the native binding fail with how to get it",
+  { skip: !existsSync(debugBinary) && "target/debug/lintrs missing" },
+  t => {
+    const dir = directory(t);
+    writeFileSync(join(dir, "file.js"), "debugger;\n");
+    writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}\n');
+    const config = join(dir, "eslint.config.mjs");
+    writeFileSync(
+      config,
+      "export default [{ files: ['**/*.js'], rules: { 'no-debugger': 'error' } }];\n",
+    );
+    const home = join(dir, "native");
+    mkdirSync(join(home, "lib"), { recursive: true });
+    writeFileSync(
+      join(
+        home,
+        "lib",
+        process.platform === "darwin" ? "liblintrs.dylib" : "liblintrs.so",
+      ),
+      "",
+    );
+    const env = { ...process.env, LINTRS_NATIVE_HOME: home };
+    delete env.LINTRS_IN_PROCESS_BINDING;
+    const result = spawnSync(
+      debugBinary,
+      ["-c", config, "-f", "json", join(dir, "file.js")],
+      { cwd: root, encoding: "utf8", timeout: 120_000, env },
+    );
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /need lintrs's native binding/u);
+    assert.match(result.stderr, /npm run build:native/u);
+  },
+);
 
 test("a failed run stops its parser, and the next run in the thread starts clean", t => {
   const dir = directory(t);

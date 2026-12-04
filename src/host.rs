@@ -226,12 +226,10 @@ fn finalize_file(file: HostFile, known_rules: &HashSet<String>) -> anyhow::Resul
         &file.directive_prefixes
     };
     let comments = if may_have_directives(&file.text, extra_prefixes) {
-        source_comments(&file.file_path, &file.text)?.with_context(|| {
-            format!(
-                "cannot finalize {}: Oxc rejected the source",
-                file.file_path.display()
-            )
-        })?
+        // Only files no JavaScript rule ran on can fail here (the others got
+        // their parsing error before): their native results stand, and
+        // without comments no directive applies to them.
+        source_comments(&file.file_path, &file.text)?.unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -459,6 +457,42 @@ mod tests {
                 assert!(super::finalize(serde_json::from_value(input).unwrap()).is_err());
             }
         }
+    }
+
+    /// A file only native rules ran on is not parsed by oxc before finalize;
+    /// if it does not parse, its results stand without directives.
+    #[test]
+    fn finalize_keeps_results_of_a_file_whose_comments_do_not_parse() {
+        let input = serde_json::json!({
+            "files": [{
+                "filePath": "native.ts",
+                "text": "// eslint-disable-next-line\nconst = ;\nvalue;\n",
+                "messages": [{
+                    "ruleId": "demo/rule",
+                    "severity": 2,
+                    "message": "native finding",
+                    "line": 3,
+                    "column": 1,
+                    "nodeType": null,
+                }],
+                "usedDeprecatedRules": [],
+                "skippedRules": [],
+                "noInlineConfig": false,
+                "reportUnusedDisableDirectives": 2,
+                "reportUnusedInlineConfigs": 0,
+            }],
+            "knownRules": ["demo/rule"],
+        });
+        let results = super::finalize(serde_json::from_value(input).unwrap()).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0]
+                .messages
+                .iter()
+                .map(|message| message.message.as_str())
+                .collect::<Vec<_>>(),
+            ["native finding"]
+        );
     }
 
     #[test]

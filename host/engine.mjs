@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
@@ -245,20 +245,24 @@ function normalizeVisitorFields(sourceCode, text) {
 let jsRuntime;
 async function loadJsRuntime() {
   if (jsRuntime !== undefined) return jsRuntime;
+  const missing = reason =>
+    new Error(
+      `JavaScript rules need lintrs's native binding (lib/liblintrs.node), ` +
+        `which npm installs and release archives include; in a checkout, ` +
+        `run npm run build:native. ${reason}`,
+    );
   let path = process.env.LINTRS_IN_PROCESS_BINDING;
   if (path === undefined)
     try {
       path = nativeBinding();
     } catch (cause) {
-      throw new Error(
-        `JavaScript rules need lintrs's native binding (lib/liblintrs.node): ${cause.message}`,
-        { cause },
-      );
+      throw missing(cause.message);
     }
   if (!isAbsolute(path))
     throw new Error(
       "LINTRS_IN_PROCESS_BINDING must name an absolute .node file",
     );
+  if (!existsSync(path)) throw missing(`${path} does not exist.`);
   const binding = require(path);
   if (typeof binding.rawParse !== "function")
     throw new Error(
@@ -278,16 +282,15 @@ async function loadJsRuntime() {
   return jsRuntime;
 }
 
-// ESLint's default parser reports early errors (a redeclared `let`, `break`
-// outside a loop, ...) as parsing errors; typescript-eslint's parser, like
-// most others, leaves them to rules. The check is ESLint's own (isEspree in
-// eslint/lib/languages/js).
-function reportsEarlyErrors(config, defaultParser) {
-  const parser = config.languageOptions?.parser;
+// JavaScript parsers (espree, ESLint's default, and the parsers built on it
+// or on Babel's) reject a file with an early error, such as a redeclared
+// `let` or `break` outside a loop, so ESLint reports a parsing error for it.
+// typescript-eslint's parser leaves them to TypeScript's checker and to
+// rules, so ESLint lints such a file.
+function reportsEarlyErrors(config) {
+  const name = config.languageOptions?.parser?.meta?.name;
   return (
-    parser === undefined ||
-    parser === defaultParser ||
-    parser?.[Symbol.for("eslint.RuleTester.parser")] === defaultParser
+    name !== "typescript-eslint/parser" && name !== "@typescript-eslint/parser"
   );
 }
 
@@ -364,7 +367,6 @@ export async function runHost({
     rules,
     knownRules,
     root,
-    defaultParser = eslintRequire("espree"),
   } = loadedConfig ?? (await loadConfig(configPath));
   let configs = baseConfigs;
   const files =
@@ -709,12 +711,29 @@ export async function runHost({
     );
   }
   const runtimeIds = [...registeredIds.keys()];
-  const lintFileBody = (filePath, bufferId, buffer) => {
+  // `parsed` is `[bufferId, buffer]`, or the file's parsing error as JSON.
+  const lintFileBody = (filePath, parsed) => {
     const config = configs.getConfig(filePath);
     if (config.processor !== undefined)
       throw new Error(
         `Processors are not implemented by the compatibility host: ${filePath}`,
       );
+    if (typeof parsed === "string") {
+      // ESLint reports a file its parser rejects and lints the rest.
+      const { message, line, column } = JSON.parse(parsed);
+      const failure = parseFailure(
+        filePath,
+        config,
+        rules,
+        `Parsing error: ${message}`,
+        { line, column },
+      );
+      lastFileBytes = failure.text.length;
+      output.push(failure);
+      services?.finish?.(filePath);
+      return;
+    }
+    const [bufferId, buffer] = parsed;
     current = { config, filePath, reports: [] };
     const order = new Map(
       Object.keys(config.rules ?? {}).map((id, index) => [id, index]),
@@ -870,35 +889,24 @@ export async function runHost({
     if (jsFiles.length > 0) {
       // Parsing starts at once, on a background thread, in this order; each
       // file's buffer is reused once the next one is taken.
+      // Each file parses as a module or a script as its configured
+      // `sourceType` says, as in ESLint.
       parser = binding.rawParse(
-        JSON.stringify(jsFiles),
-        jsFiles
-          .map(file =>
-            reportsEarlyErrors(configs.getConfig(file), defaultParser)
-              ? "1"
-              : "0",
-          )
-          .join(""),
+        JSON.stringify(
+          jsFiles.map(path => {
+            const config = configs.getConfig(path);
+            return {
+              path,
+              sourceType: config.languageOptions?.sourceType ?? null,
+              earlyErrors: reportsEarlyErrors(config),
+            };
+          }),
+        ),
       );
       for (const filePath of jsFiles) {
         const parsed = parser.next();
-        if (typeof parsed === "string") {
-          // ESLint reports a file its parser rejects and lints the rest.
-          const { message, line, column } = JSON.parse(parsed);
-          output.push(
-            parseFailure(
-              filePath,
-              configs.getConfig(filePath),
-              rules,
-              `Parsing error: ${message}`,
-              { line, column },
-            ),
-          );
-          services?.finish?.(filePath);
-          continue;
-        }
         try {
-          lintFile(filePath, parsed[0], parsed[1]);
+          lintFile(filePath, parsed);
         } catch (error) {
           failures.push(
             new Error(`${filePath}: ${String(error)}`, { cause: error }),
