@@ -78,7 +78,9 @@ host cannot reach the code it changes:
   builds the global variables from a per-globals list and resolves
   references in place; a rule's `options` is redefined on its context only
   when it changes; visitor keys (`Type:exit`, selectors) are parsed once,
-  and visit functions are sorted only when they are out of order.
+  attribute selectors compile to direct property checks instead of calling
+  into esquery on every node, `ScopeManager.acquire` avoids per-call closure
+  allocation, and visit functions are sorted only when they are out of order.
 
 Files in `build/` are lintrs's: the entry, the bundling script, the patch,
 and the pinned tool and dependency versions (`package.json`,

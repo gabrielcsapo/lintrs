@@ -125,6 +125,34 @@ diff --git a/vendor/oxlint-runtime/runtime.js b/vendor/oxlint-runtime/runtime.js
  		}
  		isES6() {
  			return true;
+@@ -13922,21 +13956,21 @@ var require_ScopeManager = /* @__PURE__ */ __commonJSMin(((exports) => {
+ 		*                If `inner` is `true` then this returns the innermost scope.
+ 		*/
+ 		acquire(node, inner = false) {
+-			function predicate(testScope) {
+-				if (testScope.type === scope_1.ScopeType.function && testScope.functionExpressionScope) return false;
+-				return true;
+-			}
+ 			const scopes = this.nodeToScope.get(node);
+ 			if (!scopes || scopes.length === 0) return null;
+ 			if (scopes.length === 1) return scopes[0];
+ 			if (inner) {
+ 				for (let i = scopes.length - 1; i >= 0; --i) {
+ 					const scope = scopes[i];
+-					if (predicate(scope)) return scope;
++					if (scope.type !== scope_1.ScopeType.function || !scope.functionExpressionScope) return scope;
+ 				}
+ 				return null;
+ 			}
+-			return scopes.find(predicate) ?? null;
++			for (let i = 0; i < scopes.length; ++i) {
++				const scope = scopes[i];
++				if (scope.type !== scope_1.ScopeType.function || !scope.functionExpressionScope) return scope;
++			}
++			return null;
+ 		}
+ 		/**
+ 		* Adds dynamically created globals to the global scope and resolve their references.
 @@ -17485,41 +17519,97 @@ function initTsScopeManager() {
  function addGlobals() {
  	const globalScope = tsScopeManager.scopes[0];
@@ -274,7 +302,117 @@ diff --git a/vendor/oxlint-runtime/runtime.js b/vendor/oxlint-runtime/runtime.js
  		function c(e) {
  			if (null == e) return function() {
  				return !0;
-@@ -32912,6 +33002,47 @@ for (let i = NON_LEAF_NODE_TYPES_COUNT; i !== 0; i--) enterExitObjectCache.push(
+@@ -32838,7 +32928,7 @@ function compileMatcher(selector) {
+ 		case "class": return (node) => {
+ 			return matchesSelectorClass(selector.name, node, EMPTY_ANCESTRY);
+ 		};
+-		case "attribute":
++		case "attribute": return compileAttributeMatcher(selector);
+ 		case "has": return (node) => {
+ 			return esqueryMatches(node, selector, EMPTY_ANCESTRY, ESQUERY_OPTIONS);
+ 		};
+@@ -32848,6 +32938,100 @@ function compileMatcher(selector) {
+ 		};
+ 	}
+ }
++function compileAttributeMatcher(selector) {
++	const keys = selector.name.split(".");
++	const len = keys.length;
++	let read;
++	if (len === 1) {
++		const k0 = keys[0];
++		read = (node) => node[k0];
++	} else if (len === 2) {
++		const k0 = keys[0], k1 = keys[1];
++		read = (node) => {
++			const v0 = node[k0];
++			return v0 == null ? v0 : v0[k1];
++		};
++	} else if (len === 3) {
++		const k0 = keys[0], k1 = keys[1], k2 = keys[2];
++		read = (node) => {
++			const v0 = node[k0];
++			if (v0 == null) return v0;
++			const v1 = v0[k1];
++			return v1 == null ? v1 : v1[k2];
++		};
++	} else {
++		read = (node) => {
++			let cur = node;
++			for (let i = 0; i < len; i++) {
++				if (cur == null) return cur;
++				cur = cur[keys[i]];
++			}
++			return cur;
++		};
++	}
++	switch (selector.operator) {
++		case void 0:
++			return (node) => read(node) != null;
++		case "=":
++			switch (selector.value.type) {
++				case "literal": {
++					const expected = `${selector.value.value}`;
++					return (node) => {
++						const v = read(node);
++						return typeof v === "string" ? v === expected : `${v}` === expected;
++					};
++				}
++				case "regexp": {
++					const re = selector.value.value;
++					return (node) => {
++						const v = read(node);
++						return typeof v === "string" && re.test(v);
++					};
++				}
++				case "type": {
++					const expected = selector.value.value;
++					return (node) => typeof read(node) === expected;
++				}
++			}
++			break;
++		case "!=":
++			switch (selector.value.type) {
++				case "literal": {
++					const expected = `${selector.value.value}`;
++					return (node) => {
++						const v = read(node);
++						return typeof v === "string" ? v !== expected : `${v}` !== expected;
++					};
++				}
++				case "regexp": {
++					const re = selector.value.value;
++					return (node) => !re.test(read(node));
++				}
++				case "type": {
++					const expected = selector.value.value;
++					return (node) => typeof read(node) !== expected;
++				}
++			}
++			break;
++		case "<=": {
++			const expected = selector.value.value;
++			return (node) => read(node) <= expected;
++		}
++		case "<": {
++			const expected = selector.value.value;
++			return (node) => read(node) < expected;
++		}
++		case ">=": {
++			const expected = selector.value.value;
++			return (node) => read(node) >= expected;
++		}
++		case ">": {
++			const expected = selector.value.value;
++			return (node) => read(node) > expected;
++		}
++	}
++	return (node) => esqueryMatches(node, selector, EMPTY_ANCESTRY, ESQUERY_OPTIONS);
++}
+ function isExpensive(selector) {
+ 	switch (selector.type) {
+ 		case "child":
+@@ -32912,6 +33096,47 @@ for (let i = NON_LEAF_NODE_TYPES_COUNT; i !== 0; i--) enterExitObjectCache.push(
  });
  const visitPropsCache = [];
  let visitPropsCacheNextIndex = 0;
@@ -322,7 +460,7 @@ diff --git a/vendor/oxlint-runtime/runtime.js b/vendor/oxlint-runtime/runtime.js
  /**
  * Add a visitor to compiled visitor.
  *
-@@ -32930,40 +33061,33 @@ function addVisitorToCompiled(visitor, timing) {
+@@ -32930,40 +33155,33 @@ function addVisitorToCompiled(visitor, timing) {
  		selectorStr: null
  	});
  	for (let i = 0; i < keysLen; i++) {
@@ -379,7 +517,7 @@ diff --git a/vendor/oxlint-runtime/runtime.js b/vendor/oxlint-runtime/runtime.js
  				}
  				continue;
  			}
-@@ -33073,6 +33197,12 @@ function resetCompiledVisitor() {
+@@ -33073,6 +33291,12 @@ function resetCompiledVisitor() {
  	}
  	activeNonLeafVisitorsCount = 0;
  }
@@ -392,7 +530,7 @@ diff --git a/vendor/oxlint-runtime/runtime.js b/vendor/oxlint-runtime/runtime.js
  /**
  * Merge array of visit functions into a single function, which calls each of input functions in turn.
  *
-@@ -33092,12 +33222,30 @@ function mergeVisitFns(visitProps) {
+@@ -33092,12 +33316,30 @@ function mergeVisitFns(visitProps) {
  	let mergedFn;
  	if (numVisitFns === 1) mergedFn = visitProps[0].fn;
  	else {
@@ -429,7 +567,7 @@ diff --git a/vendor/oxlint-runtime/runtime.js b/vendor/oxlint-runtime/runtime.js
  		while (mergers.length <= numVisitFns) mergers.push(null);
  		let merger = mergers[numVisitFns];
  		if (merger === null) merger = mergers[numVisitFns] = createMerger(numVisitFns, false);
-@@ -33325,8 +33473,12 @@ function lintFileImpl(filePath, bufferId, buffer, ruleIds, optionsIds, settingsJ
+@@ -33325,8 +33567,12 @@ function lintFileImpl(filePath, bufferId, buffer, ruleIds, optionsIds, settingsJ
  			timings.push(timing);
  		}
  		const optionsId = optionsIds[i];

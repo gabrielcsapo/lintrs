@@ -13956,21 +13956,21 @@ var require_ScopeManager = /* @__PURE__ */ __commonJSMin(((exports) => {
 		*                If `inner` is `true` then this returns the innermost scope.
 		*/
 		acquire(node, inner = false) {
-			function predicate(testScope) {
-				if (testScope.type === scope_1.ScopeType.function && testScope.functionExpressionScope) return false;
-				return true;
-			}
 			const scopes = this.nodeToScope.get(node);
 			if (!scopes || scopes.length === 0) return null;
 			if (scopes.length === 1) return scopes[0];
 			if (inner) {
 				for (let i = scopes.length - 1; i >= 0; --i) {
 					const scope = scopes[i];
-					if (predicate(scope)) return scope;
+					if (scope.type !== scope_1.ScopeType.function || !scope.functionExpressionScope) return scope;
 				}
 				return null;
 			}
-			return scopes.find(predicate) ?? null;
+			for (let i = 0; i < scopes.length; ++i) {
+				const scope = scopes[i];
+				if (scope.type !== scope_1.ScopeType.function || !scope.functionExpressionScope) return scope;
+			}
+			return null;
 		}
 		/**
 		* Adds dynamically created globals to the global scope and resolve their references.
@@ -32928,7 +32928,7 @@ function compileMatcher(selector) {
 		case "class": return (node) => {
 			return matchesSelectorClass(selector.name, node, EMPTY_ANCESTRY);
 		};
-		case "attribute":
+		case "attribute": return compileAttributeMatcher(selector);
 		case "has": return (node) => {
 			return esqueryMatches(node, selector, EMPTY_ANCESTRY, ESQUERY_OPTIONS);
 		};
@@ -32937,6 +32937,100 @@ function compileMatcher(selector) {
 			return esqueryMatches(node, selector, ancestry, ESQUERY_OPTIONS);
 		};
 	}
+}
+function compileAttributeMatcher(selector) {
+	const keys = selector.name.split(".");
+	const len = keys.length;
+	let read;
+	if (len === 1) {
+		const k0 = keys[0];
+		read = (node) => node[k0];
+	} else if (len === 2) {
+		const k0 = keys[0], k1 = keys[1];
+		read = (node) => {
+			const v0 = node[k0];
+			return v0 == null ? v0 : v0[k1];
+		};
+	} else if (len === 3) {
+		const k0 = keys[0], k1 = keys[1], k2 = keys[2];
+		read = (node) => {
+			const v0 = node[k0];
+			if (v0 == null) return v0;
+			const v1 = v0[k1];
+			return v1 == null ? v1 : v1[k2];
+		};
+	} else {
+		read = (node) => {
+			let cur = node;
+			for (let i = 0; i < len; i++) {
+				if (cur == null) return cur;
+				cur = cur[keys[i]];
+			}
+			return cur;
+		};
+	}
+	switch (selector.operator) {
+		case void 0:
+			return (node) => read(node) != null;
+		case "=":
+			switch (selector.value.type) {
+				case "literal": {
+					const expected = `${selector.value.value}`;
+					return (node) => {
+						const v = read(node);
+						return typeof v === "string" ? v === expected : `${v}` === expected;
+					};
+				}
+				case "regexp": {
+					const re = selector.value.value;
+					return (node) => {
+						const v = read(node);
+						return typeof v === "string" && re.test(v);
+					};
+				}
+				case "type": {
+					const expected = selector.value.value;
+					return (node) => typeof read(node) === expected;
+				}
+			}
+			break;
+		case "!=":
+			switch (selector.value.type) {
+				case "literal": {
+					const expected = `${selector.value.value}`;
+					return (node) => {
+						const v = read(node);
+						return typeof v === "string" ? v !== expected : `${v}` !== expected;
+					};
+				}
+				case "regexp": {
+					const re = selector.value.value;
+					return (node) => !re.test(read(node));
+				}
+				case "type": {
+					const expected = selector.value.value;
+					return (node) => typeof read(node) !== expected;
+				}
+			}
+			break;
+		case "<=": {
+			const expected = selector.value.value;
+			return (node) => read(node) <= expected;
+		}
+		case "<": {
+			const expected = selector.value.value;
+			return (node) => read(node) < expected;
+		}
+		case ">=": {
+			const expected = selector.value.value;
+			return (node) => read(node) >= expected;
+		}
+		case ">": {
+			const expected = selector.value.value;
+			return (node) => read(node) > expected;
+		}
+	}
+	return (node) => esqueryMatches(node, selector, EMPTY_ANCESTRY, ESQUERY_OPTIONS);
 }
 function isExpensive(selector) {
 	switch (selector.type) {

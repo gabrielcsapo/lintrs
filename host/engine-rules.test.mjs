@@ -603,3 +603,98 @@ test("each file gets a new rule context that keeps answering for its own file", 
     expected,
   );
 });
+
+test("compiled attribute selectors match ESLint across operators and nested paths", async t => {
+  const selectors = [
+    "FunctionDeclaration[async=true]",
+    "FunctionDeclaration[async!=true]",
+    "Identifier[name=/^foo/]",
+    "Identifier[name!=/^foo/]",
+    "Literal[value=type(number)]",
+    "Literal[value!=type(string)]",
+    "Literal[value=0]",
+    "Literal[value>1]",
+    "Literal[value>=2]",
+    "Literal[value<2]",
+    "Literal[value<=1]",
+    "CallExpression[callee.name='foo']",
+    "CallExpression[callee.object.name='a']",
+    "CallExpression[callee.object.object.name='root']",
+    "CallExpression[callee.property]",
+    "CallExpression[arguments.length=2]",
+    "CallExpression[arguments.length>=2]",
+    "VariableDeclarator[init]",
+  ];
+  const f = fixture(t, {
+    rules: {},
+    source: [
+      "async function fooBar(a, b) {",
+      "  const x = 0;",
+      "  const y = 1;",
+      "  const z = 2;",
+      "  const s = 'hi';",
+      "  let empty;",
+      "  foo(x, y);",
+      "  a.b(z);",
+      "  root.mid.leaf(s, x);",
+      "  return empty;",
+      "}",
+      "function plain() { return fooBar(1, 2); }",
+    ].join("\n"),
+    extraConfig: `{
+      plugins: { sel: { rules: { probe: { meta: { schema: [] }, create(context) {
+        const visitors = {};
+        for (const selector of ${JSON.stringify(selectors)}) {
+          visitors[selector] = node => {
+            context.report({ node, message: selector + '@' + node.range.join(':') });
+          };
+        }
+        return visitors;
+      } } } } },
+      rules: { 'sel/probe': 'warn' },
+    }`,
+  });
+  const { ESLint } = await import("eslint");
+  const eslint = new ESLint({ cwd: f.dir, overrideConfigFile: f.config });
+  const expected = (await eslint.lintFiles([f.file]))[0].messages
+    .map(message => message.message)
+    .sort();
+  const actual = run(f);
+  assert.equal(actual.status, 0, actual.stderr);
+  const actualMessages = JSON.parse(actual.stdout)[0]
+    .messages.map(message => message.message)
+    .sort();
+  assert.deepEqual(actualMessages, expected);
+});
+
+for (const [mode, typed, environment] of [
+  ["typed services", true, {}],
+  ["TIMING", false, { TIMING: "1" }],
+]) {
+  test(`unreachable code-path listeners receive the segment and node (${mode})`, async t => {
+    const f = fixture(t, {
+      typed,
+      rules: {},
+      source: "function f() {\n  return 1;\n  f();\n}\nexport { f };\n",
+      extraConfig: `{ plugins: { probe: { rules: { unreachable: {
+        meta: { schema: [], messages: { found: '{{type}} {{segment}}' } },
+        create(context) {
+          return {
+            onUnreachableCodePathSegmentStart(segment, node) {
+              context.report({ node, messageId: 'found',
+                data: { type: node.type, segment: typeof segment.id } });
+            },
+          };
+        },
+      } } } }, rules: { 'probe/unreachable': 'error' } }`,
+    });
+    const actual = run(f, [], environment);
+    assert.equal(actual.status, 1, actual.stderr);
+    const [result] = JSON.parse(actual.stdout);
+    assert.deepEqual(result, await oracle(f));
+    assert.deepEqual(
+      result.messages.map(message => message.message),
+      ["ExpressionStatement string"],
+    );
+  });
+}
