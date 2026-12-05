@@ -1105,6 +1105,55 @@ export default [{ files: ["**/*.ts"], plugins: { demo },
   );
 
   await t.test(
+    "--concurrency work-stealing handles mixed native/JS files and skips ruleFilter-excluded crates",
+    async t => {
+      const files = {};
+      for (let i = 0; i < 20; i++) {
+        const pad = "// pad\n".repeat(i * 4);
+        files[`src/f${String(i).padStart(2, "0")}.ts`] =
+          `${pad}export let value${i}: string = "s${i}";\n${i % 4 === 0 ? "debugger;\n" : ""}`;
+      }
+      const { dir, cache } = project(t, {
+        crates: true,
+        files,
+        config: ({
+          crateDir,
+        }) => `import { nativePlugin } from ${JSON.stringify(
+          `file://${join(root, "host/native/index.mjs")}`,
+        )};
+const demo = nativePlugin({ name: "demo", rules: ["value-is-string"], crate: ${JSON.stringify(crateDir)} });
+const filtered = nativePlugin({ name: "filtered", rules: ["missing"], crate: ${JSON.stringify(join(root, "does-not-exist"))} });
+export const ruleFilter = ({ ruleId }) => ruleId !== "filtered/missing";
+export default [
+  { files: ["src/f0*.ts"], plugins: { demo, filtered },
+    languageOptions: { parserOptions: { projectService: true } },
+    rules: { "demo/value-is-string": "error", "filtered/missing": "error", "no-debugger": "error" } },
+  { files: ["src/f1*.ts"], plugins: { demo, filtered },
+    languageOptions: { parserOptions: { projectService: true } },
+    rules: { "demo/value-is-string": "error", "filtered/missing": "error" } },
+];\n`,
+      });
+      const serial = run(dir, cache, [
+        "-f",
+        "json",
+        "--concurrency",
+        "off",
+        "src",
+      ]);
+      assert.equal(serial.status, 1, serial.stderr);
+      const parallel = run(dir, cache, [
+        "-f",
+        "json",
+        "--concurrency",
+        "2",
+        "src",
+      ]);
+      assert.equal(parallel.status, 1, parallel.stderr);
+      assert.deepEqual(JSON.parse(parallel.stdout), JSON.parse(serial.stdout));
+    },
+  );
+
+  await t.test(
     "rule crate with its own crates.io dependency builds and runs",
     async t => {
       const { dir, cache } = project(t, {

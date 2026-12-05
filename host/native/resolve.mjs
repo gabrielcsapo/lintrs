@@ -5,14 +5,19 @@ import { join, resolve } from "node:path";
 import { buildCrate, platformKey } from "./build.mjs";
 import { nativeAbi } from "./home.mjs";
 
+export function nativeLibraryKey(meta) {
+  return JSON.stringify([meta.root, meta.crate, meta.prebuilt]);
+}
+
 // Keep this cache local to a lint invocation so later jobs still observe edits.
 export function createNativeLibraryResolver(
   resolveLibrary = resolveNativeLibrary,
+  preResolved,
 ) {
-  const libraries = new Map();
+  const libraries =
+    preResolved === undefined ? new Map() : new Map(preResolved);
   return meta => {
-    const { root, crate, prebuilt } = meta;
-    const key = JSON.stringify([root, crate, prebuilt]);
+    const key = nativeLibraryKey(meta);
     if (!libraries.has(key)) libraries.set(key, resolveLibrary(meta));
     return libraries.get(key);
   };
