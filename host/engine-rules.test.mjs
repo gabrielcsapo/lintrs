@@ -666,3 +666,35 @@ test("compiled attribute selectors match ESLint across operators and nested path
     .sort();
   assert.deepEqual(actualMessages, expected);
 });
+
+for (const [mode, typed, environment] of [
+  ["typed services", true, {}],
+  ["TIMING", false, { TIMING: "1" }],
+]) {
+  test(`unreachable code-path listeners receive the segment and node (${mode})`, async t => {
+    const f = fixture(t, {
+      typed,
+      rules: {},
+      source: "function f() {\n  return 1;\n  f();\n}\nexport { f };\n",
+      extraConfig: `{ plugins: { probe: { rules: { unreachable: {
+        meta: { schema: [], messages: { found: '{{type}} {{segment}}' } },
+        create(context) {
+          return {
+            onUnreachableCodePathSegmentStart(segment, node) {
+              context.report({ node, messageId: 'found',
+                data: { type: node.type, segment: typeof segment.id } });
+            },
+          };
+        },
+      } } } }, rules: { 'probe/unreachable': 'error' } }`,
+    });
+    const actual = run(f, [], environment);
+    assert.equal(actual.status, 1, actual.stderr);
+    const [result] = JSON.parse(actual.stdout);
+    assert.deepEqual(result, await oracle(f));
+    assert.deepEqual(
+      result.messages.map(message => message.message),
+      ["ExpressionStatement string"],
+    );
+  });
+}

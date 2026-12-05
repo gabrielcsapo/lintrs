@@ -367,6 +367,11 @@ export function selectFiles(paths, configs, { allowEmpty = false } = {}) {
   return files;
 }
 
+// ESLint's code-path events (onCodePathStart, onCodePathSegmentLoop,
+// onUnreachableCodePathSegmentStart, ...) pass more than a node, so their
+// wrappers forward every argument; no AST selector starts with on + capital.
+const CODE_PATH_EVENT = /^on[A-Z]/u;
+
 export async function runHost({
   configPath,
   paths,
@@ -713,7 +718,7 @@ export async function runHost({
             wrapped[selector] = listener;
             continue;
           }
-          const isCodePath = selector.startsWith("onCodePath");
+          const isCodePath = CODE_PATH_EVENT.test(selector);
           wrapped[selector] = isCodePath
             ? function (...args) {
                 const previous = enterRule(id);
@@ -746,7 +751,7 @@ export async function runHost({
           wrapped[selector] = listener;
           continue;
         }
-        const isCodePath = selector.startsWith("onCodePath");
+        const isCodePath = CODE_PATH_EVENT.test(selector);
         wrapped[selector] = isCodePath
           ? function (...args) {
               return within(() => listener.apply(this, args));
