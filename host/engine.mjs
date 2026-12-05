@@ -8,6 +8,7 @@ import { nativeBinding } from "./native/home.mjs";
 import { loadConfig } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
+import { createNativeLibraryResolver } from "./native/resolve.mjs";
 import { createGraphQLHost } from "./graphql.mjs";
 import {
   directivePrefixes,
@@ -386,6 +387,7 @@ export async function runHost({
   keepSource = true,
   isAborted,
   sharedProjects,
+  resolvedNativeLibraries,
 }) {
   const profile = profiler();
   const {
@@ -763,7 +765,17 @@ export async function runHost({
       return wrapped;
     };
   }
-  const nativeSpecsFor = createNativeRulePreparer(nativeRules);
+  const nativeSpecsFor = createNativeRulePreparer(
+    nativeRules,
+    resolvedNativeLibraries === undefined
+      ? undefined
+      : {
+          resolveLibrary: createNativeLibraryResolver(
+            undefined,
+            resolvedNativeLibraries,
+          ),
+        },
+  );
   const nativePayloads = new WeakMap();
   const nativeMessagesFor = (filePath, config, position, jsSkipped) => {
     const { specs, libraries } = nativeSpecsFor(config);
@@ -1192,6 +1204,32 @@ export async function runHost({
       services?.close?.();
     }
   };
+  const lintNativeOnly = filePath => {
+    const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
+    const cached = finalizeConfigFor(config);
+    const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
+    const messages = nativeMessagesFor(
+      filePath,
+      config,
+      lazyPositions(text),
+      true,
+    );
+    messages.sort((a, b) => a.line - b.line || a.column - b.column);
+    emit({
+      filePath,
+      text: finalizeText(text, messages, cached.prefixes, keepSource),
+      messages,
+      usedDeprecatedRules: cached.usedDeprecatedRules,
+      noInlineConfig: cached.noInlineConfig,
+      handledInlineGlobals: cached.handledInlineGlobals,
+      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      skippedRules: cached.skippedRules,
+      directivePrefixes: cached.prefixes,
+    });
+    services?.finish?.(filePath);
+    if (dynamic) fileConfigs.delete(filePath);
+  };
   try {
     if (dynamic) {
       const ensureTypedServices = async () => {
@@ -1225,6 +1263,7 @@ export async function runHost({
         }
       const pendingJs = [];
       let pendingHead = 0;
+      let pendingNativeHead = 0;
       let streamingParser = false;
       let exhausted = false;
       const claimBatch = async () => {
@@ -1257,6 +1296,22 @@ export async function runHost({
             if (overridden !== undefined) config = overridden;
           }
           config = filter(config);
+          if (requireNative) {
+            const unsupported = new Set();
+            for (const [id, setting] of Object.entries(config.rules ?? {})) {
+              const severity = setting[0] ?? 0;
+              if (severity === 0) continue;
+              if (
+                file.endsWith(".graphql") ||
+                rules.get(id)?.meta?.lintrs?.native !== true
+              )
+                unsupported.add(id);
+            }
+            if (unsupported.size > 0)
+              throw new Error(
+                `--require-native cannot run ${unsupported.size} rule(s):\n${[...unsupported].sort().join("\n")}`,
+              );
+          }
           fileConfigs.set(file, config);
           if (file.endsWith(".graphql")) {
             graphqlFiles.push(file);
@@ -1333,7 +1388,11 @@ export async function runHost({
           aborted = true;
           break;
         }
-        while (pendingJs.length - pendingHead <= 1 && !exhausted) {
+        while (
+          pendingJs.length - pendingHead <= 1 &&
+          pendingNativeHead >= nativeOnlyFiles.length &&
+          !exhausted
+        ) {
           const got = await claimBatch();
           if (!got) {
             exhausted = true;
@@ -1347,23 +1406,42 @@ export async function runHost({
           aborted = true;
           break;
         }
-        if (pendingHead >= pendingJs.length) break;
-        const filePath = pendingJs[pendingHead++];
-        if (pendingHead === pendingJs.length) {
-          pendingJs.length = 0;
-          pendingHead = 0;
+        if (pendingHead < pendingJs.length) {
+          const filePath = pendingJs[pendingHead++];
+          if (pendingHead === pendingJs.length) {
+            pendingJs.length = 0;
+            pendingHead = 0;
+          }
+          const parsed = parser.next();
+          try {
+            lintFile(filePath, parsed);
+          } catch (error) {
+            failures.push(
+              new Error(`${filePath}: ${String(error)}`, { cause: error }),
+            );
+          } finally {
+            fileConfigs.delete(filePath);
+          }
+          if (failures.length > 0) break;
+        } else if (pendingNativeHead < nativeOnlyFiles.length) {
+          const filePath = nativeOnlyFiles[pendingNativeHead++];
+          if (pendingNativeHead === nativeOnlyFiles.length) {
+            nativeOnlyFiles.length = 0;
+            pendingNativeHead = 0;
+          }
+          try {
+            lintNativeOnly(filePath);
+          } catch (error) {
+            failures.push(
+              new Error(`${filePath}: ${String(error)}`, { cause: error }),
+            );
+          } finally {
+            fileConfigs.delete(filePath);
+          }
+          if (failures.length > 0) break;
+        } else {
+          break;
         }
-        const parsed = parser.next();
-        try {
-          lintFile(filePath, parsed);
-        } catch (error) {
-          failures.push(
-            new Error(`${filePath}: ${String(error)}`, { cause: error }),
-          );
-        } finally {
-          fileConfigs.delete(filePath);
-        }
-        if (failures.length > 0) break;
       }
     } else if (jsFiles.length > 0) {
       // Parsing starts at once, on a background thread, in this order; each
@@ -1429,30 +1507,7 @@ export async function runHost({
   }
   try {
     for (const filePath of nativeOnlyFiles) {
-      const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
-      const cached = finalizeConfigFor(config);
-      const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
-      const messages = nativeMessagesFor(
-        filePath,
-        config,
-        lazyPositions(text),
-        true,
-      );
-      messages.sort((a, b) => a.line - b.line || a.column - b.column);
-      emit({
-        filePath,
-        text: finalizeText(text, messages, cached.prefixes, keepSource),
-        messages,
-        usedDeprecatedRules: cached.usedDeprecatedRules,
-        noInlineConfig: cached.noInlineConfig,
-        handledInlineGlobals: cached.handledInlineGlobals,
-        reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-        reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-        skippedRules: cached.skippedRules,
-        directivePrefixes: cached.prefixes,
-      });
-      services?.finish?.(filePath);
-      if (dynamic) fileConfigs.delete(filePath);
+      lintNativeOnly(filePath);
     }
   } finally {
     closeServices();
