@@ -57,6 +57,10 @@ export class Client {
     this.hasFastPaths =
       this.nativeMethods !== undefined &&
       typeof this.session.fastLocations === "function";
+    this.hasFastNativeRules =
+      this.nativeMethods?.has("lintrsRunNativeRules") === true &&
+      typeof this.session.registerNativeRuleSet === "function" &&
+      typeof this.session.fastRunNativeRules === "function";
     this.timing = options.collectTiming ? new TimingCollector() : undefined;
     this.nativeStats = options.collectTiming ? {} : undefined;
     this.maxResponseBytesPerPage = options.maxResponseBytesPerPage;
@@ -444,6 +448,23 @@ export class Client {
       return this.session.fastSignaturesOfType(snapshot, project, typeId, kind);
     return this.direct("getSignaturesOfType", () =>
       this.session.fastSignaturesOfType(snapshot, project, typeId, kind),
+    );
+  }
+
+  registerNativeRuleSet(libraries, rules) {
+    return this.session.registerNativeRuleSet(libraries, rules);
+  }
+
+  fastRunNativeRules(snapshot, project, file, ruleSetId) {
+    if (this.timing === undefined && this.nativeStats === undefined)
+      return this.session.fastRunNativeRules(
+        snapshot,
+        project,
+        file,
+        ruleSetId,
+      );
+    return this.direct("lintrsRunNativeRules", () =>
+      this.session.fastRunNativeRules(snapshot, project, file, ruleSetId),
     );
   }
 

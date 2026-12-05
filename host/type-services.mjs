@@ -270,6 +270,7 @@ export async function createTypeServices({
       fastPropertyOfType: "getPropertyOfType",
       fastContextualTypeForArgument: "getContextualTypeForArgument",
       fastSignaturesOfType: "getSignaturesOfType",
+      fastRunNativeRules: "lintrsRunNativeRules",
     };
     for (const name of [
       "request",
@@ -283,6 +284,7 @@ export async function createTypeServices({
       "fastPropertyOfType",
       "fastContextualTypeForArgument",
       "fastSignaturesOfType",
+      "fastRunNativeRules",
     ]) {
       const method = api.client[name];
       if (typeof method !== "function") continue;
@@ -636,6 +638,20 @@ export async function createTypeServices({
     remaining.set(project, count);
     if (count === 0) disposeProject(project);
   };
+  const nativeRuleSetByRef = new WeakMap();
+  const nativeRuleSetByKey = new Map();
+  const resolveNativeRuleSetId = (libraries, rules) => {
+    let id = nativeRuleSetByRef.get(rules);
+    if (id !== undefined) return id;
+    const key = JSON.stringify([libraries, rules]);
+    id = nativeRuleSetByKey.get(key);
+    if (id === undefined) {
+      id = api.client.registerNativeRuleSet(libraries, rules);
+      nativeRuleSetByKey.set(key, id);
+    }
+    nativeRuleSetByRef.set(rules, id);
+    return id;
+  };
   services.runNative = (file, { libraries, rules, jsSkipped, config }) => {
     const projectPath = dynamic
       ? resolveProject(file, config)
@@ -656,20 +672,28 @@ export async function createTypeServices({
         file,
         names: entry.project.program.getSourceFileNames?.(),
       });
-    const start = performance.now();
-    const diagnostics = api.client.apiRequest("lintrsRunNativeRules", {
-      snapshot: entry.snapshot.id,
-      project: entry.project.id,
-      file,
-      libraries,
-      rules,
-    });
-    nativeRuns.push({
-      file,
-      rules: rules.length,
-      jsSkipped: jsSkipped === true,
-      durationMs: performance.now() - start,
-    });
+    const start = profilePath !== undefined ? performance.now() : 0;
+    const diagnostics = api.client.hasFastNativeRules
+      ? (api.client.fastRunNativeRules(
+          entry.snapshot.id,
+          entry.project.id,
+          file,
+          resolveNativeRuleSetId(libraries, rules),
+        ) ?? [])
+      : api.client.apiRequest("lintrsRunNativeRules", {
+          snapshot: entry.snapshot.id,
+          project: entry.project.id,
+          file,
+          libraries,
+          rules,
+        });
+    if (profilePath !== undefined)
+      nativeRuns.push({
+        file,
+        rules: rules.length,
+        jsSkipped: jsSkipped === true,
+        durationMs: performance.now() - start,
+      });
     return diagnostics;
   };
   // typescript-eslint fails to parse a project-service file that its tsconfig

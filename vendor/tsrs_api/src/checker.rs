@@ -491,6 +491,143 @@ pub(crate) fn lintrs_object_property(
     }
 }
 
+fn native_diagnostics_to_value(
+    diagnostics: Vec<crate::native_rules::LintrsNativeDiagnostic>,
+) -> Value {
+    Value::Array(
+        diagnostics
+            .into_iter()
+            .map(|diagnostic| {
+                let mut o = json::Obj::new();
+                o.str_nonempty("ruleId", &diagnostic.rule_id);
+                o.str_nonempty("message", &diagnostic.message);
+                if let Some(id) = diagnostic.message_id {
+                    o.str_nonempty("messageId", &id);
+                }
+                if let Some(node_type) = diagnostic.node_type {
+                    o.str_nonempty("nodeType", &node_type);
+                }
+                if let Some(location) = diagnostic.location {
+                    let position = |value: crate::native_rules::LintrsNativePosition| {
+                        let mut p = json::Obj::new();
+                        p.num("line", value.line as f64);
+                        p.num("column", value.column as f64);
+                        p.build()
+                    };
+                    let mut loc = json::Obj::new();
+                    loc.set("start", position(location.start));
+                    if let Some(end) = location.end {
+                        loc.set("end", position(end));
+                    }
+                    o.set("loc", loc.build());
+                }
+                o.num("pos", diagnostic.pos as f64);
+                o.num("end", diagnostic.end as f64);
+                if let Some(fix) = diagnostic.fix {
+                    let mut f = json::Obj::new();
+                    f.num("pos", fix.pos as f64);
+                    f.num("end", fix.end as f64);
+                    if let Some(units) = fix.text_utf16 {
+                        f.set(
+                            "textUtf16",
+                            Value::Array(
+                                units
+                                    .into_iter()
+                                    .map(|unit| Value::Number(f64::from(unit)))
+                                    .collect(),
+                            ),
+                        );
+                    } else {
+                        f.set("text", Value::String(fix.text));
+                    }
+                    o.set("fix", f.build());
+                }
+                if !diagnostic.suggestions.is_empty() {
+                    o.set(
+                        "suggestions",
+                        Value::Array(
+                            diagnostic
+                                .suggestions
+                                .into_iter()
+                                .map(|suggestion| {
+                                    let mut o = json::Obj::new();
+                                    o.str_nonempty("desc", &suggestion.desc);
+                                    if let Some(message_id) = suggestion.message_id {
+                                        o.set("messageId", Value::String(message_id));
+                                    }
+                                    if let Some(data) = suggestion.data {
+                                        o.set("data", data);
+                                    }
+                                    let mut f = json::Obj::new();
+                                    f.num("pos", suggestion.fix.pos as f64);
+                                    f.num("end", suggestion.fix.end as f64);
+                                    if let Some(units) = suggestion.fix.text_utf16 {
+                                        f.set(
+                                            "textUtf16",
+                                            Value::Array(
+                                                units
+                                                    .into_iter()
+                                                    .map(|unit| Value::Number(f64::from(unit)))
+                                                    .collect(),
+                                            ),
+                                        );
+                                    } else {
+                                        f.set("text", Value::String(suggestion.fix.text));
+                                    }
+                                    o.set("fix", f.build());
+                                    o.build()
+                                })
+                                .collect(),
+                        ),
+                    );
+                }
+                o.build()
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn lintrs_fast_run_native_rules(
+    session: &Session,
+    snapshot: u64,
+    project: &str,
+    file: &str,
+    rule_set_id: u32,
+) -> ApiResult<Value> {
+    use crate::native_rules::{LintrsNativeCall, prepared_native_rules_runner};
+    let host = SessionHost { session };
+    let mut s = setup::Setup::new(&host, snapshot, project).map_err(to_api_error)?;
+    let source_file = s
+        .program
+        .get_source_file_by_path(&s.program.to_path(file))
+        .ok_or_else(|| {
+            ApiError::client("the file is not included in a TypeScript project")
+        })?;
+    let runner = prepared_native_rules_runner()
+        .ok_or_else(|| ApiError::client("the native rules runner is not registered"))?;
+    let program = s.program;
+    let state = s
+        .sd
+        .scope
+        .registry
+        .native_rule_state(&s.sd.project, s.checker_id)
+        .map_err(to_api_error)?;
+    let mut call = LintrsNativeCall {
+        checker: s.c(),
+        program,
+        source_file,
+        state,
+    };
+    // SAFETY: the runner is the one lintrs registers (lintrs::native::run_prepared).
+    // `call` borrows the checker `s` holds exclusively for the whole call.
+    let diagnostics = unsafe { runner(&mut call, rule_set_id) }
+        .map_err(|error| ApiError::client(format!("native rules: {error}")))?;
+    if diagnostics.is_empty() {
+        return Ok(Value::Null);
+    }
+    Ok(native_diagnostics_to_value(diagnostics))
+}
+
 pub(crate) fn lintrs_run_native_rules(
     host: &dyn CheckerHost,
     p: &params::Params,
@@ -555,77 +692,7 @@ pub(crate) fn lintrs_run_native_rules(
     // borrows the checker `s` holds exclusively for the whole call.
     let diagnostics = unsafe { runner(&mut call, &specs, &libraries) }
         .map_err(|error| CheckerError::client(format!("native rules: {error}")))?;
-    Ok(Value::Array(
-        diagnostics
-            .into_iter()
-            .map(|diagnostic| {
-                let mut o = json::Obj::new();
-                o.str_nonempty("ruleId", &diagnostic.rule_id);
-                o.str_nonempty("message", &diagnostic.message);
-                if let Some(id) = diagnostic.message_id {
-                    o.str_nonempty("messageId", &id);
-                }
-                if let Some(node_type) = diagnostic.node_type {
-                    o.str_nonempty("nodeType", &node_type);
-                }
-                if let Some(location) = diagnostic.location {
-                    let position = |value: crate::native_rules::LintrsNativePosition| {
-                        let mut p = json::Obj::new();
-                        p.num("line", value.line as f64);
-                        p.num("column", value.column as f64);
-                        p.build()
-                    };
-                    let mut loc = json::Obj::new();
-                    loc.set("start", position(location.start));
-                    if let Some(end) = location.end {
-                        loc.set("end", position(end));
-                    }
-                    o.set("loc", loc.build());
-                }
-                o.num("pos", diagnostic.pos as f64);
-                o.num("end", diagnostic.end as f64);
-                if let Some(fix) = diagnostic.fix {
-                    let mut f = json::Obj::new();
-                    f.num("pos", fix.pos as f64);
-                    f.num("end", fix.end as f64);
-                    if let Some(units) = fix.text_utf16 {
-                        f.set("textUtf16", Value::Array(units.into_iter().map(|unit| Value::Number(f64::from(unit))).collect()));
-                    } else { f.set("text", Value::String(fix.text)); }
-                    o.set("fix", f.build());
-                }
-                if !diagnostic.suggestions.is_empty() {
-                    o.set(
-                        "suggestions",
-                        Value::Array(
-                            diagnostic
-                                .suggestions
-                                .into_iter()
-                                .map(|suggestion| {
-                                    let mut o = json::Obj::new();
-                                    o.str_nonempty("desc", &suggestion.desc);
-                                    if let Some(message_id) = suggestion.message_id {
-                                        o.set("messageId", Value::String(message_id));
-                                    }
-                                    if let Some(data) = suggestion.data {
-                                        o.set("data", data);
-                                    }
-                                    let mut f = json::Obj::new();
-                                    f.num("pos", suggestion.fix.pos as f64);
-                                    f.num("end", suggestion.fix.end as f64);
-                                    if let Some(units) = suggestion.fix.text_utf16 {
-                                        f.set("textUtf16", Value::Array(units.into_iter().map(|unit| Value::Number(f64::from(unit))).collect()));
-                                    } else { f.set("text", Value::String(suggestion.fix.text)); }
-                                    o.set("fix", f.build());
-                                    o.build()
-                                })
-                                .collect(),
-                        ),
-                    );
-                }
-                o.build()
-            })
-            .collect(),
-    ))
+    Ok(native_diagnostics_to_value(diagnostics))
 }
 
 pub(crate) fn lintrs_fast_locations(
