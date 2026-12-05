@@ -423,8 +423,18 @@ struct PreparedRuleSet {
     rules: Vec<PreparedRule>,
 }
 
+/// Every distinct prepared set, with its id by content: hosts register one
+/// per config, and a long-lived process (repeated runs, inline options)
+/// reuses an equal set instead of growing the registry.
 #[cfg(feature = "typed-native")]
-static PREPARED_RULE_SETS: OnceLock<Mutex<Vec<Arc<PreparedRuleSet>>>> = OnceLock::new();
+#[derive(Default)]
+struct PreparedRuleSets {
+    sets: Vec<Arc<PreparedRuleSet>>,
+    by_key: std::collections::HashMap<String, u32>,
+}
+
+#[cfg(feature = "typed-native")]
+static PREPARED_RULE_SETS: OnceLock<Mutex<PreparedRuleSets>> = OnceLock::new();
 
 #[cfg(feature = "typed-native")]
 const KIND_COUNT: usize = Kind::Count as usize + 1;
@@ -542,11 +552,26 @@ pub(crate) fn register_rule_set(
     libraries: &[String],
     specs: &[tsrs_api::native_rules::LintrsNativeRuleSpec],
 ) -> Result<u32, String> {
+    let mut entries = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let options = tsrs_core::json::marshal(&spec.options)?;
+        entries.push((&spec.name, &spec.id, &spec.library, options));
+    }
+    let key = serde_json::to_string(&(libraries, entries)).map_err(|error| error.to_string())?;
+    let registry = PREPARED_RULE_SETS.get_or_init(Default::default);
+    if let Some(&id) = registry.lock().unwrap().by_key.get(&key) {
+        return Ok(id);
+    }
     let prepared = unsafe { prepare_rule_set(specs, libraries)? };
-    let sets = PREPARED_RULE_SETS.get_or_init(|| Mutex::new(Vec::new()));
-    let mut sets = sets.lock().unwrap();
-    let id = u32::try_from(sets.len()).map_err(|_| "too many native rule sets".to_string())?;
-    sets.push(Arc::new(prepared));
+    let mut registry = registry.lock().unwrap();
+    // Another thread may have registered the same set meanwhile.
+    if let Some(&id) = registry.by_key.get(&key) {
+        return Ok(id);
+    }
+    let id =
+        u32::try_from(registry.sets.len()).map_err(|_| "too many native rule sets".to_string())?;
+    registry.sets.push(Arc::new(prepared));
+    registry.by_key.insert(key, id);
     Ok(id)
 }
 
@@ -738,7 +763,8 @@ unsafe fn run_prepared(
             .ok_or_else(|| format!("unknown native rule set {rule_set_id}"))?;
         let sets = sets.lock().unwrap();
         Arc::clone(
-            sets.get(rule_set_id as usize)
+            sets.sets
+                .get(rule_set_id as usize)
                 .ok_or_else(|| format!("unknown native rule set {rule_set_id}"))?,
         )
     };

@@ -1416,6 +1416,36 @@ export default [{files:["*.ts"],plugins:{demo},languageOptions:{parserOptions:{p
           session.fastRunNativeRules(snapshot, projectId, cleanFile, 999_999),
         /unknown native rule set/u,
       );
+      // Equal sets share an id, so repeated runs don't grow the registry;
+      // different options get their own.
+      assert.equal(
+        session.registerNativeRuleSet(
+          [libName],
+          rules.map(rule => ({ ...rule, options: { ...rule.options } })),
+        ),
+        ruleSetId,
+      );
+      assert.notEqual(
+        session.registerNativeRuleSet(libraries, [
+          { ...rules[0], options: { match: "other", replacement: "x" } },
+        ]),
+        ruleSetId,
+      );
+      // As lintrsRunNativeRules: a library is a string or omitted.
+      assert.throws(
+        () =>
+          session.registerNativeRuleSet(libraries, [
+            { ...rules[0], library: null },
+          ]),
+        /rule library must be a string/u,
+      );
+      assert.throws(
+        () =>
+          session.registerNativeRuleSet(libraries, [
+            { ...rules[0], name: "missing-rule" },
+          ]),
+        /^Error: native rules: /u,
+      );
     } finally {
       session.close();
     }

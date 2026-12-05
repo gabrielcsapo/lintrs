@@ -1070,8 +1070,9 @@ unsafe extern "C" fn register_native_rule_set(env: Env, info: CallbackInfo) -> V
             let Some(Json::String(id)) = fields.swap_remove("id") else {
                 return Err("rule id must be a string".to_owned());
             };
+            // As `lintrsRunNativeRules`: omitted means unambiguous by name.
             let library = match fields.swap_remove("library") {
-                None | Some(Json::Null) => None,
+                None => None,
                 Some(Json::String(library)) => Some(library),
                 _ => return Err("rule library must be a string".to_owned()),
             };
@@ -1083,7 +1084,8 @@ unsafe extern "C" fn register_native_rule_set(env: Env, info: CallbackInfo) -> V
                 options,
             });
         }
-        let id = crate::native::register_rule_set(&libraries, &specs)?;
+        let id = crate::native::register_rule_set(&libraries, &specs)
+            .map_err(|error| format!("native rules: {error}"))?;
         let mut result = ptr::null_mut();
         checked(unsafe { napi_create_uint32(env, id, &mut result) })?;
         Ok(result)
