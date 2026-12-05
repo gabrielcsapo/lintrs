@@ -1,5 +1,5 @@
-diff --git a/tmp/unpatched-runtime.js b/vendor/oxlint-runtime/runtime.js
---- a/tmp/unpatched-runtime.js
+diff --git a/vendor/oxlint-runtime/runtime.js b/vendor/oxlint-runtime/runtime.js
+--- a/vendor/oxlint-runtime/runtime.js
 +++ b/vendor/oxlint-runtime/runtime.js
 @@ -3,6 +3,7 @@
  // Upstream: https://github.com/oxc-project/oxc oxlint_v1.96.0 (0601085d91bc88dc2427cac98de5947d074a9ca7), MIT (LICENSE).
