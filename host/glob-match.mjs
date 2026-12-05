@@ -6,6 +6,8 @@ const ESCAPE_REGEX = /[.*+?^${}()|[\]\\]/gu;
  * syntax outside comma alternation (e.g. `{1..5}` ranges or single-item `{a}`).
  */
 export function expandBraces(pattern, maxBranches = 64) {
+  // minimatch's brace expansion leaves `${...}` literal; don't expand it.
+  if (pattern.includes("${")) return null;
   let depth = 0;
   let start = -1;
   let end = -1;
@@ -114,9 +116,11 @@ function compileSimpleBranch(pattern) {
  * to `Minimatch`.
  */
 export function compileFastGlob(pattern) {
+  // A leading `#` makes the pattern a minimatch comment, matching nothing.
   if (
     typeof pattern !== "string" ||
     pattern.startsWith("!") ||
+    pattern.startsWith("#") ||
     pattern.includes("\\")
   )
     return null;

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { compileFastGlob } from "./glob-match.mjs";
@@ -27,16 +28,35 @@ function internals(eslintRequire) {
       typeof flatConfigSchema?.rules?.merge === "function"
     ) {
       let Minimatch;
+      let version;
       try {
-        const caRequire = createRequire(
-          eslintRequire.resolve("@eslint/config-array"),
-        );
-        ({ Minimatch } = caRequire("minimatch"));
+        const entry = eslintRequire.resolve("@eslint/config-array");
+        ({ Minimatch } = createRequire(entry)("minimatch"));
+        version = packageVersion(entry, "@eslint/config-array");
       } catch {}
-      return { ConfigArray, ConfigArraySymbol, flatConfigSchema, Minimatch };
+      return {
+        ConfigArray,
+        ConfigArraySymbol,
+        flatConfigSchema,
+        Minimatch,
+        version,
+      };
     }
   } catch {}
   return undefined;
+}
+
+/** The version of the package `name` that contains the file `entry`. */
+function packageVersion(entry, name) {
+  for (let dir = path.dirname(entry); ; dir = path.dirname(dir)) {
+    try {
+      const manifest = JSON.parse(
+        readFileSync(path.join(dir, "package.json"), "utf8"),
+      );
+      if (manifest.name === name) return manifest.version;
+    } catch {}
+    if (path.dirname(dir) === dir) return undefined;
+  }
 }
 
 function toRelativePath(fileOrDirPath, namespacedBasePath) {
@@ -79,10 +99,20 @@ export function configArrayClass(eslintRequire) {
   const { FlatConfigArray } = eslintRequire("./config/flat-config-array.js");
   const found = internals(eslintRequire);
   if (found === undefined) return FlatConfigArray;
-  const { ConfigArray, ConfigArraySymbol, flatConfigSchema, Minimatch } = found;
+  const {
+    ConfigArray,
+    ConfigArraySymbol,
+    flatConfigSchema,
+    Minimatch,
+    version,
+  } = found;
   const rulesSchema = flatConfigSchema.rules;
 
+  // The fast matcher mirrors @eslint/config-array 0.21's matching (e.g. its
+  // universal-pattern rule, which 0.19 lacks `^!` in); other versions keep
+  // the stock matching.
   const canFastMatch =
+    /^0\.21\./u.test(version ?? "") &&
     typeof Minimatch === "function" &&
     typeof ConfigArraySymbol?.configCache === "symbol" &&
     typeof ConfigArraySymbol?.isNormalized === "symbol";

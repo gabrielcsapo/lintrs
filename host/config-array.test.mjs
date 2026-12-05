@@ -294,3 +294,53 @@ test("compiled glob matching matches ESLint FlatConfigArray across randomized fl
     }
   }
 });
+
+test("comment patterns and ${...} stay literal, as in minimatch", async () => {
+  const cases = [
+    // A leading `#` is a minimatch comment: it matches nothing.
+    [
+      [{ ignores: ["#*"] }, { files: ["**/*.js"] }],
+      ["#a.js", "a.js"],
+    ],
+    [
+      [{ files: ["#legacy.js"], rules: { "no-debugger": "error" } }],
+      ["#legacy.js"],
+    ],
+    // `${a,b}` is not a brace expansion.
+    [
+      [
+        {
+          files: ["foo${a,b}.js", "**/*.ts"],
+          rules: { "no-debugger": "error" },
+        },
+      ],
+      ["foo${a,b}.js", "foo$a.js", "foo$b.js"],
+    ],
+  ];
+  for (const [entries, names] of cases) {
+    const before = await configs(FlatConfigArray, entries);
+    const after = await configs(OptimizedConfigArray, entries);
+    for (const name of names) {
+      assert.deepEqual(
+        after.getConfigStatus(file(name)),
+        before.getConfigStatus(file(name)),
+        `${JSON.stringify(entries)} ${name}`,
+      );
+      assert.deepEqual(
+        after.getConfig(file(name))?.rules,
+        before.getConfig(file(name))?.rules,
+        `${JSON.stringify(entries)} ${name}`,
+      );
+    }
+    const scoped = await scopeConfig(
+      { configs: before, root },
+      names.map(file),
+    );
+    for (const name of names)
+      assert.deepEqual(
+        scoped.configs.getConfig(file(name))?.rules,
+        before.getConfig(file(name))?.rules,
+        `scoped ${JSON.stringify(entries)} ${name}`,
+      );
+  }
+});
