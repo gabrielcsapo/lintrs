@@ -204,3 +204,67 @@ export const ruleFilter = ({ rule }) => rule.meta.lintrs?.native !== true;\n`,
     );
   }
 });
+
+test("parallel runs resolve only native libraries a file runs after its inline settings, as serial runs do", t => {
+  const f = fixture(t, {
+    rules: { "no-debugger": "error" },
+    source: '/* eslint "native/unbuilt": "off" */\ndebugger;\n',
+    extraConfig: `{
+      plugins: { native: { rules: { unbuilt: {
+        meta: { schema: [], lintrs: {
+          native: true, plugin: 'unbuilt', rule: 'unbuilt',
+          root: import.meta.dirname,
+          prebuilt: { 'linux-x64-gnu': 'missing-native-library', 'darwin-arm64': 'missing-native-library' },
+        } },
+        create() { throw new Error('Disabled rule must not execute'); },
+      } } } },
+      rules: { 'native/unbuilt': 'error' },
+    }`,
+  });
+  const extra = additionalFiles(f);
+  for (const concurrency of ["off", "2", "4"]) {
+    const result = run(f, ["--concurrency", concurrency, ...extra]);
+    assert.equal(
+      result.status,
+      1,
+      `concurrency=${concurrency}: ${result.stderr}`,
+    );
+    assert.deepEqual(
+      JSON.parse(result.stdout).map(({ messages }) =>
+        messages.map(({ ruleId }) => ruleId),
+      ),
+      Array.from({ length: 4 }, () => ["no-debugger"]),
+      `concurrency=${concurrency}`,
+    );
+  }
+});
+
+test("--require-native reports every unsupported rule across files at any concurrency", t => {
+  const f = fixture(t, {
+    rules: {},
+    source: "debugger;\n",
+    extraConfig: `{ files: ['a/**'], rules: { 'no-debugger': 'error' } },
+      { files: ['b/**'], rules: { eqeqeq: 'error' } }`,
+  });
+  mkdirSync(join(f.dir, "a"));
+  mkdirSync(join(f.dir, "b"));
+  const files = ["a/one.ts", "a/two.ts", "b/one.ts", "b/two.ts"].map(name => {
+    const file = join(f.dir, name);
+    writeFileSync(file, "debugger;\n");
+    return file;
+  });
+  for (const concurrency of ["off", "2", "4"]) {
+    const result = run(f, [
+      "--require-native",
+      "--concurrency",
+      concurrency,
+      ...files,
+    ]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(
+      result.stderr,
+      /--require-native cannot run 2 rule\(s\):\neqeqeq\nno-debugger/u,
+      `concurrency=${concurrency}`,
+    );
+  }
+});

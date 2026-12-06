@@ -373,6 +373,30 @@ export function selectFiles(paths, configs, { allowEmpty = false } = {}) {
 // wrappers forward every argument; no AST selector starts with on + capital.
 const CODE_PATH_EVENT = /^on[A-Z]/u;
 
+// Native-only files a work-stealing thread may hold claimed but unlinted
+// before it claims more.
+const NATIVE_BACKLOG = 32;
+
+/** `--require-native`: the enabled rules of `entries` (`[file, config]`,
+ * configs after inline settings and rule filtering) that native code cannot
+ * run, across every file, as one error; GraphQL files run no native rules. */
+export function checkRequireNative(entries, rules) {
+  const unsupported = new Set();
+  for (const [file, config] of entries)
+    for (const [id, setting] of Object.entries(config?.rules ?? {})) {
+      if ((setting[0] ?? 0) === 0) continue;
+      if (
+        file.endsWith(".graphql") ||
+        rules.get(id)?.meta?.lintrs?.native !== true
+      )
+        unsupported.add(id);
+    }
+  if (unsupported.size > 0)
+    throw new Error(
+      `--require-native cannot run ${unsupported.size} rule(s):\n${[...unsupported].sort().join("\n")}`,
+    );
+}
+
 export async function runHost({
   configPath,
   paths,
@@ -437,25 +461,11 @@ export async function runHost({
       const original = configs;
       configs = { getConfig: file => filter(original.getConfig(file)) };
     }
-    if (requireNative) {
-      const unsupported = new Set();
-      for (const file of files)
-        for (const [id, setting] of Object.entries(
-          configs.getConfig(file).rules ?? {},
-        )) {
-          const severity = setting[0] ?? 0;
-          if (severity === 0) continue;
-          if (
-            file.endsWith(".graphql") ||
-            rules.get(id)?.meta?.lintrs?.native !== true
-          )
-            unsupported.add(id);
-        }
-      if (unsupported.size > 0)
-        throw new Error(
-          `--require-native cannot run ${unsupported.size} rule(s):\n${[...unsupported].sort().join("\n")}`,
-        );
-    }
+    if (requireNative)
+      checkRequireNative(
+        files.map(file => [file, configs.getConfig(file)]),
+        rules,
+      );
   }
   const directiveRules = new Set(knownRules);
   const scriptFiles = dynamic
@@ -1296,22 +1306,9 @@ export async function runHost({
             if (overridden !== undefined) config = overridden;
           }
           config = filter(config);
-          if (requireNative) {
-            const unsupported = new Set();
-            for (const [id, setting] of Object.entries(config.rules ?? {})) {
-              const severity = setting[0] ?? 0;
-              if (severity === 0) continue;
-              if (
-                file.endsWith(".graphql") ||
-                rules.get(id)?.meta?.lintrs?.native !== true
-              )
-                unsupported.add(id);
-            }
-            if (unsupported.size > 0)
-              throw new Error(
-                `--require-native cannot run ${unsupported.size} rule(s):\n${[...unsupported].sort().join("\n")}`,
-              );
-          }
+          // The main thread checked every file before posting work (see
+          // lint() in parallel.mjs); this only guards direct dynamic callers.
+          if (requireNative) checkRequireNative([[file, config]], rules);
           fileConfigs.set(file, config);
           if (file.endsWith(".graphql")) {
             graphqlFiles.push(file);
@@ -1388,9 +1385,11 @@ export async function runHost({
           aborted = true;
           break;
         }
+        // Keep the streaming parser fed while native-only files are linted,
+        // but bound their backlog so claimed files are not left waiting.
         while (
           pendingJs.length - pendingHead <= 1 &&
-          pendingNativeHead >= nativeOnlyFiles.length &&
+          nativeOnlyFiles.length - pendingNativeHead <= NATIVE_BACKLOG &&
           !exhausted
         ) {
           const got = await claimBatch();

@@ -21,8 +21,8 @@ import {
 } from "node:worker_threads";
 
 import { loadConfig } from "./config.mjs";
-import { ruleFilterFor } from "./rule-filter.mjs";
-import { discoverFiles } from "./engine.mjs";
+import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
+import { checkRequireNative, discoverFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
 
 function hasTypedConfigs(configs) {
@@ -159,11 +159,11 @@ function hasAnyNativeRules(loadedConfig) {
   return false;
 }
 
-// Directory-preserving LPT scheduling: groups files by directory (preserving
-// alphabetical order inside each directory so sibling files stay together on
-// the same type-checker lane and module-resolver cache), and orders
-// directories by total byte size descending so heavy areas start first while
-// dynamic chunk claiming balances the tail.
+// Directory-preserving LPT scheduling: groups files by directory (so sibling
+// files stay together on the same type-checker lane and module-resolver
+// cache), orders directories by total byte size descending so heavy areas
+// start first, and files inside each by size descending, while dynamic chunk
+// claiming balances the tail.
 function orderBySizeDescending(files) {
   const byDir = new Map();
   for (let index = 0; index < files.length; index++) {
@@ -190,7 +190,11 @@ function orderBySizeDescending(files) {
   const sizes = new Int32Array(files.length);
   let out = 0;
   for (const group of groups) {
-    for (let i = 0; i < group.files.length; i++) {
+    // Largest first inside a directory too (stable, so equal sizes keep
+    // their order): a large file claimed last would become the tail.
+    const order = group.files.map((_, i) => i);
+    order.sort((a, b) => group.sizes[b] - group.sizes[a]);
+    for (const i of order) {
       ordered[out] = group.files[i];
       sizes[out] = group.sizes[i];
       out++;
@@ -413,97 +417,54 @@ function spawnWorker(options, env, threads, profiles, onAbort) {
   };
 }
 
-// Discovers and resolves every native rule library enabled by at least one
-// selected file (from base configs or inline comments, respecting --quiet and
-// ruleFilter) before any thread allocates raw-transfer buffers. Returns
-// `[key, libraryPath]` entries so workers reuse the resolved paths without
-// re-hashing crates or spawning cargo.
-async function resolveEnabledNativeLibraries(
-  scopedConfig,
-  orderedFiles,
-  inlineSources,
-  quiet,
-) {
+/**
+ * Each file's config as a serial run lints it: the base config, then its
+ * inline settings, then --quiet and the config's ruleFilter. Files sharing a
+ * config (no inline settings) share one object.
+ */
+function* effectiveConfigs(loaded, files, inlineSources, quiet) {
+  const filter = createConfigFilter(
+    loaded.rules,
+    ruleFilterFor({ quiet, ruleFilter: loaded.ruleFilter }),
+  );
+  const inlineByFile = new Map(
+    inlineSources.map(source => [source.filePath, source]),
+  );
+  for (const file of files) {
+    const base = loaded.configs.getConfig(file);
+    if (base === undefined) continue;
+    const source = inlineByFile.get(file);
+    const config =
+      source === undefined
+        ? base
+        : (inlineConfigFromSource(source, base, loaded.rules) ?? base);
+    yield [file, filter(config)];
+  }
+}
+
+// Resolves (building if needed) every native rule library that some file
+// actually runs, before any thread allocates raw-transfer buffers, so cargo
+// never forks after them. Returns `[key, libraryPath]` entries so workers
+// reuse the resolved paths without re-hashing crates or spawning cargo.
+async function resolveEnabledNativeLibraries(entries, rules) {
   const { createNativeLibraryResolver, nativeLibraryKey } =
     await import("./native/resolve.mjs");
-  const rulesByLibrary = new Map();
-  const seenRuleIds = new Set();
-  const registerNativeRule = (id, rule) => {
-    const meta = rule?.meta?.lintrs;
-    if (meta?.native !== true || seenRuleIds.has(id)) return;
-    seenRuleIds.add(id);
-    const key = nativeLibraryKey(meta);
-    let entry = rulesByLibrary.get(key);
-    if (entry === undefined) {
-      entry = { meta, ruleIds: [] };
-      rulesByLibrary.set(key, entry);
-    }
-    entry.ruleIds.push([id, rule]);
-  };
-  for (const [id, rule] of scopedConfig.rules) registerNativeRule(id, rule);
-  for (const config of scopedConfig.configs) {
-    for (const [namespace, plugin] of Object.entries(config.plugins ?? {})) {
-      for (const [name, rule] of Object.entries(plugin?.rules ?? {})) {
-        registerNativeRule(`${namespace}/${name}`, rule);
-      }
+  const enabled = new Map();
+  const seen = new Set();
+  for (const [, config] of entries) {
+    if (seen.has(config)) continue;
+    seen.add(config);
+    for (const [id, setting] of Object.entries(config.rules ?? {})) {
+      if ((setting[0] ?? 0) === 0) continue;
+      const meta = rules.get(id)?.meta?.lintrs;
+      if (meta?.native !== true) continue;
+      const key = nativeLibraryKey(meta);
+      if (!enabled.has(key)) enabled.set(key, meta);
     }
   }
-  if (rulesByLibrary.size === 0) return [];
-
-  const selectRule = ruleFilterFor({
-    quiet,
-    ruleFilter: scopedConfig.ruleFilter,
-  });
-  const pending = new Map(rulesByLibrary);
-  const enabledMetas = [];
-  const checkRules = configRules => {
-    if (configRules === undefined || pending.size === 0) return;
-    for (const [key, entry] of pending) {
-      for (const [id, rule] of entry.ruleIds) {
-        const setting = configRules[id];
-        const severity = setting?.[0] ?? 0;
-        if (severity === 0) continue;
-        if (
-          selectRule !== undefined &&
-          !selectRule({ ruleId: id, severity, rule })
-        )
-          continue;
-        enabledMetas.push([key, entry.meta]);
-        pending.delete(key);
-        break;
-      }
-    }
-  };
-
-  // Deduplicate base config objects and stop as soon as every library is found.
-  const seenConfigs = new Set();
-  for (const file of orderedFiles) {
-    if (pending.size === 0) break;
-    const config = scopedConfig.configs.getConfig(file);
-    if (config === undefined || seenConfigs.has(config)) continue;
-    seenConfigs.add(config);
-    checkRules(config.rules);
-  }
-
-  // Only inspect inline-configured files if some native library was not already
-  // enabled by any base config (e.g. `/* eslint plugin/rule: error */`).
-  if (pending.size > 0 && inlineSources.length > 0) {
-    for (const inlineSource of inlineSources) {
-      if (pending.size === 0) break;
-      const base = scopedConfig.configs.getConfig(inlineSource.filePath);
-      if (base === undefined) continue;
-      const overridden = inlineConfigFromSource(
-        inlineSource,
-        base,
-        scopedConfig.rules,
-      );
-      if (overridden !== undefined) checkRules(overridden.rules);
-    }
-  }
-
-  if (enabledMetas.length === 0) return [];
+  if (enabled.size === 0) return [];
   const resolveLibrary = createNativeLibraryResolver();
-  return enabledMetas.map(([key, meta]) => [key, resolveLibrary(meta)]);
+  return [...enabled].map(([key, meta]) => [key, resolveLibrary(meta)]);
 }
 
 // Runs `action` with this thread's type services attached to the shared
@@ -735,18 +696,23 @@ export async function lint({
     // When native Rust rules are present, scope and resolve/build enabled
     // native libraries on the main thread BEFORE posting work to workers so
     // cargo never forks after any thread allocates raw-transfer buffers.
+    // Both use each file's config after inline settings and rule filtering,
+    // so a parallel run builds, and rejects, exactly what a serial run does.
     let scopedConfig;
     let resolvedNativeLibraries;
-    if (hasNativeRules) {
+    if (hasNativeRules || requireNative) {
       scopedConfig = await (profile?.phaseAsync("Configuration scoping", () =>
         scopeConfig(loadedConfig, orderedFiles),
       ) ?? scopeConfig(loadedConfig, orderedFiles));
-      resolvedNativeLibraries = await resolveEnabledNativeLibraries(
-        scopedConfig,
-        orderedFiles,
-        inlineSources,
-        quiet,
-      );
+      const entries = [
+        ...effectiveConfigs(scopedConfig, orderedFiles, inlineSources, quiet),
+      ];
+      if (requireNative) checkRequireNative(entries, scopedConfig.rules);
+      if (hasNativeRules)
+        resolvedNativeLibraries = await resolveEnabledNativeLibraries(
+          entries,
+          scopedConfig.rules,
+        );
     }
 
     // Each thread opens the projects of the files it claims. Shared counts
