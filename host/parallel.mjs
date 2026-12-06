@@ -1,10 +1,10 @@
 // The main thread and the workers share one type-checker session and one
 // streaming Rust finalizer. When the V8 compile cache is already warm, workers
 // spawn before `loadConfig` so every isolate boots and loads ESLint plugins in
-// parallel with the main thread. In JS-rule runs, every thread dynamically
-// claims LPT-ordered chunks from a shared work-stealing cursor; runs with
-// native Rust rule crates keep a preparation barrier before parsing so crates
-// build before raw-transfer buffers are allocated.
+// parallel with the main thread. Every thread dynamically claims LPT-ordered
+// chunks from a shared work-stealing cursor; when native Rust rule crates are
+// enabled, the main thread resolves and builds them before posting work so
+// crates build before any thread allocates raw-transfer buffers.
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import {
   createRequire,
@@ -12,7 +12,7 @@ import {
   getCompileCacheDir,
 } from "node:module";
 import { availableParallelism } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   isMainThread,
   parentPort,
@@ -22,7 +22,7 @@ import {
 
 import { loadConfig } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
-import { discoverFiles, selectFiles } from "./engine.mjs";
+import { checkRequireNative, discoverFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
 
 function hasTypedConfigs(configs) {
@@ -50,7 +50,10 @@ function warmRuntime(configs) {
       .catch(() => {});
   }
 }
-import { inlineConfigs, scanInlineComments } from "./inline-config.mjs";
+import {
+  inlineConfigFromSource,
+  scanInlineComments,
+} from "./inline-config.mjs";
 import { scopeConfig } from "./config-scope.mjs";
 import {
   attachStreamingFinalizer,
@@ -61,8 +64,8 @@ import {
 
 const require = createRequire(import.meta.url);
 
-const CHUNK_MAX_FILES = 16;
-const CHUNK_TARGET_BYTES = 32 * 1024;
+const CHUNK_MAX_FILES = 64;
+const CHUNK_TARGET_BYTES = 128 * 1024;
 const SKIP_ESTIMATE_DIRS = new Set(["node_modules", ".git"]);
 const CANDIDATE_FILE_RE = /\.(?:[cm]?[jt]sx?|graphql)$/u;
 
@@ -156,24 +159,46 @@ function hasAnyNativeRules(loadedConfig) {
   return false;
 }
 
-// LPT scheduling (largest files first, stable tie-break by original order) so
-// heavy files start early and small files balance the tail.
+// Directory-preserving LPT scheduling: groups files by directory (so sibling
+// files stay together on the same type-checker lane and module-resolver
+// cache), orders directories by total byte size descending so heavy areas
+// start first, and files inside each by size descending, while dynamic chunk
+// claiming balances the tail.
 function orderBySizeDescending(files) {
-  const sized = files.map((file, index) => {
+  const byDir = new Map();
+  for (let index = 0; index < files.length; index++) {
+    const file = files[index];
     let size = 0;
     try {
       size = statSync(file).size;
     } catch {
       // Unreadable files surface normally when parsed.
     }
-    return { file, size, index };
-  });
-  sized.sort((a, b) => b.size - a.size || a.index - b.index);
-  const ordered = new Array(sized.length);
-  const sizes = new Int32Array(sized.length);
-  for (let i = 0; i < sized.length; i++) {
-    ordered[i] = sized[i].file;
-    sizes[i] = sized[i].size;
+    const dir = dirname(file);
+    let group = byDir.get(dir);
+    if (group === undefined) {
+      group = { files: [], sizes: [], totalSize: 0, order: byDir.size };
+      byDir.set(dir, group);
+    }
+    group.files.push(file);
+    group.sizes.push(size);
+    group.totalSize += size;
+  }
+  const groups = [...byDir.values()];
+  groups.sort((a, b) => b.totalSize - a.totalSize || a.order - b.order);
+  const ordered = new Array(files.length);
+  const sizes = new Int32Array(files.length);
+  let out = 0;
+  for (const group of groups) {
+    // Largest first inside a directory too (stable, so equal sizes keep
+    // their order): a large file claimed last would become the tail.
+    const order = group.files.map((_, i) => i);
+    order.sort((a, b) => group.sizes[b] - group.sizes[a]);
+    for (const i of order) {
+      ordered[out] = group.files[i];
+      sizes[out] = group.sizes[i];
+      out++;
+    }
   }
   return { files: ordered, sizes };
 }
@@ -313,6 +338,7 @@ async function lintIntoShared({
   keepSource = true,
   isAborted,
   sharedProjects,
+  resolvedNativeLibraries,
 }) {
   const { runHost } = await import("./engine.mjs");
   if (nextBatch === undefined && files.length === 0) {
@@ -331,6 +357,7 @@ async function lintIntoShared({
     keepSource,
     isAborted,
     sharedProjects,
+    resolvedNativeLibraries,
   });
   const claimed = nextBatch?.claimed;
   const aborted = result.aborted === true;
@@ -355,9 +382,7 @@ async function lintIntoShared({
 }
 
 function spawnWorker(options, env, threads, profiles, onAbort) {
-  const prepared = Promise.withResolvers();
   const completed = Promise.withResolvers();
-  prepared.promise.catch(() => {});
   completed.promise.catch(() => {});
   const worker = new Worker(new URL(import.meta.url), {
     workerData: options,
@@ -367,13 +392,11 @@ function spawnWorker(options, env, threads, profiles, onAbort) {
   let abortHandler = onAbort;
   const fail = error => {
     abortHandler?.();
-    prepared.reject(error);
     completed.reject(error);
   };
   let outcome;
   worker.on("message", message => {
     if (message.failure !== undefined) fail(new Error(message.failure));
-    else if (message.prepared !== undefined) prepared.resolve(message.prepared);
     else {
       outcome = message.outcome;
       if (message.profile !== undefined) profiles?.push(message.profile);
@@ -387,7 +410,6 @@ function spawnWorker(options, env, threads, profiles, onAbort) {
   });
   return {
     worker,
-    prepared: prepared.promise,
     completed: completed.promise,
     setOnAbort(fn) {
       abortHandler = fn;
@@ -395,41 +417,54 @@ function spawnWorker(options, env, threads, profiles, onAbort) {
   };
 }
 
-// Scopes the configuration to one slice of files and selects and configures
-// them; also lists the native rule libraries they enable.
-async function prepare(loaded, slice, quiet, profile, preScanned) {
-  const loadedConfig = await (profile?.phaseAsync("Configuration scoping", () =>
-    scopeConfig(loaded, slice),
-  ) ?? scopeConfig(loaded, slice));
-  const select = () =>
-    selectFiles(slice, loadedConfig.configs, { allowEmpty: true });
-  const files = profile?.phase("File configuration", select) ?? select();
-  const configure = () =>
-    inlineConfigs(files, loadedConfig.configs, loadedConfig.rules, preScanned);
-  const inlineOverrides =
-    profile?.phase("Inline configuration", configure) ?? configure();
-  const libraries = new Set();
+/**
+ * Each file's config as a serial run lints it: the base config, then its
+ * inline settings, then --quiet and the config's ruleFilter. Files sharing a
+ * config (no inline settings) share one object.
+ */
+function* effectiveConfigs(loaded, files, inlineSources, quiet) {
   const filter = createConfigFilter(
-    loadedConfig.rules,
-    ruleFilterFor({ quiet, ruleFilter: loadedConfig.ruleFilter }),
+    loaded.rules,
+    ruleFilterFor({ quiet, ruleFilter: loaded.ruleFilter }),
   );
-  for (const file of files)
-    for (const [id, setting] of Object.entries(
-      filter(inlineOverrides.get(file) ?? loadedConfig.configs.getConfig(file))
-        .rules ?? {},
-    )) {
-      if (setting[0] === 0) continue;
-      const meta = loadedConfig.rules.get(id)?.meta?.lintrs;
+  const inlineByFile = new Map(
+    inlineSources.map(source => [source.filePath, source]),
+  );
+  for (const file of files) {
+    const base = loaded.configs.getConfig(file);
+    if (base === undefined) continue;
+    const source = inlineByFile.get(file);
+    const config =
+      source === undefined
+        ? base
+        : (inlineConfigFromSource(source, base, loaded.rules) ?? base);
+    yield [file, filter(config)];
+  }
+}
+
+// Resolves (building if needed) every native rule library that some file
+// actually runs, before any thread allocates raw-transfer buffers, so cargo
+// never forks after them. Returns `[key, libraryPath]` entries so workers
+// reuse the resolved paths without re-hashing crates or spawning cargo.
+async function resolveEnabledNativeLibraries(entries, rules) {
+  const { createNativeLibraryResolver, nativeLibraryKey } =
+    await import("./native/resolve.mjs");
+  const enabled = new Map();
+  const seen = new Set();
+  for (const [, config] of entries) {
+    if (seen.has(config)) continue;
+    seen.add(config);
+    for (const [id, setting] of Object.entries(config.rules ?? {})) {
+      if ((setting[0] ?? 0) === 0) continue;
+      const meta = rules.get(id)?.meta?.lintrs;
       if (meta?.native !== true) continue;
-      const { plugin, rule, crate, prebuilt, root } = meta;
-      libraries.add(JSON.stringify({ plugin, rule, crate, prebuilt, root }));
+      const key = nativeLibraryKey(meta);
+      if (!enabled.has(key)) enabled.set(key, meta);
     }
-  return {
-    files,
-    loadedConfig,
-    inlineOverrides,
-    libraries: [...libraries].map(value => JSON.parse(value)),
-  };
+  }
+  if (enabled.size === 0) return [];
+  const resolveLibrary = createNativeLibraryResolver();
+  return [...enabled].map(([key, meta]) => [key, resolveLibrary(meta)]);
 }
 
 // Runs `action` with this thread's type services attached to the shared
@@ -512,7 +547,7 @@ export async function lint({
     // When the compile cache is warm (or disabled), spawn workers BEFORE
     // `loadConfig` so every worker isolate boots and loads ESLint plugins in
     // parallel with the main thread instead of waiting serially behind it.
-    if (concurrency !== "off" && !requireNative && canEagerSpawn()) {
+    if (concurrency !== "off" && canEagerSpawn()) {
       const cap =
         concurrency === "auto"
           ? Math.max(1, Math.floor(availableParallelism() / 2)) * 50
@@ -631,7 +666,7 @@ export async function lint({
       }
     }
 
-    const useNativeBarrier = requireNative || hasAnyNativeRules(loadedConfig);
+    const hasNativeRules = hasAnyNativeRules(loadedConfig);
     const typed = hasTypedConfigs(configs);
     // Emitting the tsrs SDK forks node, which Linux refuses (ENOMEM) once a
     // thread's parser holds its raw-transfer buffers. Emit it here, before
@@ -649,181 +684,117 @@ export async function lint({
       }
     }
 
-    if (!useNativeBarrier) {
-      Atomics.store(cursor, 0, workers);
-      for (const item of running) item.setOnAbort(abortAll);
+    Atomics.store(cursor, 0, workers);
+    for (const item of running) item.setOnAbort(abortAll);
 
-      const { files: orderedFiles, sizes } = orderBySizeDescending(files);
-      const inlineSources =
-        profile?.phase("Inline configuration", () =>
-          scanInlineComments(orderedFiles),
-        ) ?? scanInlineComments(orderedFiles);
-      // Each thread opens the projects of the files it claims. Shared counts
-      // of every project's files left let a thread release a project once no
-      // thread has any of its files left, as single-thread runs do.
-      let sharedProjects;
-      if (typed) {
-        const { countProjectFiles } = await import("./type-services.mjs");
-        const counts = countProjectFiles(
-          orderedFiles,
-          configs,
-          loadedConfig.root,
-        );
-        const keys = [...counts.keys()];
-        const buffer = new SharedArrayBuffer(4 * Math.max(1, keys.length));
-        const remaining = new Int32Array(buffer);
-        for (let index = 0; index < keys.length; index++)
-          remaining[index] = counts.get(keys[index]);
-        sharedProjects = { keys, buffer };
-      }
-      const work = {
-        mode: "steal",
-        files: orderedFiles,
-        sizes,
-        inlineSources,
-        workers,
-        finalizerToken,
-        sharedProjects,
-        keepSource,
-      };
-      for (const item of running) item.worker.postMessage(work);
-
-      const scopedConfig = await (profile?.phaseAsync(
-        "Configuration scoping",
-        () => scopeConfig(loadedConfig, orderedFiles),
-      ) ?? scopeConfig(loadedConfig, orderedFiles));
-
-      let ownOutcome;
-      try {
-        ownOutcome = await attached(workerEnv.LINTRS_SHARED_SESSION, () =>
-          lintIntoShared({
-            configPath,
-            nextBatch: createBatchClaimer(
-              orderedFiles,
-              sizes,
-              cursor,
-              workers,
-              0,
-            ),
-            quiet,
-            requireNative,
-            loadedConfig: scopedConfig,
-            inlineSources,
-            finalizer,
-            keepSource,
-            isAborted: () => Atomics.load(cursor, 1) !== 0,
-            sharedProjects,
-          }),
-        );
-      } catch (error) {
-        abortAll();
-        throw error;
-      }
-
-      const workerOutcomes = await Promise.all(
-        running.map(item => item.completed),
-      );
-      const allOutcomes = [ownOutcome, ...workerOutcomes];
-      const totalSelected = checkStolenOutcomes(
-        allOutcomes,
-        orderedFiles.length,
-      );
-      if (totalSelected === 0) throw new Error("No configured files selected");
-      if (finalizer !== undefined) {
-        const anyIllFormedFix = allOutcomes.some(item => item.hasIllFormedFix);
-        return finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix);
-      }
-      const results = allOutcomes.flatMap(item => item.results);
-      if (
-        results.length !== totalSelected ||
-        new Set(results.map(result => result.filePath)).size !== totalSelected
-      )
-        throw new Error("lintrs did not return every input file exactly once");
-      results.sort(compareUtf16);
-      return results;
-    }
-
-    // Native-rule preparation barrier path: pre-scan inline comments once on
-    // the main thread, prepare slices to discover enabled native crates, build
-    // them before any worker allocates raw-transfer buffers, then lint into
-    // the shared streaming finalizer.
+    const { files: orderedFiles, sizes } = orderBySizeDescending(files);
     const inlineSources =
-      profile?.phase("Inline configuration", () => scanInlineComments(files)) ??
-      scanInlineComments(files);
-    const preScanned = new Map(
-      inlineSources.map(source => [source.filePath, source]),
-    );
-    const slices = Array.from({ length: workers }, (_, index) =>
-      files.slice(
-        Math.floor((index * files.length) / workers),
-        Math.floor(((index + 1) * files.length) / workers),
-      ),
-    );
-    for (let i = 0; i < running.length; i++) {
-      running[i].worker.postMessage({
-        mode: "barrier",
-        files: slices[i + 1],
-        inlineSources,
-        finalizerToken,
-        keepSource,
-      });
+      profile?.phase("Inline configuration", () =>
+        scanInlineComments(orderedFiles),
+      ) ?? scanInlineComments(orderedFiles);
+
+    // When native Rust rules are present, scope and resolve/build enabled
+    // native libraries on the main thread BEFORE posting work to workers so
+    // cargo never forks after any thread allocates raw-transfer buffers.
+    // Both use each file's config after inline settings and rule filtering,
+    // so a parallel run builds, and rejects, exactly what a serial run does.
+    let scopedConfig;
+    let resolvedNativeLibraries;
+    if (hasNativeRules || requireNative) {
+      scopedConfig = await (profile?.phaseAsync("Configuration scoping", () =>
+        scopeConfig(loadedConfig, orderedFiles),
+      ) ?? scopeConfig(loadedConfig, orderedFiles));
+      const entries = [
+        ...effectiveConfigs(scopedConfig, orderedFiles, inlineSources, quiet),
+      ];
+      if (requireNative) checkRequireNative(entries, scopedConfig.rules);
+      if (hasNativeRules)
+        resolvedNativeLibraries = await resolveEnabledNativeLibraries(
+          entries,
+          scopedConfig.rules,
+        );
     }
-    const own = await prepare(
-      loadedConfig,
-      slices[0],
-      quiet,
-      profile,
-      preScanned,
-    );
-    const preparations = await Promise.all(running.map(item => item.prepared));
-    const selected = [
-      ...own.files,
-      ...preparations.flatMap(item => item.files),
-    ];
-    if (selected.length === 0) throw new Error("No configured files selected");
-    const { createNativeLibraryResolver } =
-      await import("./native/resolve.mjs");
-    const resolveLibrary = createNativeLibraryResolver();
-    for (const preparation of [own, ...preparations])
-      for (const meta of preparation.libraries) {
-        resolveLibrary(meta);
-      }
-    for (const item of running) item.worker.postMessage("start");
-    const ownOutcome = await attached(workerEnv.LINTRS_SHARED_SESSION, () =>
-      lintIntoShared({
-        configPath,
-        quiet,
-        requireNative,
-        files: own.files,
-        loadedConfig: own.loadedConfig,
-        inlineOverrides: own.inlineOverrides,
-        finalizer,
-        keepSource,
-      }),
-    );
+
+    // Each thread opens the projects of the files it claims. Shared counts
+    // of every project's files left let a thread release a project once no
+    // thread has any of its files left, as single-thread runs do.
+    let sharedProjects;
+    if (typed) {
+      const { countProjectFiles } = await import("./type-services.mjs");
+      const counts = countProjectFiles(
+        orderedFiles,
+        (scopedConfig ?? loadedConfig).configs,
+        loadedConfig.root,
+      );
+      const keys = [...counts.keys()];
+      const buffer = new SharedArrayBuffer(4 * Math.max(1, keys.length));
+      const remaining = new Int32Array(buffer);
+      for (let index = 0; index < keys.length; index++)
+        remaining[index] = counts.get(keys[index]);
+      sharedProjects = { keys, buffer };
+    }
+    const work = {
+      mode: "steal",
+      files: orderedFiles,
+      sizes,
+      inlineSources,
+      workers,
+      finalizerToken,
+      sharedProjects,
+      keepSource,
+      resolvedNativeLibraries,
+    };
+    for (const item of running) item.worker.postMessage(work);
+
+    scopedConfig ??= await (profile?.phaseAsync("Configuration scoping", () =>
+      scopeConfig(loadedConfig, orderedFiles),
+    ) ?? scopeConfig(loadedConfig, orderedFiles));
+
+    let ownOutcome;
+    try {
+      ownOutcome = await attached(workerEnv.LINTRS_SHARED_SESSION, () =>
+        lintIntoShared({
+          configPath,
+          nextBatch: createBatchClaimer(
+            orderedFiles,
+            sizes,
+            cursor,
+            workers,
+            0,
+          ),
+          quiet,
+          requireNative,
+          loadedConfig: scopedConfig,
+          inlineSources,
+          finalizer,
+          keepSource,
+          isAborted: () => Atomics.load(cursor, 1) !== 0,
+          sharedProjects,
+          resolvedNativeLibraries,
+        }),
+      );
+    } catch (error) {
+      abortAll();
+      throw error;
+    }
+
     const workerOutcomes = await Promise.all(
       running.map(item => item.completed),
     );
     const allOutcomes = [ownOutcome, ...workerOutcomes];
-    const totalCount = allOutcomes.reduce((sum, item) => sum + item.count, 0);
-    if (totalCount !== selected.length)
-      throw new Error("lintrs did not return every input file exactly once");
+    const totalSelected = checkStolenOutcomes(allOutcomes, orderedFiles.length);
+    if (totalSelected === 0) throw new Error("No configured files selected");
     if (finalizer !== undefined) {
       const anyIllFormedFix = allOutcomes.some(item => item.hasIllFormedFix);
       return finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix);
     }
     const results = allOutcomes.flatMap(item => item.results);
-    const order = new Map(
-      selected.map((file, index) => [resolve(file), index]),
-    );
     if (
-      results.length !== selected.length ||
-      new Set(results.map(result => result.filePath)).size !==
-        selected.length ||
-      results.some(result => !order.has(result.filePath))
+      results.length !== totalSelected ||
+      new Set(results.map(result => result.filePath)).size !== totalSelected
     )
       throw new Error("lintrs did not return every input file exactly once");
-    results.sort((a, b) => order.get(a.filePath) - order.get(b.filePath));
+    results.sort(compareUtf16);
     return results;
   } finally {
     if (cursor !== undefined) Atomics.store(cursor, 1, 1);
@@ -865,7 +836,7 @@ if (!isMainThread) {
     claimsWork = work.mode !== "cancel";
     if (work.mode === "cancel") {
       parentPort.postMessage({ outcome: { cancelled: true } });
-    } else if (work.mode === "steal") {
+    } else {
       const { files, sizes, inlineSources, workers } = work;
       const scopedConfig = await (profile?.phaseAsync(
         "Configuration scoping",
@@ -893,36 +864,7 @@ if (!isMainThread) {
         keepSource: work.keepSource,
         isAborted: () => Atomics.load(workerCursor, 1) !== 0,
         sharedProjects: work.sharedProjects,
-      });
-      parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
-    } else {
-      const preScanned = new Map(
-        (work.inlineSources ?? []).map(source => [source.filePath, source]),
-      );
-      const { files, loadedConfig, inlineOverrides, libraries } = await prepare(
-        loaded,
-        work.files,
-        workerData.quiet,
-        profile,
-        preScanned,
-      );
-      const start = new Promise(resolve => parentPort.once("message", resolve));
-      parentPort.postMessage({
-        prepared: { files, libraries },
-      });
-      await start;
-      attachedFinalizer = attachStreamingFinalizer(work.finalizerToken);
-      if (work.finalizerToken !== undefined && attachedFinalizer === undefined)
-        throw new Error(
-          "lintrs worker could not attach to the shared finalizer",
-        );
-      const outcome = await lintIntoShared({
-        ...workerData,
-        files,
-        loadedConfig,
-        inlineOverrides,
-        finalizer: attachedFinalizer,
-        keepSource: work.keepSource,
+        resolvedNativeLibraries: work.resolvedNativeLibraries,
       });
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     }
