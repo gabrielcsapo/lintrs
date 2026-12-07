@@ -712,9 +712,7 @@ export async function createTypeServices({
     return `Parsing error: ${file} was not found by the project service. Consider either including it in the tsconfig.json or including it in allowDefaultProject.`;
   };
   services.close = () => {
-    if (dynamic) {
-      for (const project of [...snapshots.keys()]) disposeProject(project);
-    }
+    for (const project of [...snapshots.keys()]) disposeProject(project);
     if (
       profile !== undefined &&
       typeof session?.nativeRuleTiming === "function"
@@ -750,6 +748,10 @@ export async function createTypeServices({
         );
     } finally {
       api.close();
+      projects.clear();
+      remaining.clear();
+      nativeProjects.clear();
+      nativeRuleSetByKey.clear();
     }
   };
   return services;

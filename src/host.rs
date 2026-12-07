@@ -719,8 +719,18 @@ fn host_dir() -> anyhow::Result<PathBuf> {
     select_host_dir(&candidates)
 }
 
-/// The Node host started on `cli.mjs` with `config`; callers add the mode's arguments.
-fn host_command(config: &Path, cache_dir: Option<&Path>) -> anyhow::Result<Command> {
+/// Persistent worker protocol mode forwarded to `host/cli.mjs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerMode {
+    /// Generic newline-delimited JSON stdio worker (`--worker`).
+    Ndjson,
+    /// Bazel persistent worker JSON protocol (`--persistent_worker`).
+    Bazel,
+}
+
+/// The Node host started on `cli.mjs` (with `config`, if given); callers add
+/// the mode's arguments.
+fn host_command(config: Option<&Path>, cache_dir: Option<&Path>) -> anyhow::Result<Command> {
     let script = host_dir()?.join("cli.mjs");
     let mut command = Command::new("node");
     // The SDK no longer needs these (it is pre-emitted to plain ESM), but user
@@ -732,9 +742,10 @@ fn host_command(config: &Path, cache_dir: Option<&Path>) -> anyhow::Result<Comma
             "--conditions=@typescript/source",
             "--experimental-transform-types",
         ])
-        .arg(script)
-        .arg("--config")
-        .arg(config);
+        .arg(script);
+    if let Some(config) = config {
+        command.arg("--config").arg(config);
+    }
     if let Some(dir) = cache_dir {
         command.arg("--cache-dir").arg(dir);
         if std::env::var_os("NODE_V8_COVERAGE").is_none()
@@ -773,7 +784,7 @@ fn attach_native_binding(command: &mut Command) {
 /// `--warm-cache`: populate the V8 compile cache for the host and configuration,
 /// then exit 0.
 pub fn warm_cache(config: &Path, cache_dir: Option<&Path>) -> anyhow::Result<bool> {
-    let mut command = host_command(config, cache_dir)?;
+    let mut command = host_command(Some(config), cache_dir)?;
     command.arg("--warm-cache");
     attach_native_binding(&mut command);
     let status = command
@@ -786,9 +797,121 @@ pub fn warm_cache(config: &Path, cache_dir: Option<&Path>) -> anyhow::Result<boo
     }
 }
 
+/// A persistent worker's startup flags: defaults every request may override.
+pub struct WorkerOptions<'a> {
+    pub mode: WorkerMode,
+    pub default_config: Option<&'a Path>,
+    pub max_rss_mb: Option<f64>,
+    pub quiet: bool,
+    pub require_native: bool,
+    pub json: bool,
+    pub concurrency: &'a str,
+    pub max_concurrency: Option<usize>,
+    pub cache_dir: Option<&'a Path>,
+}
+
+/// `--worker` / `--persistent_worker`: keep one warm Node host alive across
+/// lint requests received over stdin.
+pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
+    let WorkerOptions {
+        mode,
+        default_config,
+        max_rss_mb,
+        quiet,
+        require_native,
+        json,
+        concurrency,
+        max_concurrency,
+        cache_dir,
+    } = *options;
+    let mut command = host_command(default_config, cache_dir)?;
+    match mode {
+        WorkerMode::Ndjson => {
+            command.arg("--worker");
+        }
+        WorkerMode::Bazel => {
+            command.arg("--persistent_worker");
+        }
+    }
+    if let Some(limit) = max_rss_mb {
+        command.args(["--worker-max-rss", &limit.to_string()]);
+    }
+    if quiet {
+        command.arg("--quiet");
+    }
+    if require_native {
+        command.arg("--require-native");
+    }
+    if json {
+        command.args(["--format", "json"]);
+    }
+    if concurrency != "off" {
+        command.args(["--concurrency", concurrency]);
+    }
+    if let Some(max) = max_concurrency {
+        command.args(["--max-concurrency", &max.to_string()]);
+    }
+    attach_native_binding(&mut command);
+    #[cfg(unix)]
+    let _protocol = route_protocol_fd(&mut command).context("routing the worker protocol")?;
+    let status = command
+        .stdin(Stdio::inherit())
+        .status()
+        .context("starting JavaScript rule runtime")?;
+    match status.code() {
+        Some(0) => Ok(false),
+        _ => bail!("ESLint-compatible rule host failed: {status}"),
+    }
+}
+
+/// Gives the worker protocol its own descriptor: this process's stdout
+/// becomes the host's fd 3 (`LINTRS_WORKER_PROTOCOL_FD`), and the host's
+/// fd 1 goes to stderr, so child processes, native code or `fs.writeSync(1)`
+/// cannot interleave with responses. The returned descriptor must outlive
+/// the spawn.
+#[cfg(unix)]
+fn route_protocol_fd(command: &mut Command) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::process::CommandExt;
+
+    unsafe extern "C" {
+        fn dup2(old: i32, new: i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    const PROTOCOL_FD: i32 = 3;
+    // The same value on Linux, macOS and the BSDs.
+    const F_SETFD: i32 = 2;
+
+    let protocol = std::io::stdout().as_fd().try_clone_to_owned()?;
+    let stderr = std::io::stderr().as_fd().try_clone_to_owned()?;
+    let raw = protocol.as_raw_fd();
+    command
+        .stdout(Stdio::from(stderr))
+        .env("LINTRS_WORKER_PROTOCOL_FD", PROTOCOL_FD.to_string());
+    // SAFETY: the hook only makes async-signal-safe calls on descriptors this
+    // process owns until exec.
+    unsafe {
+        command.pre_exec(move || {
+            // dup2 leaves the copy without close-on-exec; a descriptor that
+            // already is fd 3 needs the flag cleared instead.
+            let result = if raw == PROTOCOL_FD {
+                fcntl(PROTOCOL_FD, F_SETFD, 0)
+            } else {
+                dup2(raw, PROTOCOL_FD)
+            };
+            if result == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    Ok(protocol)
+}
+
 /// `--print-config`: ESLint's calculated config for `file`, as ESLint prints it.
 pub fn print_config(config: &Path, file: &Path, cache_dir: Option<&Path>) -> anyhow::Result<bool> {
-    let status = host_command(config, cache_dir)?
+    let status = host_command(Some(config), cache_dir)?
         .arg("--print-config")
         .arg(file)
         .stdin(Stdio::null())
@@ -813,7 +936,7 @@ pub struct RunOptions<'a> {
 }
 
 pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
-    let mut command = host_command(options.config, options.cache_dir)?;
+    let mut command = host_command(Some(options.config), options.cache_dir)?;
     if options.quiet {
         command.arg("--quiet");
     }

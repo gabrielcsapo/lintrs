@@ -98,6 +98,14 @@ const CASES = [
   ["--warm-cache", "--cache-dir", "cache", "-c", "x.mjs"],
   ["--warm-cache", "--print-config", "a.js"],
   ["--warm-cache=1"],
+  // Worker modes reject what only one-shot runs take.
+  ["--worker", "src"],
+  ["--worker", "--print-config", "a.js"],
+  ["--worker", "--warm-cache"],
+  ["--worker", "--persistent_worker"],
+  ["--persistent_worker", "--files-report", "report.json"],
+  ["--worker-max-rss", "512"],
+  ["--worker", "--worker-max-rss", "0"],
   ["--help"],
   ["-h"],
   ["--version"],
@@ -221,5 +229,73 @@ test(
       assert.deepEqual(JSON.parse(binding.parseCli(JSON.stringify(argv))), {
         mode: "delegate",
       });
+  },
+);
+
+test(
+  "parseCli hands worker modes to the binary, which starts the host with the startup flags",
+  { skip: binding === undefined && "LINTRS_IN_PROCESS_BINDING is unset" },
+  async t => {
+    const dir = mkdtempSync(join(tmpdir(), "lintrs-cli-parse-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const cli = pathToFileURL(join(import.meta.dirname, "cli.mjs")).href;
+    writeFileSync(
+      join(dir, "cli.mjs"),
+      `import { hostOptions } from ${JSON.stringify(cli)};
+process.stdout.write(JSON.stringify(hostOptions(process.argv.slice(2))));
+`,
+    );
+    for (const [argv, expected] of [
+      [["--worker"], { worker: true, persistentWorker: false }],
+      [
+        ["--persistent_worker", "--quiet", "-f", "json", "-c", "x.mjs"],
+        {
+          worker: false,
+          persistentWorker: true,
+          quiet: true,
+          format: "json",
+          config: "x.mjs",
+        },
+      ],
+      [
+        [
+          "--persistent-worker",
+          "--worker-max-rss",
+          "512",
+          "--concurrency",
+          "2",
+          "--max-concurrency",
+          "3",
+        ],
+        {
+          persistentWorker: true,
+          workerMaxRss: "512",
+          concurrency: "2",
+          maxConcurrency: "3",
+        },
+      ],
+    ]) {
+      await t.test(JSON.stringify(argv), () => {
+        assert.deepEqual(JSON.parse(binding.parseCli(JSON.stringify(argv))), {
+          mode: "delegate",
+        });
+        const actual = spawnSync(binary, argv, {
+          cwd: dir,
+          env: {
+            ...process.env,
+            LINTRS_MAX_CONCURRENCY: "",
+            LINTRS_HOST_DIR: dir,
+          },
+          input: "",
+          encoding: "utf8",
+        });
+        assert.equal(actual.status, 0, actual.stderr);
+        // The host's stdout is the binary's stderr: stdout is the protocol's.
+        assert.equal(actual.stdout, "");
+        const options = JSON.parse(actual.stderr);
+        for (const [key, value] of Object.entries(expected))
+          assert.equal(options[key], value, key);
+      });
+    }
   },
 );
