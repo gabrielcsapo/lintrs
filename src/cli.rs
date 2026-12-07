@@ -5,17 +5,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{ArgGroup, Parser, ValueEnum};
+use clap::{ArgGroup, Parser};
 use serde::{Serialize, Serializer};
-
-#[derive(Clone, Copy, ValueEnum, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Format {
-    /// ESLint's `unix` formatter.
-    Unix,
-    /// ESLint's `LintResult[]` JSON.
-    Json,
-}
 
 /// Runs unchanged ESLint-compatible rules with Rust parsing and type services.
 // Serialized (camelCase) as the options of the in-process launcher's
@@ -32,8 +23,12 @@ pub struct Cli {
     #[arg(long, hide = true)]
     #[serde(skip)]
     pub finalize_host: bool,
-    #[arg(short, long, value_enum, default_value = "unix")]
-    pub format: Format,
+    /// Output format: `unix` (default), `json`, an ESLint formatter name, or a path to a formatter module.
+    #[arg(short, long, value_name = "format", default_value = "unix")]
+    pub format: String,
+    /// Specify file to write report to.
+    #[arg(short = 'o', long, value_name = "file", conflicts_with = "worker_mode")]
+    pub output_file: Option<PathBuf>,
     /// Run only error-level rules and report only errors.
     #[arg(long)]
     pub quiet: bool,
@@ -167,7 +162,7 @@ pub enum Helper {
 
 pub enum Invocation {
     Helper(Helper),
-    Cli(Cli),
+    Cli(Box<Cli>),
 }
 
 /// ESLint's message and exit status (lib/cli.js) for `--print-config` with paths.
@@ -191,7 +186,7 @@ where
             return Ok(Invocation::Helper(helper));
         }
     }
-    Cli::try_parse_from(args).map(Invocation::Cli)
+    Cli::try_parse_from(args).map(|cli| Invocation::Cli(Box::new(cli)))
 }
 
 impl Cli {
@@ -417,6 +412,22 @@ mod tests {
     fn reports_modes_and_usage_errors() {
         assert_eq!(parsed(&["-c=x.mjs"])["options"]["config"], "x.mjs");
         assert_eq!(
+            parsed(&["-o", "out/report.json"])["options"]["outputFile"],
+            "out/report.json"
+        );
+        assert_eq!(
+            parsed(&["--output-file=report.txt"])["options"]["outputFile"],
+            "report.txt"
+        );
+        assert_eq!(
+            parsed(&["-f", "./custom-formatter.js"])["options"]["format"],
+            "./custom-formatter.js"
+        );
+        assert_eq!(
+            parsed(&["--format", "stylish"])["options"]["format"],
+            "stylish"
+        );
+        assert_eq!(
             parsed(&["--max-concurrency", "+3"])["options"]["maxConcurrency"],
             3
         );
@@ -477,6 +488,8 @@ mod tests {
             &["--worker", "src"],
             &["--persistent_worker", "src/a.ts"],
             &["--worker", "--files-report", "files.json"],
+            &["--worker", "--output-file", "report.json"],
+            &["--persistent_worker", "-o", "report.json"],
             &["--worker-max-rss", "1024"],
             &["--worker-max-rss", "1024", "src"],
         ] {

@@ -349,12 +349,14 @@ async function lintFiles(options) {
     if (
       directOutput !== undefined &&
       !result.hasIllFormedFix &&
-      process.stdout.writableLength === 0
+      (directOutput.outputFile !== undefined ||
+        process.stdout.writableLength === 0)
     ) {
       const hasErrors = finalizer.finishToOutput(
         directOutput.format,
         directOutput.quiet,
         directOutput.filesReport ?? null,
+        directOutput.outputFile ?? null,
       );
       return { written: true, hasErrors };
     }
@@ -528,12 +530,14 @@ function finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix) {
   if (
     directOutput !== undefined &&
     !anyIllFormedFix &&
-    process.stdout.writableLength === 0
+    (directOutput.outputFile !== undefined ||
+      process.stdout.writableLength === 0)
   ) {
     const hasErrors = finalizer.finishToOutput(
       directOutput.format,
       directOutput.quiet,
       directOutput.filesReport ?? null,
+      directOutput.outputFile ?? null,
     );
     return { written: true, hasErrors };
   }
@@ -578,6 +582,7 @@ export async function lint({
   directOutput,
   keepSource: keepSourceOption,
   allowMultipleRegistrations = false,
+  onConfig,
 }) {
   const profile = profiler();
   const ownerRef = { owner: undefined };
@@ -632,6 +637,7 @@ export async function lint({
     const loadedConfig = await (profile?.phaseAsync("Configuration load", () =>
       loadConfig(configPath, undefined, { basePath }),
     ) ?? loadConfig(configPath, undefined, { basePath }));
+    onConfig?.(loadedConfig);
     const { configs } = loadedConfig;
     warmRuntime(configs);
     const files =

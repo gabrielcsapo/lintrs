@@ -183,15 +183,24 @@ impl StreamingFinalizer {
     }
 
     /// Finalizes, writes optional `--files-report`, filters `--quiet`, and
-    /// streams the formatted output directly to stdout. Returns whether any
-    /// emitted result has errors (`error_count > 0`).
+    /// streams the formatted output directly to `output_file` or stdout.
+    /// Returns whether any emitted result has errors (`error_count > 0`).
     pub fn finish_to_output(
         &self,
         format: &str,
         quiet: bool,
         files_report: Option<&Path>,
+        output_file: Option<&Path>,
     ) -> anyhow::Result<bool> {
         let mut results = self.finish()?;
+        if let Some(path) = output_file
+            && path.is_dir()
+        {
+            bail!(
+                "Cannot write to output file path, it is a directory: {}",
+                path.display()
+            );
+        }
         if let Some(path) = files_report {
             let paths: Vec<&str> = results
                 .iter()
@@ -206,15 +215,28 @@ impl StreamingFinalizer {
             results.retain(|result| result.error_count > 0);
         }
         let has_errors = results.iter().any(|result| result.error_count > 0);
-        let stdout = std::io::stdout();
-        let mut out = BufWriter::with_capacity(64 * 1024, BlockingStdout(stdout.lock()));
-        if format == "json" {
-            serde_json::to_writer(&mut out, &results)?;
-            out.write_all(b"\n")?;
+        if let Some(path) = output_file {
+            // As ESLint's printResults: the formatter's output verbatim (no
+            // newline console.log would add), and one error for any failure.
+            let write = || -> std::io::Result<()> {
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut out = BufWriter::with_capacity(64 * 1024, std::fs::File::create(path)?);
+                write_formatted(&results, format, &mut out, false)?;
+                out.flush()
+            };
+            write().map_err(|error| {
+                anyhow::anyhow!("There was a problem writing the output file:\n{error}")
+            })?;
         } else {
-            write_unix(&results, &mut out)?;
+            let stdout = std::io::stdout();
+            let mut out = BufWriter::with_capacity(64 * 1024, BlockingStdout(stdout.lock()));
+            write_formatted(&results, format, &mut out, true)?;
+            out.flush()?;
         }
-        out.flush()?;
         Ok(has_errors)
     }
 
@@ -360,6 +382,32 @@ fn cmp_utf16(a: &str, b: &str) -> std::cmp::Ordering {
         a.cmp(b)
     } else {
         a.encode_utf16().cmp(b.encode_utf16())
+    }
+}
+
+/// `newline`: end with the newline `console.log` adds on stdout; files get
+/// the formatter's output as is, as in ESLint.
+fn write_formatted(
+    results: &[LintResult],
+    format: &str,
+    out: &mut impl Write,
+    newline: bool,
+) -> std::io::Result<()> {
+    if format == "json" {
+        serde_json::to_writer(&mut *out, results)?;
+        if newline {
+            out.write_all(b"\n")?;
+        }
+        Ok(())
+    } else if newline {
+        write_unix(results, out)
+    } else {
+        // The unix formatter's own output: lintrs's stdout form without the
+        // final newline (an empty string for a clean run).
+        let mut text = Vec::new();
+        write_unix(results, &mut text)?;
+        text.pop();
+        out.write_all(&text)
     }
 }
 
@@ -759,6 +807,14 @@ pub enum WorkerMode {
 
 /// The Node host started on `cli.mjs` (with `config`, if given); callers add
 /// the mode's arguments.
+/// `--name=value` as one argument, so a value starting with `-` is never
+/// read as a flag by the host's argument parser.
+fn flag_value(name: &str, value: impl AsRef<std::ffi::OsStr>) -> std::ffi::OsString {
+    let mut argument = std::ffi::OsString::from(format!("--{name}="));
+    argument.push(value);
+    argument
+}
+
 fn host_command(config: Option<&Path>, cache_dir: Option<&Path>) -> anyhow::Result<Command> {
     let script = host_dir()?.join("cli.mjs");
     let mut command = Command::new("node");
@@ -773,10 +829,10 @@ fn host_command(config: Option<&Path>, cache_dir: Option<&Path>) -> anyhow::Resu
         ])
         .arg(script);
     if let Some(config) = config {
-        command.arg("--config").arg(config);
+        command.arg(flag_value("config", config));
     }
     if let Some(dir) = cache_dir {
-        command.arg("--cache-dir").arg(dir);
+        command.arg(flag_value("cache-dir", dir));
         if std::env::var_os("NODE_V8_COVERAGE").is_none()
             && std::env::var_os("NODE_DISABLE_COMPILE_CACHE").is_none()
         {
@@ -833,7 +889,7 @@ pub struct WorkerOptions<'a> {
     pub max_rss_mb: Option<f64>,
     pub quiet: bool,
     pub require_native: bool,
-    pub json: bool,
+    pub format: &'a str,
     pub concurrency: &'a str,
     pub max_concurrency: Option<usize>,
     pub cache_dir: Option<&'a Path>,
@@ -848,7 +904,7 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
         max_rss_mb,
         quiet,
         require_native,
-        json,
+        format,
         concurrency,
         max_concurrency,
         cache_dir,
@@ -871,8 +927,8 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
     if require_native {
         command.arg("--require-native");
     }
-    if json {
-        command.args(["--format", "json"]);
+    if format != "unix" {
+        command.args(["--format", format]);
     }
     if concurrency != "off" {
         command.args(["--concurrency", concurrency]);
@@ -958,7 +1014,8 @@ pub struct RunOptions<'a> {
     pub quiet: bool,
     pub require_native: bool,
     pub files_report: Option<&'a Path>,
-    pub json: bool,
+    pub format: &'a str,
+    pub output_file: Option<&'a Path>,
     pub concurrency: &'a str,
     pub max_concurrency: Option<usize>,
     pub cache_dir: Option<&'a Path>,
@@ -973,14 +1030,17 @@ pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
         command.arg("--require-native");
     }
     if let Some(path) = options.files_report {
-        command.arg("--files-report").arg(path);
+        command.arg(flag_value("files-report", path));
     }
     command.args(["--concurrency", options.concurrency]);
     if let Some(max) = options.max_concurrency {
         command.args(["--max-concurrency", &max.to_string()]);
     }
-    if options.json {
-        command.args(["--format", "json"]);
+    if options.format != "unix" {
+        command.arg(flag_value("format", options.format));
+    }
+    if let Some(path) = options.output_file {
+        command.arg(flag_value("output-file", path));
     }
     command.arg("--").args(options.paths);
     attach_native_binding(&mut command);
@@ -1331,6 +1391,52 @@ mod tests {
         assert_eq!(
             String::from_utf8(two).unwrap(),
             "a.ts:1:1: Unexpected 'debugger' statement. [Error/no-debugger]\nb.ts:0:0: Parsing error [Error]\n\n2 problems\n"
+        );
+    }
+
+    #[test]
+    fn finish_to_output_writes_file_creating_parent_dirs_and_rejects_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let output_path = dir.path().join("nested/dir/report.json");
+        let known: std::collections::HashSet<String> =
+            ["demo/rule".to_owned()].into_iter().collect();
+        let finalizer = super::StreamingFinalizer::new(known.clone(), true);
+        let payload = serde_json::json!({
+            "filePath": "/tmp/a.js",
+            "text": "debugger;\n",
+            "messages": [{
+                "ruleId": "demo/rule",
+                "severity": 2,
+                "message": "bad",
+                "line": 1,
+                "column": 1,
+                "nodeType": "DebuggerStatement",
+                "suggestions": [],
+            }],
+            "usedDeprecatedRules": [],
+            "skippedRules": [],
+            "noInlineConfig": false,
+            "reportUnusedDisableDirectives": 0,
+            "reportUnusedInlineConfigs": 0,
+        });
+        finalizer.push_json(payload.to_string()).unwrap();
+        let has_errors = finalizer
+            .finish_to_output("json", false, None, Some(&output_path))
+            .unwrap();
+        assert!(has_errors);
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&output_path).unwrap()).unwrap();
+        assert_eq!(written.as_array().unwrap().len(), 1);
+        assert_eq!(written[0]["filePath"], "/tmp/a.js");
+
+        let dir_finalizer = super::StreamingFinalizer::new(known, false);
+        let err = dir_finalizer
+            .finish_to_output("unix", false, None, Some(dir.path()))
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Cannot write to output file path, it is a directory"),
+            "unexpected error: {err}"
         );
     }
 }

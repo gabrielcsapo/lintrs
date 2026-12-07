@@ -78,6 +78,7 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
     options: {
       config: { type: "string", short: "c" },
       format: { type: "string", short: "f" },
+      "output-file": { type: "string", short: "o" },
       quiet: { type: "boolean" },
       "no-quiet": { type: "boolean" },
       "require-native": { type: "boolean" },
@@ -90,10 +91,12 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
     },
   });
   const format = values.format ?? defaults.format ?? "unix";
-  if (format !== "unix" && format !== "json") {
-    throw new Error(
-      `--format expects "unix" or "json"; found ${JSON.stringify(format)}`,
-    );
+  if (format.length === 0) {
+    throw new Error("--format expects a non-empty formatter name or path");
+  }
+  const outputFile = values["output-file"];
+  if (outputFile !== undefined && outputFile.length === 0) {
+    throw new Error("--output-file expects a non-empty file path");
   }
   // The last of a flag and its negation wins.
   let quiet = defaults.quiet ?? false;
@@ -132,6 +135,7 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
   return {
     config: values.config ?? defaults.config ?? "eslint.config.mjs",
     format,
+    outputFile,
     quiet,
     requireNative,
     filesReport: values["files-report"],

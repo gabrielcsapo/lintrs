@@ -75,6 +75,7 @@ export async function runCli(options) {
     requireNative = false,
     filesReport,
     format = "unix",
+    outputFile,
     concurrency: concurrencyArg = "off",
     maxConcurrency: maxConcurrencyArg,
     printConfig,
@@ -101,10 +102,13 @@ export async function runCli(options) {
     throw new Error("--worker and --persistent_worker cannot be used together");
   if (
     workerMode &&
-    (paths.length > 0 || filesReport !== undefined || printConfig !== undefined)
+    (paths.length > 0 ||
+      filesReport !== undefined ||
+      outputFile !== undefined ||
+      printConfig !== undefined)
   )
     throw new Error(
-      "Worker requests carry their own paths, --files-report and --print-config",
+      "Worker requests carry their own paths, --files-report, --output-file and --print-config",
     );
   if (!workerMode && workerMaxRss !== undefined)
     throw new Error(
@@ -188,6 +192,22 @@ export async function runCli(options) {
     return;
   }
 
+  const cwd = process.cwd();
+  const formatModule =
+    format !== "unix" && format !== "json"
+      ? await import("./format.mjs")
+      : outputFile !== undefined
+        ? await import("./format.mjs")
+        : undefined;
+  const resolvedOutputFile = formatModule?.assertOutputFilePath(
+    outputFile,
+    cwd,
+  );
+  const builtinFormat = format === "unix" || format === "json";
+  const formatter = builtinFormat
+    ? undefined
+    : await formatModule.loadFormatter(format, { cwd });
+
   const profileEnabled =
     (process.env.TIMING ?? "") !== "" ||
     (process.env.LINTRS_TYPE_PROFILE ?? "") !== "" ||
@@ -204,23 +224,32 @@ export async function runCli(options) {
     "Host imports",
     () => import("./parallel.mjs"),
   ) ?? import("./parallel.mjs"));
+  let loadedConfig;
   const result = await lint({
     configPath: config,
     // As ESLint's CLI does for `-c`: patterns and relative paths resolve
     // from the working directory, wherever the config module lives. The
     // default config is ./eslint.config.mjs, so that root is unchanged.
-    basePath: process.cwd(),
+    basePath: cwd,
     paths,
     quiet,
     requireNative,
     concurrency,
     maxConcurrency,
     profiles,
-    directOutput: {
-      format,
-      quiet,
-      filesReport,
-    },
+    directOutput: builtinFormat
+      ? {
+          format,
+          quiet,
+          filesReport,
+          outputFile: resolvedOutputFile,
+        }
+      : undefined,
+    onConfig: builtinFormat
+      ? undefined
+      : loaded => {
+          loadedConfig = loaded;
+        },
   });
   profile?.addWall(performance.now() - started);
   if (result?.written === true) {
@@ -233,12 +262,16 @@ export async function runCli(options) {
         `${JSON.stringify(results.map(item => item.filePath))}\n`,
       );
     if (quiet) results = results.filter(item => item.errorCount > 0);
-    if (format === "json") {
-      process.stdout.write(`${JSON.stringify(results)}\n`);
-    } else {
-      const { formatUnix } = await import("./results.mjs");
-      process.stdout.write(formatUnix(results));
-    }
+    const { writeFormattedOutput } =
+      formatModule ?? (await import("./format.mjs"));
+    await writeFormattedOutput({
+      results,
+      format,
+      formatter,
+      outputFile,
+      cwd,
+      loadedConfig,
+    });
     process.exitCode = results.some(item => item.errorCount > 0) ? 1 : 0;
   }
   if (profile !== undefined)
@@ -293,6 +326,7 @@ export function hostOptions(argv) {
       "require-native": { type: "boolean", default: false },
       "files-report": { type: "string" },
       format: { type: "string", default: "unix" },
+      "output-file": { type: "string" },
       concurrency: { type: "string", default: "off" },
       "max-concurrency": { type: "string" },
       "print-config": { type: "string" },
@@ -309,6 +343,7 @@ export function hostOptions(argv) {
     requireNative: values["require-native"],
     filesReport: values["files-report"],
     format: values.format,
+    outputFile: values["output-file"],
     concurrency: values.concurrency,
     maxConcurrency: values["max-concurrency"],
     printConfig: values["print-config"],

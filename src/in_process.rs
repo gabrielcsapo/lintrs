@@ -1062,7 +1062,8 @@ unsafe extern "C" fn finalizer_finish_json(env: Env, info: CallbackInfo) -> Valu
 
 unsafe extern "C" fn finalizer_finish_to_output(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
-        let ([format_arg, quiet_arg, files_report_arg], this) = arguments(env, info)?;
+        let ([format_arg, quiet_arg, files_report_arg, output_file_arg], this) =
+            arguments(env, info)?;
         let pointer = finalizer_pointer(env, this)?;
         let format = string(env, format_arg)?;
         let mut quiet = false;
@@ -1076,6 +1077,14 @@ unsafe extern "C" fn finalizer_finish_to_output(env: Env, info: CallbackInfo) ->
             4 => Some(std::path::PathBuf::from(string(env, files_report_arg)?)), // napi_string
             _ => return Err("Expected filesReport to be a string, null, or undefined".to_owned()),
         };
+        let mut output_kind = 0;
+        // SAFETY: Output points at a live stack slot.
+        checked(unsafe { clock_typeof(env, output_file_arg, &mut output_kind) })?;
+        let output_file = match output_kind {
+            0 | 1 => None, // napi_undefined | napi_null
+            4 => Some(std::path::PathBuf::from(string(env, output_file_arg)?)), // napi_string
+            _ => return Err("Expected outputFile to be a string, null, or undefined".to_owned()),
+        };
         // SAFETY: Node roots the receiver for the entire callback.
         let state = unsafe { &*pointer };
         if state.attached {
@@ -1083,7 +1092,12 @@ unsafe extern "C" fn finalizer_finish_to_output(env: Env, info: CallbackInfo) ->
         }
         let finalizer = state.active()?;
         let has_errors = finalizer
-            .finish_to_output(&format, quiet, files_report.as_deref())
+            .finish_to_output(
+                &format,
+                quiet,
+                files_report.as_deref(),
+                output_file.as_deref(),
+            )
             .map_err(|error| format!("lintrs: {error:#}"))?;
         let mut result = ptr::null_mut();
         // SAFETY: Node writes a boolean handle into a live output slot.
