@@ -1,8 +1,14 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineConfig } from "@rspress/core";
 import remarkMermaid from "./scripts/remark-mermaid";
 
 const siteUrl = "https://gabrielcsapo.github.io/lintrs/";
+// The released version, from the repository's package.json at build time;
+// the docs workflow redeploys when it changes (a release bump).
+const { version } = JSON.parse(
+  readFileSync(join(import.meta.dirname, "../package.json"), "utf8"),
+);
 const title = "lintrs — keep your ESLint config, run it on Rust";
 const description =
   "lintrs runs the rules in your existing eslint.config.mjs, typed typescript-eslint rules included, with oxc parsing and a native TypeScript 7 checker. Write your own type-aware lint rules in Rust.";
@@ -98,6 +104,10 @@ export default defineConfig({
         text: "Documentation",
         link: "/guide/introduction",
         activeMatch: "^/(guide|reference|benchmarks|contributing)",
+      },
+      {
+        text: `v${version}`,
+        link: `https://github.com/gabrielcsapo/lintrs/releases/tag/v${version}`,
       },
     ],
     sidebar: Object.fromEntries(

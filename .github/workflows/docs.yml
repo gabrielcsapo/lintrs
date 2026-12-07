@@ -6,6 +6,8 @@ on:
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
+      # Releases bump the version the docs show.
+      - "package.json"
   workflow_dispatch:
 
 permissions:
