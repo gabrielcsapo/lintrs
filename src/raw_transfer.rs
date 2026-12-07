@@ -138,6 +138,10 @@ pub(crate) struct Job {
     /// parsing errors, as ESLint's default parser does. Parsers that, like
     /// typescript-eslint's, leave them to rules get `false`.
     pub early_errors: bool,
+    /// Optional in-memory source text (used for autofix re-lint passes);
+    /// when `None`, the file is read from `path` on disk.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 pub(crate) type Parsed = Result<AllocatorGuard<'static>, Failure>;
@@ -300,7 +304,7 @@ impl Driver {
             // pools hold an allocator for every permit; on Windows the pool
             // may hold fewer, and `get` waits for one.
             let guard = pool.get();
-            let (index, path, module_type, early_errors) = {
+            let (index, path, source_override, module_type, early_errors) = {
                 let mut queue = lock(&self.queue);
                 if queue.closed || queue.next >= queue.jobs.len() {
                     let done = queue.closed || queue.input_closed;
@@ -315,8 +319,14 @@ impl Driver {
                 }
                 let index = queue.next;
                 queue.next += 1;
-                let job = &queue.jobs[index];
-                (index, job.path.clone(), job.source_type, job.early_errors)
+                let job = &mut queue.jobs[index];
+                (
+                    index,
+                    job.path.clone(),
+                    job.text.take(),
+                    job.source_type,
+                    job.early_errors,
+                )
             };
             // Tests: a panic outside `parse_into`, which nothing catches.
             #[cfg(test)]
@@ -326,7 +336,7 @@ impl Driver {
             );
             // A panic must still leave a result, or JS would wait on it forever.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                parse_into(&guard, &path, module_type, early_errors)
+                parse_into(&guard, &path, source_override, module_type, early_errors)
             }))
             .unwrap_or_else(|_| {
                 Err(Failure::Read(format!(
@@ -460,16 +470,21 @@ fn syntax_error(text: &str, diagnostics: &[OxcDiagnostic]) -> SyntaxError {
     }
 }
 
-/// Parses `path` into `allocator` and writes the raw-transfer metadata the
-/// runtime reads (offset of `Program`, tokens, TS/JSX/BOM flags).
+/// Parses `path` (or `source_override` when given) into `allocator` and writes
+/// the raw-transfer metadata the runtime reads (offset of `Program`, tokens,
+/// TS/JSX/BOM flags).
 fn parse_into(
     allocator: &Allocator,
     path: &Path,
+    source_override: Option<String>,
     module_type: Option<ModuleType>,
     early_errors: bool,
 ) -> Result<(), Failure> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?;
+    let text = match source_override {
+        Some(text) => text,
+        None => std::fs::read_to_string(path)
+            .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?,
+    };
     // ESLint parses the text without its BOM (`sourceCode.hasBOM` says
     // whether there was one), so a hashbang after a BOM still parses.
     let has_bom = text.starts_with(BOM);
@@ -663,7 +678,7 @@ mod tests {
         std::fs::write(&path, source).unwrap();
         let pool = AllocatorPool::new_fixed_size(1);
         let allocator = pool.get();
-        match parse_into(&allocator, &path, module_type, early_errors) {
+        match parse_into(&allocator, &path, None, module_type, early_errors) {
             Ok(()) => None,
             Err(Failure::Syntax(error)) => Some(error),
             Err(Failure::Read(message)) => panic!("{message}"),
@@ -740,6 +755,7 @@ mod tests {
                 path: panicking,
                 source_type: None,
                 early_errors: false,
+                text: None,
             },
         );
         let driver = Driver::start(files).unwrap();
@@ -774,6 +790,7 @@ mod tests {
                     path,
                     source_type: None,
                     early_errors: false,
+                    text: None,
                 }
             })
             .collect()
@@ -811,6 +828,7 @@ mod tests {
                 path: dir.path().join("missing.ts"),
                 source_type: None,
                 early_errors: false,
+                text: None,
             },
         );
         let driver = Driver::start(files).unwrap();
@@ -880,5 +898,42 @@ mod tests {
         assert!(driver.push(Vec::new()).is_err());
         driver.close();
         assert_eq!(Arc::strong_count(&driver), 1);
+    }
+
+    #[test]
+    fn streaming_driver_parses_in_memory_text_without_reading_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let virtual_path = dir.path().join("virtual.ts");
+        let driver = Driver::start_streaming().unwrap();
+        driver
+            .push(vec![
+                Job {
+                    path: virtual_path.clone(),
+                    source_type: Some(ModuleType::Module),
+                    early_errors: false,
+                    text: Some("export const ok = 1;\n".to_owned()),
+                },
+                Job {
+                    path: virtual_path,
+                    source_type: Some(ModuleType::Module),
+                    early_errors: false,
+                    text: Some("export const = ;\n".to_owned()),
+                },
+            ])
+            .unwrap();
+        driver.finish_input();
+        match driver.next().unwrap() {
+            Some(Ok(guard)) => driver.hold(guard),
+            Some(Err(err)) => panic!("expected parsed virtual file, got err {err:?}"),
+            None => panic!("expected parsed virtual file, got None"),
+        }
+        match driver.next().unwrap() {
+            Some(Err(Failure::Syntax(error))) => assert_eq!(error.line, 1),
+            Some(Err(err)) => panic!("expected syntax error, got err {err:?}"),
+            Some(Ok(_)) => panic!("expected syntax error, got Ok"),
+            None => panic!("expected syntax error, got None"),
+        }
+        assert!(driver.next().unwrap().is_none());
+        driver.close();
     }
 }

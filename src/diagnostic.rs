@@ -99,6 +99,8 @@ pub struct LintResult {
     pub used_deprecated_rules: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 impl LintResult {
@@ -119,6 +121,7 @@ impl LintResult {
             fixable_warning_count: 0,
             used_deprecated_rules: Vec::new(),
             source: None,
+            output: None,
         };
         result.recount();
         if result.error_count + result.warning_count > 0 {
@@ -145,6 +148,7 @@ impl LintResult {
             fixable_warning_count: 0,
             used_deprecated_rules: Vec::new(),
             source: None,
+            output: None,
         };
         result.recount();
         if keep_source && result.error_count + result.warning_count > 0 {

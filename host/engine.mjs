@@ -25,10 +25,14 @@ import {
   inlineGlobalsForConfig,
 } from "./inline-config.mjs";
 import { profiler } from "./profile.mjs";
-import { encodeIllFormedFixes } from "./results.mjs";
+import { buildLintResult, createFixPredicate, runAutofixLoop } from "./fix.mjs";
+import { encodeIllFormedFixes, finalizeHost } from "./results.mjs";
 import { hostCommand } from "./host-command.mjs";
 import { tracer } from "./trace.mjs";
 import { createTypeServices, isTypedConfig } from "./type-services.mjs";
+
+const FIX_BUFFER_ID_OFFSET = 64;
+const PASS_FAILED = Symbol("lintrs autofix pass failed");
 
 const NativeWeakMap = WeakMap;
 const require = createRequire(import.meta.url);
@@ -418,6 +422,9 @@ export async function runHost({
   nextBatch,
   quiet = false,
   requireNative = false,
+  fix = false,
+  fixDryRun = false,
+  fixType,
   services,
   loadedConfig,
   inlineOverrides,
@@ -429,6 +436,7 @@ export async function runHost({
   resolvedNativeLibraries,
   allowMultipleRegistrations = false,
 }) {
+  const isFixing = Boolean(fix || fixDryRun);
   const profile = profiler();
   const loaded = loadedConfig ?? (await loadConfig(configPath));
   const {
@@ -547,6 +555,56 @@ export async function runHost({
     finalizerBatch.length = 0;
     finalizerBatchBytes = 0;
   };
+  const shouldFix = isFixing
+    ? createFixPredicate({
+        quiet,
+        fixTypes: fixType,
+        getRule: id => rules.get(id) ?? lookupRule?.(id),
+      })
+    : false;
+  const finalizeSingleEntry = (config, entry, textWithoutBom) => {
+    if (entry.parseFailed) {
+      return buildLintResult({
+        filePath: entry.filePath,
+        text: textWithoutBom,
+        messages: entry.messages,
+        usedDeprecatedRules: entry.usedDeprecatedRules,
+        keepSource,
+      });
+    }
+    const isGraphQL = entry.filePath.endsWith(".graphql");
+    const prefixes = isGraphQL ? [] : (entry.directivePrefixes ?? []);
+    if (
+      entry.skipComments === true ||
+      !textMayHaveDirectives(textWithoutBom, prefixes)
+    ) {
+      const hasSuppressed = entry.messages.some(
+        message => message.suppressions !== undefined,
+      );
+      const messages = hasSuppressed
+        ? entry.messages.filter(message => message.suppressions === undefined)
+        : entry.messages;
+      const suppressedMessages = hasSuppressed
+        ? entry.messages.filter(message => message.suppressions !== undefined)
+        : [];
+      return buildLintResult({
+        filePath: entry.filePath,
+        text: textWithoutBom,
+        messages,
+        suppressedMessages,
+        usedDeprecatedRules: entry.usedDeprecatedRules,
+        keepSource,
+      });
+    }
+    const fullEntry = { ...entry, text: textWithoutBom };
+    directiveRulesFor(fullEntry, config);
+    const [finalized] = finalizeHost({
+      files: [fullEntry],
+      knownRules,
+      root,
+    });
+    return finalized;
+  };
   const emitFor = (config, entry) => {
     directiveRulesFor(entry, config);
     emit(entry);
@@ -647,6 +705,7 @@ export async function runHost({
         // the runtime decodes from it rather than reading the file again.
         const text = context.sourceCode.text;
         current.text = text;
+        current.hasBOM = context.sourceCode.hasBOM === true;
         const prefixes = current.cached.prefixes;
         current.hasDirectiveComments = textMayHaveDirectives(text, prefixes)
           ? commentsMayHaveDirectives(
@@ -1066,7 +1125,13 @@ export async function runHost({
         if (message === undefined) continue;
         unparsed.add(filePath);
         // No line or column, as in ESLint.
-        emit(parseFailure(filePath, fileConfigs.get(filePath), rules, message));
+        const fileConfig = fileConfigs.get(filePath);
+        const failure = parseFailure(filePath, fileConfig, rules, message);
+        emit(
+          isFixing
+            ? finalizeSingleEntry(fileConfig, failure, failure.text)
+            : failure,
+        );
       }
       if (unparsed.size > 0) {
         jsFiles = jsFiles.filter(file => !unparsed.has(file));
@@ -1135,6 +1200,193 @@ export async function runHost({
     }
     return entry;
   };
+  let fixParser;
+  const parseInMemory = (filePath, text, cached) => {
+    const job = JSON.stringify([
+      {
+        path: filePath,
+        text,
+        sourceType: cached.sourceType,
+        earlyErrors: cached.earlyErrors,
+      },
+    ]);
+    if (fixParser === undefined && typeof binding.rawParseStream === "function")
+      fixParser = binding.rawParseStream();
+    if (fixParser !== undefined) {
+      fixParser.push(job);
+      return fixParser.next();
+    }
+    const oneShot = binding.rawParse(job);
+    try {
+      return oneShot.next();
+    } finally {
+      oneShot.close();
+    }
+  };
+  const lintJsPass = (
+    filePath,
+    config,
+    cached,
+    parsed,
+    bufferIdOffset = 0,
+    textOverride = undefined,
+  ) => {
+    if (typeof parsed === "string") {
+      const { message, line, column } = JSON.parse(parsed);
+      const rawText = textOverride ?? readFileSync(filePath, "utf8");
+      const textWithoutBom =
+        rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+      return {
+        failed: false,
+        rawText,
+        textWithoutBom,
+        entry: {
+          filePath,
+          text: textWithoutBom,
+          messages: [
+            {
+              ruleId: null,
+              severity: 2,
+              message: `Parsing error: ${message}`,
+              line,
+              column,
+              nodeType: null,
+              fatal: true,
+            },
+          ],
+          usedDeprecatedRules: cached.usedDeprecatedRules,
+          noInlineConfig: false,
+          reportUnusedDisableDirectives: 0,
+          reportUnusedInlineConfigs: 0,
+          skippedRules: [],
+          parseFailed: true,
+        },
+      };
+    }
+    const [rawBufferId, buffer] = parsed;
+    const bufferId = rawBufferId + bufferIdOffset;
+    current = { config, cached, filePath, reports: [] };
+    try {
+      const result = runtime.lintFile(
+        filePath,
+        bufferId,
+        buffer,
+        cached.enabled,
+        cached.optionsIds,
+        cached.settingsJSON,
+        cached.globalsJSON,
+        // lintrs times rules itself (TIMING); the runtime's timings stay off.
+        false,
+        null,
+      );
+      if (result !== null) {
+        const response = JSON.parse(result);
+        if (response.Failure !== undefined) {
+          failures.push(new Error(`${filePath}: ${response.Failure.message}`));
+          return { failed: true };
+        }
+        const { diagnostics } = response.Success;
+        if (diagnostics.length !== current.reports.length) {
+          throw new Error(`Diagnostic count mismatch for ${filePath}`);
+        }
+        current.diagnostics = diagnostics;
+      }
+      // The text the runtime decoded for the file's rules, if any ran.
+      const rawText =
+        textOverride !== undefined
+          ? textOverride
+          : current.text !== undefined
+            ? current.hasBOM
+              ? `\uFEFF${current.text}`
+              : current.text
+            : readFileSync(filePath, "utf8");
+      const text =
+        rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+      const position = lazyPositions(text);
+      const nativeMessages =
+        nativeRules.size === 0
+          ? undefined
+          : nativeMessagesFor(filePath, config, position, false);
+      const messages = (current.diagnostics ?? []).map((diagnostic, index) => {
+        const report = current.reports[index];
+        const start =
+          report.loc === undefined
+            ? position(diagnostic.start)
+            : {
+                line: (report.loc.start ?? report.loc).line,
+                column: (report.loc.start ?? report.loc).column + 1,
+              };
+        const end =
+          report.loc === undefined
+            ? diagnostic.end === diagnostic.start
+              ? undefined
+              : position(diagnostic.end)
+            : report.loc.end === undefined
+              ? undefined
+              : {
+                  line: report.loc.end.line,
+                  column: report.loc.end.column + 1,
+                };
+        const fix = mergeFixes(diagnostic.fixes, text);
+        const suggestions = (diagnostic.suggestions ?? []).map(
+          (suggestion, index) => ({
+            ...(suggestion.messageId === null
+              ? {}
+              : { messageId: suggestion.messageId }),
+            desc: suggestion.message,
+            ...(report.suggestionData[index] === undefined
+              ? {}
+              : { data: report.suggestionData[index] }),
+            fix: mergeFixes(suggestion.fixes, text),
+          }),
+        );
+        return {
+          ruleId: report.id,
+          severity: report.severity,
+          message: diagnostic.message,
+          line: start.line,
+          column: start.column,
+          nodeType: report.nodeType,
+          ...(diagnostic.messageId === null
+            ? {}
+            : { messageId: diagnostic.messageId }),
+          ...(end === undefined
+            ? {}
+            : { endLine: end.line, endColumn: end.column }),
+          ...(fix === undefined ? {} : { fix }),
+          suggestions,
+        };
+      });
+      if (nativeMessages !== undefined && nativeMessages.length > 0)
+        messages.push(...nativeMessages);
+      if (messages.length > 1) messages.sort(compareMessages);
+      const skipComments = current.hasDirectiveComments === false;
+      return {
+        failed: false,
+        rawText,
+        textWithoutBom: text,
+        entry: {
+          filePath,
+          text: skipComments
+            ? keepSource && messages.length > 0
+              ? text
+              : ""
+            : finalizeText(text, messages, cached.prefixes, keepSource),
+          messages,
+          usedDeprecatedRules: cached.usedDeprecatedRules,
+          noInlineConfig: cached.noInlineConfig,
+          handledInlineGlobals: cached.handledInlineGlobals,
+          reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+          reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+          skippedRules: cached.skippedRules,
+          directivePrefixes: cached.prefixes,
+          ...(skipComments ? { skipComments: true } : {}),
+        },
+      };
+    } finally {
+      current = undefined;
+    }
+  };
   // `parsed` is `[bufferId, buffer]`, or the file's parsing error as JSON.
   const lintFileBody = (filePath, parsed) => {
     const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
@@ -1142,127 +1394,81 @@ export async function runHost({
       throw new Error(
         `Processors are not implemented by the compatibility host: ${filePath}`,
       );
-    if (typeof parsed === "string") {
-      // ESLint reports a file its parser rejects and lints the rest.
-      const { message, line, column } = JSON.parse(parsed);
-      const failure = parseFailure(
-        filePath,
-        config,
-        rules,
-        `Parsing error: ${message}`,
-        { line, column },
-      );
-      lastFileBytes = failure.text.length;
-      emit(failure);
+    const cached = runtimeConfigFor(config);
+    if (!isFixing) {
+      if (typeof parsed === "string") {
+        // ESLint reports a file its parser rejects and lints the rest.
+        const { message, line, column } = JSON.parse(parsed);
+        const failure = parseFailure(
+          filePath,
+          config,
+          rules,
+          `Parsing error: ${message}`,
+          { line, column },
+        );
+        lastFileBytes = failure.text.length;
+        emit(failure);
+        services?.finish?.(filePath);
+        return;
+      }
+      const pass = lintJsPass(filePath, config, cached, parsed);
+      if (!pass.failed) {
+        lastFileBytes = pass.textWithoutBom.length;
+        emitFor(config, pass.entry);
+      }
       services?.finish?.(filePath);
       return;
     }
-    const [bufferId, buffer] = parsed;
-    const cached = runtimeConfigFor(config);
-    current = { config, cached, filePath, reports: [] };
-    const result = runtime.lintFile(
-      filePath,
-      bufferId,
-      buffer,
-      cached.enabled,
-      cached.optionsIds,
-      cached.settingsJSON,
-      cached.globalsJSON,
-      // lintrs times rules itself (TIMING); the runtime's timings stay off.
-      false,
-      null,
-    );
-    if (result !== null) {
-      const response = JSON.parse(result);
-      if (response.Failure !== undefined)
-        failures.push(new Error(`${filePath}: ${response.Failure.message}`));
-      else {
-        const { diagnostics } = response.Success;
-        if (diagnostics.length !== current.reports.length) {
-          throw new Error(`Diagnostic count mismatch for ${filePath}`);
-        }
-        current.diagnostics = diagnostics;
+    try {
+      const firstPass = lintJsPass(filePath, config, cached, parsed);
+      if (firstPass.failed) return;
+      lastFileBytes = firstPass.textWithoutBom.length;
+      if (firstPass.entry.parseFailed) {
+        emit(
+          finalizeSingleEntry(
+            config,
+            firstPass.entry,
+            firstPass.textWithoutBom,
+          ),
+        );
+        return;
       }
+      const finalResult = runAutofixLoop({
+        initialText: firstPass.rawText,
+        shouldFix,
+        keepSource,
+        lintPass: (passText, passNumber) => {
+          if (passNumber === 1) {
+            return finalizeSingleEntry(
+              config,
+              firstPass.entry,
+              firstPass.textWithoutBom,
+            );
+          }
+          services?.updateFile?.(filePath, passText, config);
+          const reparsed = parseInMemory(filePath, passText, cached);
+          const nextPass = lintJsPass(
+            filePath,
+            config,
+            cached,
+            reparsed,
+            FIX_BUFFER_ID_OFFSET,
+            passText,
+          );
+          if (nextPass.failed) throw PASS_FAILED;
+          return finalizeSingleEntry(
+            config,
+            nextPass.entry,
+            nextPass.textWithoutBom,
+          );
+        },
+      });
+      emit(finalResult);
+    } catch (error) {
+      if (error !== PASS_FAILED) throw error;
+    } finally {
+      services?.finish?.(filePath);
     }
-    // The text the runtime decoded for the file's rules, if any ran.
-    const rawText = current.text ?? readFileSync(filePath, "utf8");
-    const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
-    lastFileBytes = text.length;
-    const position = lazyPositions(text);
-    const nativeMessages =
-      nativeRules.size === 0
-        ? undefined
-        : nativeMessagesFor(filePath, config, position, false);
-    const messages = (current.diagnostics ?? []).map((diagnostic, index) => {
-      const report = current.reports[index];
-      const start =
-        report.loc === undefined
-          ? position(diagnostic.start)
-          : {
-              line: (report.loc.start ?? report.loc).line,
-              column: (report.loc.start ?? report.loc).column + 1,
-            };
-      const end =
-        report.loc === undefined
-          ? diagnostic.end === diagnostic.start
-            ? undefined
-            : position(diagnostic.end)
-          : report.loc.end === undefined
-            ? undefined
-            : { line: report.loc.end.line, column: report.loc.end.column + 1 };
-      const fix = mergeFixes(diagnostic.fixes, text);
-      const suggestions = (diagnostic.suggestions ?? []).map(
-        (suggestion, index) => ({
-          ...(suggestion.messageId === null
-            ? {}
-            : { messageId: suggestion.messageId }),
-          desc: suggestion.message,
-          ...(report.suggestionData[index] === undefined
-            ? {}
-            : { data: report.suggestionData[index] }),
-          fix: mergeFixes(suggestion.fixes, text),
-        }),
-      );
-      return {
-        ruleId: report.id,
-        severity: report.severity,
-        message: diagnostic.message,
-        line: start.line,
-        column: start.column,
-        nodeType: report.nodeType,
-        ...(diagnostic.messageId === null
-          ? {}
-          : { messageId: diagnostic.messageId }),
-        ...(end === undefined
-          ? {}
-          : { endLine: end.line, endColumn: end.column }),
-        ...(fix === undefined ? {} : { fix }),
-        suggestions,
-      };
-    });
-    if (nativeMessages !== undefined && nativeMessages.length > 0)
-      messages.push(...nativeMessages);
-    if (messages.length > 1) messages.sort(compareMessages);
-    const skipComments = current.hasDirectiveComments === false;
-    emitFor(config, {
-      filePath,
-      text: skipComments
-        ? keepSource && messages.length > 0
-          ? text
-          : ""
-        : finalizeText(text, messages, cached.prefixes, keepSource),
-      messages,
-      usedDeprecatedRules: cached.usedDeprecatedRules,
-      noInlineConfig: cached.noInlineConfig,
-      handledInlineGlobals: cached.handledInlineGlobals,
-      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-      skippedRules: cached.skippedRules,
-      directivePrefixes: cached.prefixes,
-      ...(skipComments ? { skipComments: true } : {}),
-    });
-    services?.finish?.(filePath);
-    current = undefined;
   };
   // LINTRS_TRACE: one span per file, with each rule's time on it and the
   // process's memory once the file finished.
@@ -1306,28 +1512,74 @@ export async function runHost({
   const lintNativeOnly = filePath => {
     const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
     const cached = finalizeConfigFor(config);
-    const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
-    const messages = nativeMessagesFor(
-      filePath,
-      config,
-      lazyPositions(text),
-      true,
-    );
-    messages.sort((a, b) => a.line - b.line || a.column - b.column);
-    emitFor(config, {
-      filePath,
-      text: finalizeText(text, messages, cached.prefixes, keepSource),
-      messages,
-      usedDeprecatedRules: cached.usedDeprecatedRules,
-      noInlineConfig: cached.noInlineConfig,
-      handledInlineGlobals: cached.handledInlineGlobals,
-      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-      skippedRules: cached.skippedRules,
-      directivePrefixes: cached.prefixes,
-    });
-    services?.finish?.(filePath);
-    if (dynamic) fileConfigs.delete(filePath);
+    if (!isFixing) {
+      const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
+      const messages = nativeMessagesFor(
+        filePath,
+        config,
+        lazyPositions(text),
+        true,
+      );
+      messages.sort((a, b) => a.line - b.line || a.column - b.column);
+      emitFor(config, {
+        filePath,
+        text: finalizeText(text, messages, cached.prefixes, keepSource),
+        messages,
+        usedDeprecatedRules: cached.usedDeprecatedRules,
+        noInlineConfig: cached.noInlineConfig,
+        handledInlineGlobals: cached.handledInlineGlobals,
+        reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+        reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+        skippedRules: cached.skippedRules,
+        directivePrefixes: cached.prefixes,
+      });
+      services?.finish?.(filePath);
+      if (dynamic) fileConfigs.delete(filePath);
+      return;
+    }
+    try {
+      const initialText = readFileSync(filePath, "utf8");
+      const finalResult = runAutofixLoop({
+        initialText,
+        shouldFix,
+        keepSource,
+        lintPass: (passText, passNumber) => {
+          if (passNumber > 1) {
+            services?.updateFile?.(filePath, passText, config);
+          }
+          const textWithoutBom =
+            passText.charCodeAt(0) === 0xfeff ? passText.slice(1) : passText;
+          const messages = nativeMessagesFor(
+            filePath,
+            config,
+            lazyPositions(textWithoutBom),
+            true,
+          );
+          if (messages.length > 1) messages.sort(compareMessages);
+          return finalizeSingleEntry(
+            config,
+            {
+              filePath,
+              text: textWithoutBom,
+              messages,
+              usedDeprecatedRules: cached.usedDeprecatedRules,
+              noInlineConfig: cached.noInlineConfig,
+              handledInlineGlobals: cached.handledInlineGlobals,
+              reportUnusedDisableDirectives:
+                cached.reportUnusedDisableDirectives,
+              reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+              skippedRules: cached.skippedRules,
+              directivePrefixes: cached.prefixes,
+            },
+            textWithoutBom,
+          );
+        },
+      });
+      emit(finalResult);
+    } finally {
+      services?.finish?.(filePath);
+      if (dynamic) fileConfigs.delete(filePath);
+    }
   };
   try {
     if (dynamic) {
@@ -1411,7 +1663,12 @@ export async function runHost({
         for (const [file, config] of batchJs) {
           const message = services.projectServiceError?.(file, config);
           if (message !== undefined) {
-            emit(parseFailure(file, config, rules, message));
+            const failure = parseFailure(file, config, rules, message);
+            emit(
+              isFixing
+                ? finalizeSingleEntry(config, failure, failure.text)
+                : failure,
+            );
             fileConfigs.delete(file);
             // Counted in its project's files left, so release it here too.
             services?.finish?.(file);
@@ -1572,6 +1829,7 @@ export async function runHost({
     // holds, failed run or not; it holds every buffer it was sent until
     // told otherwise.
     parser?.close();
+    fixParser?.close();
     if (runtime !== undefined) runtime.buffers.length = 0;
   }
   if (failures.length > 0) {
@@ -1603,26 +1861,68 @@ export async function runHost({
   if (graphqlFiles.length > 0) {
     const lintGraphQL = createGraphQLHost(root);
     for (let start = 0; start < graphqlFiles.length; start += 32) {
-      const batch = graphqlFiles.slice(start, start + 32).map(filePath => ({
-        filePath,
-        text: readFileSync(filePath, "utf8").replace(/^\uFEFF/u, ""),
-      }));
+      const batch = graphqlFiles.slice(start, start + 32).map(filePath => {
+        const rawText = readFileSync(filePath, "utf8");
+        return {
+          filePath,
+          rawText,
+          text: rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText,
+        };
+      });
       lintGraphQL.prepare(batch);
-      for (const { filePath, text } of batch) {
+      for (const { filePath, rawText, text } of batch) {
         const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
         if (config.processor !== undefined)
           throw new Error(`GraphQL processors are unsupported: ${filePath}`);
         const cached = reportConfigFor(config);
-        emitFor(config, {
-          filePath,
-          text,
-          messages: lintGraphQL({ filePath, text, config, rules }),
-          usedDeprecatedRules: cached.usedDeprecatedRules,
-          noInlineConfig: cached.noInlineConfig,
-          reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-          reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-          skippedRules: cached.skippedRules,
-        });
+        if (!isFixing) {
+          emitFor(config, {
+            filePath,
+            text,
+            messages: lintGraphQL({ filePath, text, config, rules }),
+            usedDeprecatedRules: cached.usedDeprecatedRules,
+            noInlineConfig: cached.noInlineConfig,
+            reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+            reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+            skippedRules: cached.skippedRules,
+          });
+        } else {
+          const finalResult = runAutofixLoop({
+            initialText: rawText,
+            shouldFix,
+            keepSource,
+            lintPass: (passText, passNumber) => {
+              const textWithoutBom =
+                passText.charCodeAt(0) === 0xfeff
+                  ? passText.slice(1)
+                  : passText;
+              if (passNumber > 1) {
+                lintGraphQL.prepare([{ filePath, text: textWithoutBom }]);
+              }
+              return finalizeSingleEntry(
+                config,
+                {
+                  filePath,
+                  text: textWithoutBom,
+                  messages: lintGraphQL({
+                    filePath,
+                    text: textWithoutBom,
+                    config,
+                    rules,
+                  }),
+                  usedDeprecatedRules: cached.usedDeprecatedRules,
+                  noInlineConfig: cached.noInlineConfig,
+                  reportUnusedDisableDirectives:
+                    cached.reportUnusedDisableDirectives,
+                  reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+                  skippedRules: cached.skippedRules,
+                },
+                textWithoutBom,
+              );
+            },
+          });
+          emit(finalResult);
+        }
         if (dynamic) fileConfigs.delete(filePath);
       }
     }
@@ -1650,6 +1950,7 @@ export async function runHost({
       if (a.filePath > b.filePath) return 1;
       return 0;
     }),
+    alreadyFinalized: isFixing,
     selectedCount,
     knownRules,
     root,

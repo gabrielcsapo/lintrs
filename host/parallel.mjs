@@ -310,25 +310,29 @@ function compareUtf16(a, b) {
 async function lintFiles(options) {
   const { runHost } = await import("./engine.mjs");
   const { directOutput } = options;
+  const isFixing = Boolean(options.fix || options.fixDryRun);
   const keepSource =
     options.keepSource ??
     (directOutput === undefined || directOutput.format === "json");
   const finalizer =
-    options.loadedConfig?.knownRules !== undefined
+    !isFixing && options.loadedConfig?.knownRules !== undefined
       ? createStreamingFinalizer(options.loadedConfig.knownRules, keepSource)
       : undefined;
   if (finalizer === undefined) {
-    return finalizeHost(
-      await runHost({
-        configPath: options.configPath,
-        paths: options.files,
-        quiet: options.quiet,
-        requireNative: options.requireNative,
-        loadedConfig: options.loadedConfig,
-        inlineOverrides: options.inlineOverrides,
-        allowMultipleRegistrations: options.allowMultipleRegistrations,
-      }),
-    );
+    const result = await runHost({
+      configPath: options.configPath,
+      paths: options.files,
+      quiet: options.quiet,
+      requireNative: options.requireNative,
+      fix: options.fix,
+      fixDryRun: options.fixDryRun,
+      fixType: options.fixType,
+      loadedConfig: options.loadedConfig,
+      inlineOverrides: options.inlineOverrides,
+      keepSource,
+      allowMultipleRegistrations: options.allowMultipleRegistrations,
+    });
+    return result.alreadyFinalized ? result.files : finalizeHost(result);
   }
   try {
     const result = await runHost({
@@ -372,6 +376,9 @@ async function lintIntoShared({
   nextBatch,
   quiet,
   requireNative,
+  fix,
+  fixDryRun,
+  fixType,
   loadedConfig,
   inlineOverrides,
   inlineSources,
@@ -392,6 +399,9 @@ async function lintIntoShared({
     nextBatch,
     quiet,
     requireNative,
+    fix,
+    fixDryRun,
+    fixType,
     loadedConfig,
     inlineOverrides,
     inlineSources,
@@ -413,7 +423,11 @@ async function lintIntoShared({
       aborted,
     };
   }
-  const results = result.files.length === 0 ? [] : finalizeHost(result);
+  const results = result.alreadyFinalized
+    ? result.files
+    : result.files.length === 0
+      ? []
+      : finalizeHost(result);
   return {
     count: results.length,
     selectedCount: result.selectedCount,
@@ -576,6 +590,9 @@ export async function lint({
   paths,
   quiet,
   requireNative,
+  fix = false,
+  fixDryRun = false,
+  fixType,
   concurrency,
   maxConcurrency,
   profiles,
@@ -584,6 +601,7 @@ export async function lint({
   allowMultipleRegistrations = false,
   onConfig,
 }) {
+  const isFixing = Boolean(fix || fixDryRun);
   const profile = profiler();
   const ownerRef = { owner: undefined };
   let finalizer;
@@ -622,6 +640,9 @@ export async function lint({
                 basePath,
                 quiet,
                 requireNative,
+                fix,
+                fixDryRun,
+                fixType,
                 cursorBuffer,
               },
               workerEnv,
@@ -661,6 +682,9 @@ export async function lint({
         files,
         quiet,
         requireNative,
+        fix,
+        fixDryRun,
+        fixType,
         directOutput,
         keepSource: keepSourceOption,
         allowMultipleRegistrations,
@@ -682,7 +706,7 @@ export async function lint({
     const finalizedSource =
       keepSourceOption ??
       (directOutput === undefined || directOutput.format === "json");
-    if (loadedConfig.knownRules !== undefined) {
+    if (!isFixing && loadedConfig.knownRules !== undefined) {
       finalizer = createStreamingFinalizer(
         loadedConfig.knownRules,
         finalizedSource,
@@ -695,8 +719,11 @@ export async function lint({
       finalizer = undefined;
     }
     // Without the shared finalizer, results are finalized with their source,
-    // so the threads must send it.
-    const keepSource = finalizer === undefined || finalizedSource;
+    // so the threads must send it. In autofix mode each thread finalizes its
+    // own results, so `finalizedSource` decides directly.
+    const keepSource = isFixing
+      ? finalizedSource
+      : finalizer === undefined || finalizedSource;
 
     // Trim any excess eager workers, or spawn remaining workers after flushing
     // the compile cache so cold-cache runs share compiled bytecode.
@@ -717,6 +744,9 @@ export async function lint({
               basePath,
               quiet,
               requireNative,
+              fix,
+              fixDryRun,
+              fixType,
               cursorBuffer,
             },
             workerEnv,
@@ -824,6 +854,9 @@ export async function lint({
           ),
           quiet,
           requireNative,
+          fix,
+          fixDryRun,
+          fixType,
           loadedConfig: scopedConfig,
           inlineSources,
           finalizer,
@@ -930,6 +963,9 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         ),
         quiet: workerData.quiet,
         requireNative: workerData.requireNative,
+        fix: workerData.fix,
+        fixDryRun: workerData.fixDryRun,
+        fixType: workerData.fixType,
         loadedConfig: scopedConfig,
         inlineSources,
         finalizer: attachedFinalizer,

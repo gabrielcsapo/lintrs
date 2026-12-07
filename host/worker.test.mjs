@@ -1464,3 +1464,111 @@ test("bazel --persistent_worker supports -f custom formatter and -o output file 
     "BAZEL:no-debugger",
   );
 });
+
+test("--worker supports --fix, --fix-dry-run, --fix-type, and flag negations", async t => {
+  assert.deepEqual(
+    parseRequestArgs(["--fix", "--fix-type", "problem,layout", "a.js"]),
+    {
+      config: "eslint.config.mjs",
+      format: "unix",
+      outputFile: undefined,
+      quiet: false,
+      requireNative: false,
+      fix: true,
+      fixDryRun: false,
+      fixType: ["problem", "layout"],
+      filesReport: undefined,
+      concurrency: "off",
+      maxConcurrency: undefined,
+      printConfig: undefined,
+      paths: ["a.js"],
+    },
+  );
+  assert.deepEqual(
+    parseRequestArgs(["--no-fix", "--fix-dry-run", "--no-fix-type", "a.js"], {
+      fix: true,
+      fixType: ["problem"],
+    }),
+    {
+      config: "eslint.config.mjs",
+      format: "unix",
+      outputFile: undefined,
+      quiet: false,
+      requireNative: false,
+      fix: false,
+      fixDryRun: true,
+      fixType: undefined,
+      filesReport: undefined,
+      concurrency: "off",
+      maxConcurrency: undefined,
+      printConfig: undefined,
+      paths: ["a.js"],
+    },
+  );
+  assert.throws(
+    () => parseRequestArgs(["--fix", "--fix-dry-run", "a.js"]),
+    /cannot be used together/u,
+  );
+  assert.throws(
+    () => parseRequestArgs(["--fix-type", "problem", "a.js"]),
+    /requires either --fix or --fix-dry-run/u,
+  );
+
+  const dir = makeTempDir(t, ".fixture-worker-fix-");
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    tsConfig({ "no-var": "error", "prefer-const": "error", semi: "error" }),
+  );
+  const filePath = join(dir, "sample.ts");
+  writeFileSync(filePath, "var answer = 42\nexport { answer }\n");
+
+  const worker = startWorker(t, dir);
+
+  const dry = await worker.request({
+    id: 1,
+    cwd: dir,
+    args: [
+      "-c",
+      "eslint.config.mjs",
+      "-f",
+      "json",
+      "--fix-dry-run",
+      "--fix-type",
+      "layout",
+      "sample.ts",
+    ],
+  });
+  assert.equal(dry.exitCode, 1, dry.stderr);
+  const [dryResult] = JSON.parse(dry.stdout);
+  assert.equal(dryResult.output, "var answer = 42;\nexport { answer };\n");
+  assert.equal(dryResult.source, undefined);
+  assert.equal(
+    readFileSync(filePath, "utf8"),
+    "var answer = 42\nexport { answer }\n",
+  );
+
+  const fixed = await worker.request({
+    id: 2,
+    cwd: dir,
+    args: ["-c", "eslint.config.mjs", "-f", "json", "--fix", "sample.ts"],
+  });
+  assert.equal(fixed.exitCode, 0, fixed.stderr);
+  const [fixedResult] = JSON.parse(fixed.stdout);
+  assert.equal(fixedResult.output, "const answer = 42;\nexport { answer };\n");
+  assert.equal(fixedResult.errorCount, 0);
+  assert.equal(
+    readFileSync(filePath, "utf8"),
+    "const answer = 42;\nexport { answer };\n",
+  );
+
+  const invalid = await worker.request({
+    id: 3,
+    cwd: dir,
+    args: ["-c", "eslint.config.mjs", "--fix-type", "layout", "sample.ts"],
+  });
+  assert.equal(invalid.exitCode, 2);
+  assert.match(invalid.stderr, /--fix-type/u);
+
+  const { code } = await worker.close();
+  assert.equal(code, 0);
+});

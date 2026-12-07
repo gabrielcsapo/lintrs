@@ -32,6 +32,16 @@ pub struct Cli {
     /// Run only error-level rules and report only errors.
     #[arg(long)]
     pub quiet: bool,
+    /// Automatically fix problems.
+    #[arg(long)]
+    pub fix: bool,
+    /// Automatically fix problems without saving the changes to the file system.
+    #[arg(long)]
+    pub fix_dry_run: bool,
+    /// Specify the types of fixes to apply (`directive`, `problem`, `suggestion`, `layout`).
+    #[arg(long, value_name = "type", value_parser = parse_fix_type_arg)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fix_type: Vec<String>,
     /// Fail if an enabled rule needs the JavaScript rule runtime.
     #[arg(long)]
     pub require_native: bool,
@@ -132,6 +142,27 @@ fn parse_concurrency(value: &str) -> Result<Concurrency, String> {
     }
 }
 
+const VALID_FIX_TYPES: &[&str] = &["directive", "problem", "suggestion", "layout"];
+
+fn parse_fix_type_arg(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Err(
+            "expected one or more of `directive`, `problem`, `suggestion`, `layout`, found ``"
+                .to_owned(),
+        );
+    }
+    let mut normalized = Vec::new();
+    for item in value.split(',') {
+        if !VALID_FIX_TYPES.contains(&item) {
+            return Err(format!(
+                "expected one or more of `directive`, `problem`, `suggestion`, `layout`, found `{item}`"
+            ));
+        }
+        normalized.push(item);
+    }
+    Ok(normalized.join(","))
+}
+
 fn resolve_max_concurrency(
     cli_value: Option<usize>,
     env_value: Result<String, std::env::VarError>,
@@ -168,6 +199,18 @@ pub enum Invocation {
 /// ESLint's message and exit status (lib/cli.js) for `--print-config` with paths.
 pub const PRINT_CONFIG_WITH_PATHS: &str =
     "The --print-config option must be used with exactly one file name.";
+/// ESLint's message (lib/cli.js) when both `--fix` and `--fix-dry-run` are passed.
+pub const FIX_AND_FIX_DRY_RUN: &str =
+    "The --fix option and the --fix-dry-run option cannot be used together.";
+/// ESLint's message (lib/cli.js) when `--fix-type` is used without `--fix` or `--fix-dry-run`.
+pub const FIX_TYPE_REQUIRES_FIX: &str =
+    "The --fix-type option requires either --fix or --fix-dry-run.";
+/// Error message when `--fix`, `--fix-dry-run`, or `--fix-type` is combined with `--print-config`.
+pub const PRINT_CONFIG_WITH_FIX: &str =
+    "The --print-config option cannot be used with --fix, --fix-dry-run, or --fix-type.";
+/// Error message when `--fix`, `--fix-dry-run`, or `--fix-type` is combined with `--warm-cache`.
+pub const WARM_CACHE_WITH_FIX: &str =
+    "The --warm-cache option cannot be used with --fix, --fix-dry-run, or --fix-type.";
 
 /// Parses `args` (including the program name) as the binary does.
 pub fn parse<I, T>(args: I) -> Result<Invocation, clap::Error>
@@ -212,6 +255,43 @@ impl Cli {
             self.paths.clone()
         }
     }
+
+    /// Flattened `--fix-type` values (splitting comma-separated lists and
+    /// preserving order without duplicates).
+    pub fn fix_types(&self) -> Vec<String> {
+        let mut types = Vec::new();
+        for group in &self.fix_type {
+            for item in group.split(',') {
+                if !item.is_empty() && !types.iter().any(|existing| existing == item) {
+                    types.push(item.to_owned());
+                }
+            }
+        }
+        types
+    }
+
+    /// Cross-flag validation that emits ESLint-compatible error messages
+    /// (exit code 2).
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.print_config.is_some() && !self.paths.is_empty() {
+            return Err(PRINT_CONFIG_WITH_PATHS);
+        }
+        if self.print_config.is_some()
+            && (self.fix || self.fix_dry_run || !self.fix_type.is_empty())
+        {
+            return Err(PRINT_CONFIG_WITH_FIX);
+        }
+        if self.warm_cache && (self.fix || self.fix_dry_run || !self.fix_type.is_empty()) {
+            return Err(WARM_CACHE_WITH_FIX);
+        }
+        if self.fix && self.fix_dry_run {
+            return Err(FIX_AND_FIX_DRY_RUN);
+        }
+        if !self.fix_type.is_empty() && !self.fix && !self.fix_dry_run {
+            return Err(FIX_TYPE_REQUIRES_FIX);
+        }
+        Ok(())
+    }
 }
 
 /// `parse` as JSON for the npm launcher, which lints in-process for the modes
@@ -239,16 +319,19 @@ pub fn parse_json(args: &[String]) -> String {
 }
 
 fn cli_json(cli: &Cli) -> serde_json::Value {
-    if cli.finalize_host || cli.worker || cli.persistent_worker {
+    if cli.finalize_host {
         return serde_json::json!({ "mode": "delegate" });
     }
-    if cli.print_config.is_some() && !cli.paths.is_empty() {
+    if let Err(message) = cli.validate() {
         return serde_json::json!({
             "mode": "exit",
             "exitCode": 2,
             "stream": "stderr",
-            "message": format!("{PRINT_CONFIG_WITH_PATHS}\n"),
+            "message": format!("{message}\n"),
         });
+    }
+    if cli.worker || cli.persistent_worker {
+        return serde_json::json!({ "mode": "delegate" });
     }
     let mode = if cli.warm_cache {
         "warmCache"
@@ -266,6 +349,13 @@ fn cli_json(cli: &Cli) -> serde_json::Value {
         "config".to_owned(),
         serde_json::to_value(cli.config_path()).unwrap_or_default(),
     );
+    let fix_types = cli.fix_types();
+    if !fix_types.is_empty() {
+        options.insert(
+            "fixType".to_owned(),
+            serde_json::to_value(fix_types).unwrap_or_default(),
+        );
+    }
     if mode == "lint" {
         options.insert(
             "paths".to_owned(),
@@ -399,6 +489,8 @@ mod tests {
                 "config": "eslint.config.mjs",
                 "format": "unix",
                 "quiet": false,
+                "fix": false,
+                "fixDryRun": false,
                 "requireNative": false,
                 "concurrency": "off",
                 "warmCache": false,
@@ -406,6 +498,49 @@ mod tests {
                 "paths": ["."],
             })
         );
+    }
+
+    #[test]
+    fn parses_and_validates_fix_flags() {
+        let fix = parsed(&["--fix", "src"]);
+        assert_eq!(fix["mode"], "lint");
+        assert_eq!(fix["options"]["fix"], true);
+        assert_eq!(fix["options"]["fixDryRun"], false);
+        assert!(fix["options"].get("fixType").is_none());
+
+        let dry = parsed(&[
+            "--fix-dry-run",
+            "--fix-type",
+            "problem,layout",
+            "--fix-type",
+            "directive,problem",
+        ]);
+        assert_eq!(dry["mode"], "lint");
+        assert_eq!(dry["options"]["fix"], false);
+        assert_eq!(dry["options"]["fixDryRun"], true);
+        assert_eq!(
+            dry["options"]["fixType"],
+            serde_json::json!(["problem", "layout", "directive"])
+        );
+
+        for args in [
+            &["--fix", "--fix-dry-run"][..],
+            &["--fix-type", "problem"],
+            &["--fix", "--fix-type", "invalid"],
+            &["--fix", "--fix-type", ""],
+            &["--fix", "--fix-type", "problem,"],
+            &["--fix", "--print-config", "a.js"],
+            &["--fix-dry-run", "--print-config", "a.js"],
+            &["--fix", "--fix-type", "layout", "--print-config", "a.js"],
+            &["--fix", "--warm-cache"],
+            &["--worker", "--fix", "--fix-dry-run"],
+            &["--worker", "--fix-type", "problem"],
+        ] {
+            let err = parsed(args);
+            assert_eq!(err["mode"], "exit", "expected `{args:?}` to fail");
+            assert_eq!(err["exitCode"], 2, "expected exit code 2 for `{args:?}`");
+            assert_eq!(err["stream"], "stderr");
+        }
     }
 
     #[test]

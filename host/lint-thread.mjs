@@ -146,6 +146,7 @@ watch(fs.realpathSync, "native", "stat");
 syncBuiltinESMExports();
 
 const { loadConfig, scopeConfigLoads } = await import("./config.mjs");
+const { outputFixes } = await import("./fix.mjs");
 const { lint } = await import("./parallel.mjs");
 const { registeredRuleSlots } = await import("./engine.mjs");
 const {
@@ -222,6 +223,9 @@ async function lintRequest(request) {
     paths: request.paths.length === 0 ? ["."] : request.paths,
     quiet: request.quiet,
     requireNative: request.requireNative,
+    fix: request.fix,
+    fixDryRun: request.fixDryRun,
+    fixType: request.fixType,
     concurrency: request.concurrency,
     maxConcurrency: request.maxConcurrency,
     profiles,
@@ -235,6 +239,7 @@ async function lintRequest(request) {
         },
   });
   profile?.addWall(performance.now() - started);
+  if (request.fix) outputFixes(results);
   if (request.filesReport !== undefined) {
     writeFileSync(
       resolve(request.cwd, request.filesReport),

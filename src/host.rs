@@ -888,6 +888,9 @@ pub struct WorkerOptions<'a> {
     pub default_config: Option<&'a Path>,
     pub max_rss_mb: Option<f64>,
     pub quiet: bool,
+    pub fix: bool,
+    pub fix_dry_run: bool,
+    pub fix_type: &'a [String],
     pub require_native: bool,
     pub format: &'a str,
     pub concurrency: &'a str,
@@ -903,6 +906,9 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
         default_config,
         max_rss_mb,
         quiet,
+        fix,
+        fix_dry_run,
+        fix_type,
         require_native,
         format,
         concurrency,
@@ -923,6 +929,15 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
     }
     if quiet {
         command.arg("--quiet");
+    }
+    if fix {
+        command.arg("--fix");
+    }
+    if fix_dry_run {
+        command.arg("--fix-dry-run");
+    }
+    for kind in fix_type {
+        command.arg(flag_value("fix-type", kind));
     }
     if require_native {
         command.arg("--require-native");
@@ -1012,6 +1027,9 @@ pub struct RunOptions<'a> {
     pub config: &'a Path,
     pub paths: &'a [PathBuf],
     pub quiet: bool,
+    pub fix: bool,
+    pub fix_dry_run: bool,
+    pub fix_type: &'a [String],
     pub require_native: bool,
     pub files_report: Option<&'a Path>,
     pub format: &'a str,
@@ -1025,6 +1043,15 @@ pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
     let mut command = host_command(Some(options.config), options.cache_dir)?;
     if options.quiet {
         command.arg("--quiet");
+    }
+    if options.fix {
+        command.arg("--fix");
+    }
+    if options.fix_dry_run {
+        command.arg("--fix-dry-run");
+    }
+    for kind in options.fix_type {
+        command.arg(flag_value("fix-type", kind));
     }
     if options.require_native {
         command.arg("--require-native");

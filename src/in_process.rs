@@ -1,7 +1,7 @@
 //! Experimental Node-API sessions with optional direct checker access.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -274,17 +274,32 @@ struct NativeSession {
     /// after a checker call to split the call into Rust compute, Node-API
     /// conversion and the rest, with no extra call across the boundary.
     clock: Cell<Value>,
+    /// Temporary snapshots created by this attached session via
+    /// `updateSnapshot` (e.g. autofix virtual overlays), which it owns and
+    /// releases independently of the shared owner snapshots.
+    owned_snapshots: RefCell<HashSet<u64>>,
     #[cfg(feature = "typed-native")]
     typed_cache: RefCell<typed::TypedCache>,
 }
 
 impl NativeSession {
     fn close(&self) {
-        if let Some(session) = self.session.borrow_mut().take()
-            && !self.attached
-        {
-            self.shared.open.store(false, Ordering::Release);
-            session.close();
+        if let Some(session) = self.session.borrow_mut().take() {
+            if self.attached {
+                if self.shared.open.load(Ordering::Acquire) {
+                    for snapshot in self.owned_snapshots.borrow_mut().drain() {
+                        let payload = format!("{{\"snapshot\":{snapshot}}}");
+                        let _ = crate::type_api::dispatch_in_process(
+                            &session,
+                            "release",
+                            payload.as_bytes(),
+                        );
+                    }
+                }
+            } else {
+                self.shared.open.store(false, Ordering::Release);
+                session.close();
+            }
         }
     }
 }
@@ -580,6 +595,7 @@ fn wrap_session(env: Env, shared: Arc<SharedSession>, attached: bool) -> Result<
         arguments_ms: Cell::new(0.0),
         results_ms: Cell::new(0.0),
         clock: Cell::new(ptr::null_mut()),
+        owned_snapshots: RefCell::new(HashSet::new()),
         #[cfg(feature = "typed-native")]
         typed_cache: RefCell::new(typed::TypedCache::default()),
     });
@@ -729,9 +745,30 @@ fn shared_request(
         })?;
         return Ok(tsrs_api::Response::Json(json));
     }
+    if state.attached && method == "updateSnapshot" {
+        let base_id = serde_json::from_str::<serde_json::Value>(params)
+            .ok()
+            .and_then(|value| value["snapshot"].as_u64());
+        let response = crate::type_api::dispatch_in_process(session, method, params.as_bytes())
+            .map_err(|error| error.to_string())?;
+        if let tsrs_api::Response::Json(ref value) = response
+            && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(value)
+            && let Some(id) = parsed["snapshot"].as_u64()
+            && Some(id) != base_id
+        {
+            state.owned_snapshots.borrow_mut().insert(id);
+        }
+        return Ok(response);
+    }
     if state.attached && method == "release" {
         let released: serde_json::Value =
             serde_json::from_str(params).map_err(|error| error.to_string())?;
+        if let Some(id) = released["snapshot"].as_u64()
+            && state.owned_snapshots.borrow_mut().remove(&id)
+        {
+            return crate::type_api::dispatch_in_process(session, method, params.as_bytes())
+                .map_err(|error| error.to_string());
+        }
         let known = state.shared.snapshots.any_ready(|response| {
             serde_json::from_str::<serde_json::Value>(response).is_ok_and(|value| {
                 value["snapshot"] == released["snapshot"] && !released["snapshot"].is_null()
