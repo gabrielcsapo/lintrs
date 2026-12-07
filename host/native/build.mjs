@@ -87,8 +87,8 @@ function checkManifest(crateDir) {
       `${manifestPath} depends on ${collisions.join(", ")}, which ` +
         `the lintrs rule API already ships in its dependency graph; rule ` +
         `crates cannot depend on crates it contains — use the facade's ` +
-        `re-exports (lintrs::native::serde_json, lintrs::native::Value, ` +
-        `lintrs::ts::*) or a crate outside the sdk`,
+        `re-exports (lintrs::native::serde, lintrs::native::serde_json, ` +
+        `lintrs::native::Value, lintrs::ts::*) or a crate outside the sdk`,
     );
   const crateTypeCdylib = /crate-type\s*=\s*\[[^\]]*"cdylib"/u.test(manifest);
   const name = /^\s*name\s*=\s*"([^"]+)"/mu.exec(manifest)?.[1];

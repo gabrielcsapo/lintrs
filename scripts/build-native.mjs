@@ -210,6 +210,7 @@ if (darwin) {
 const host = /^host: (.+)$/mu.exec(
   execFileSync("rustc", ["-vV"], { encoding: "utf8" }),
 )?.[1];
+if (host === undefined) throw new Error("Cannot determine Rust host target");
 const metadata = JSON.parse(
   execFileSync(
     "cargo",
@@ -255,7 +256,12 @@ while (pending.length > 0) {
 const sdkDeps = join(outDir, "sdk/deps");
 let copied = 0;
 for (const id of closure) {
-  for (const file of artifacts.get(id) ?? []) {
+  const files = artifacts.get(id);
+  // Every crate in the closure must ship, or rule builds fail later with
+  // "can't find crate".
+  if (files === undefined)
+    throw new Error(`No build artifact for ${id}, part of the rule API's SDK`);
+  for (const file of files) {
     if (!file.endsWith(".rlib") && !file.endsWith(`.${dylibExtension}`))
       continue;
     const staged = join(sdkDeps, basename(file));

@@ -35,7 +35,13 @@ export function nativeHome() {
 // The rule API dylib (lintrs-rule-api): what rule crates compile and link
 // against as `lintrs`.
 export function nativeLibrary() {
-  return join(nativeHome(), "lib", `liblintrs_rule_api.${extension}`);
+  const library = join(nativeHome(), "lib", `liblintrs_rule_api.${extension}`);
+  if (!existsSync(library))
+    throw new Error(
+      `${library} is missing: this native layout predates the lintrs rule ` +
+        "API library; rebuild it with npm run build:native",
+    );
+  return library;
 }
 
 function targetName() {
