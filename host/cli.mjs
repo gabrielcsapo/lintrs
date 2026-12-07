@@ -12,46 +12,21 @@ import {
 } from "./profile.mjs";
 import { formatUnix } from "./results.mjs";
 
+// ESLint's --concurrency values: "off", "auto", or a positive integer
+// (optionator also accepts a leading "+").
 function parsePositiveInteger(value) {
-  if (!/^\d+$/u.test(value)) return undefined;
+  if (!/^\+?\d+$/u.test(value)) return undefined;
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 function parseConcurrencyArg(value) {
   if (value === "off" || value === "auto") return value;
-  if (value.startsWith("auto:")) {
-    const max = parsePositiveInteger(value.slice("auto:".length));
-    if (max !== undefined) return `auto:${max}`;
-  } else {
-    const count = parsePositiveInteger(value);
-    if (count !== undefined) return count;
-  }
+  const count = parsePositiveInteger(value);
+  if (count !== undefined) return count;
   throw new Error(
-    `--concurrency expects a positive integer, "auto", "auto:<max>", or "off"; found ${JSON.stringify(value)}`,
+    `--concurrency expects a positive integer, "auto", or "off"; found ${JSON.stringify(value)}`,
   );
-}
-
-function resolveMaxConcurrencyArg(flagValue, envValue) {
-  if (flagValue !== undefined) {
-    const parsed = parsePositiveInteger(flagValue);
-    if (parsed === undefined) {
-      throw new Error(
-        `--max-concurrency expects a positive integer; found ${JSON.stringify(flagValue)}`,
-      );
-    }
-    return parsed;
-  }
-  if (envValue !== undefined && envValue !== "") {
-    const parsed = parsePositiveInteger(envValue);
-    if (parsed === undefined) {
-      throw new Error(
-        `LINTRS_MAX_CONCURRENCY expects a positive integer; found ${JSON.stringify(envValue)}`,
-      );
-    }
-    return parsed;
-  }
-  return undefined;
 }
 
 async function main() {
@@ -69,10 +44,16 @@ async function main() {
     },
   });
   const concurrency = parseConcurrencyArg(values.concurrency);
-  const maxConcurrency = resolveMaxConcurrencyArg(
-    values["max-concurrency"],
-    process.env.LINTRS_MAX_CONCURRENCY,
-  );
+  // The Rust CLI resolves --max-concurrency and LINTRS_MAX_CONCURRENCY
+  // (only for lint runs) and passes the result here.
+  let maxConcurrency;
+  if (values["max-concurrency"] !== undefined) {
+    maxConcurrency = parsePositiveInteger(values["max-concurrency"]);
+    if (maxConcurrency === undefined)
+      throw new Error(
+        `--max-concurrency expects a positive integer; found ${JSON.stringify(values["max-concurrency"])}`,
+      );
+  }
   if (values.config === undefined || process.env.LINTRS_BINARY === undefined) {
     throw new Error(
       "Start the compatibility host through the lintrs Rust binary",

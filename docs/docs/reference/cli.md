@@ -2,24 +2,24 @@
 
 ```txt
 lintrs [--config <file>] [--format unix|json] [--quiet] [--require-native]
-       [--files-report <file>] [--concurrency <n|auto|auto:<max>|off>]
+       [--files-report <file>] [--concurrency <n|auto|off>]
        [--max-concurrency <n>] [paths...]
 lintrs [--config <file>] --print-config <file>
 ```
 
-| Flag                                       | Meaning                                                                                                                                                                                                                                           |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-c`, `--config <file>`                    | Flat-config module. Default: `eslint.config.mjs`.                                                                                                                                                                                                 |
-| `-f`, `--format <fmt>`                     | `unix` (ESLint's unix formatter, default) or `json` (`LintResult[]`).                                                                                                                                                                             |
-| `--quiet`                                  | Run only error-level rules; report only errors.                                                                                                                                                                                                   |
-| `--require-native`                         | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage).                                                                                           |
-| `--files-report <file>`                    | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                                                                                                             |
-| `--concurrency <n\|auto\|auto:<max>\|off>` | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. `auto` uses ESLint's `ceil(files / 50)` heuristic (capped at `cpus / 2`); `auto:<max>` caps `auto` at `min(<max>, cpus)`. Default: `off`. |
-| `--max-concurrency <n>`                    | Hard upper bound on parallel worker threads for any `--concurrency` mode. Overrides `LINTRS_MAX_CONCURRENCY`.                                                                                                                                     |
-| `--print-config <file>`                    | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                                                                             |
-| `--no-config-lookup`                       | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories, so it changes nothing.                                                                                            |
-| `--version`                                | Print the version.                                                                                                                                                                                                                                |
-| `paths...`                                 | Files or directories. Default: `.`.                                                                                                                                                                                                               |
+| Flag                           | Meaning                                                                                                                                                                                             |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-c`, `--config <file>`        | Flat-config module. Default: `eslint.config.mjs`.                                                                                                                                                   |
+| `-f`, `--format <fmt>`         | `unix` (ESLint's unix formatter, default) or `json` (`LintResult[]`).                                                                                                                               |
+| `--quiet`                      | Run only error-level rules; report only errors.                                                                                                                                                     |
+| `--require-native`             | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage).                                             |
+| `--files-report <file>`        | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                                                               |
+| `--concurrency <n\|auto\|off>` | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`. Default: `off`. |
+| `--max-concurrency <n>`        | At most this many worker threads, for any `--concurrency` value; it only ever lowers the count `--concurrency` gives. Overrides `LINTRS_MAX_CONCURRENCY`.                                           |
+| `--print-config <file>`        | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                               |
+| `--no-config-lookup`           | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories, so it changes nothing.                                              |
+| `--version`                    | Print the version.                                                                                                                                                                                  |
+| `paths...`                     | Files or directories. Default: `.`.                                                                                                                                                                 |
 
 | Exit code | Meaning                                                                                                                     |
 | --------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -32,8 +32,7 @@ lintrs --config eslint.config.mjs src/**/*.ts
 lintrs -c eslint.config.mjs -f json src/**/*.ts > eslint-output.json
 lintrs --quiet src
 lintrs --concurrency auto src
-lintrs --concurrency auto:4 src                # automatic scaling capped at 4 threads
-lintrs --concurrency auto --max-concurrency 4 src
+lintrs --concurrency auto --max-concurrency 4 src   # automatic scaling, at most 4 threads
 lintrs --require-native src                    # CI gate: every enabled rule runs in Rust
 lintrs --quiet --files-report linted.json src  # coverage list, independent of the output
 lintrs --print-config src/index.ts             # the rules and options that apply to one file

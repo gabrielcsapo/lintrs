@@ -1,4 +1,4 @@
-// `--concurrency <n|auto|auto:<max>|off>` and `--max-concurrency <n>`
+// `--concurrency <n|auto|off>` and `--max-concurrency <n>`
 // end-to-end through the built lintrs binary: parallel runs must produce
 // byte-identical diagnostics to `off`.
 import assert from "node:assert/strict";
@@ -127,7 +127,7 @@ test("parallel runs never read files their config ignores", t => {
   for (const file of files) assert.equal(file.messages[0].severity, 1);
 });
 
-test("workerCount follows ESLint's heuristic and bounded auto caps", () => {
+test("workerCount follows ESLint's heuristic, lowered by maxConcurrency", () => {
   // Unbounded `auto` (default cpus / 2 cap).
   assert.equal(workerCount(0, "auto", 8), 1);
   assert.equal(workerCount(1, "auto", 8), 1);
@@ -150,47 +150,21 @@ test("workerCount follows ESLint's heuristic and bounded auto caps", () => {
   assert.equal(workerCount(10, 2, 8, 4), 2);
   assert.equal(workerCount(1, 4, 8, 2), 1);
 
-  // Bounded `auto:<max>`.
-  assert.equal(workerCount(0, "auto:1", 14), 1);
-  assert.equal(workerCount(1000, "auto:1", 14), 1);
-  assert.equal(workerCount(10, "auto:4", 14), 1);
-  assert.equal(workerCount(50, "auto:4", 14), 1);
-  assert.equal(workerCount(51, "auto:4", 14), 2);
-  assert.equal(workerCount(75, "auto:4", 14), 2);
-  assert.equal(workerCount(150, "auto:4", 14), 3);
-  assert.equal(workerCount(151, "auto:4", 14), 4);
-  assert.equal(workerCount(1000, "auto:4", 14), 4);
-  assert.equal(workerCount(1000, "auto:8", 4), 4); // clamped to cpus
-  assert.equal(workerCount(1000, "auto:8", 1), 1);
-
-  // `maxConcurrency` with `auto` and `auto:<max>`.
+  // `maxConcurrency` only ever lowers ESLint's result.
   assert.equal(workerCount(10, "auto", 14, 4), 1);
   assert.equal(workerCount(75, "auto", 14, 4), 2);
   assert.equal(workerCount(1000, "auto", 14, 4), 4);
-  assert.equal(workerCount(1000, "auto", 4, 8), 4); // min(maxConcurrency, cpus)
+  assert.equal(workerCount(1000, "auto", 14, 16), 7); // never above cpus / 2
+  assert.equal(workerCount(1000, "auto", 4, 8), 2);
   assert.equal(workerCount(1000, "auto", 14, 1), 1);
-  assert.equal(workerCount(1000, "auto:4", 14, 2), 2); // min(4, 2)
-  assert.equal(workerCount(1000, "auto:2", 14, 4), 2); // min(2, 4)
-  assert.equal(workerCount(10, "auto:4", 14, 2), 1);
-
-  // Invalid specifications throw clearly.
-  for (const invalid of ["auto:", "auto:0", "auto:-1", "auto:abc", "auto:1.5"])
-    assert.throws(() => workerCount(100, invalid, 8), /--concurrency/u);
-  for (const invalid of [0, -1, "0", "abc"])
-    assert.throws(
-      () => workerCount(100, "auto", 8, invalid),
-      /--max-concurrency/u,
-    );
 });
 
 test("eagerEstimateLimit bounds pre-config walks to the worker cap", () => {
   assert.equal(eagerEstimateLimit("off", 14), 0);
   assert.equal(eagerEstimateLimit("auto", 14), 350);
   assert.equal(eagerEstimateLimit("auto", 1), 0);
-  assert.equal(eagerEstimateLimit("auto:1", 14), 0);
-  assert.equal(eagerEstimateLimit("auto:4", 14), 200);
-  assert.equal(eagerEstimateLimit("auto:8", 4), 200);
-  assert.equal(eagerEstimateLimit("auto:4", 14, 2), 100);
+  assert.equal(eagerEstimateLimit("auto", 14, 16), 350); // a bound never raises it
+  assert.equal(eagerEstimateLimit("auto", 14, 2), 100);
   assert.equal(eagerEstimateLimit("auto", 14, 4), 200);
   assert.equal(eagerEstimateLimit("auto", 14, 1), 0);
   assert.equal(eagerEstimateLimit(4, 14), 4);
@@ -198,7 +172,7 @@ test("eagerEstimateLimit bounds pre-config walks to the worker cap", () => {
   assert.equal(eagerEstimateLimit(1, 14), 0);
 });
 
-test("--concurrency auto:<max> stays single-threaded on small packages without eager workers", t => {
+test("bounded --concurrency auto stays single-threaded on small packages without eager workers", t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "lintrs-auto-small-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cache = temporaryDirectory("lintrs-cache-");
@@ -242,20 +216,16 @@ export default [{files:['src/**/*.ts'], rules:{'no-debugger':'error'}}];
   assert.equal(baseline.result.status, 1, baseline.result.stderr);
   assert.deepEqual(baseline.threads, ["0"]);
 
-  // Warm the compile cache on the first auto:4 run, then re-run so
+  // Warm the compile cache on the first run, then re-run so
   // `canEagerSpawn()` is true; also verify with compile cache disabled.
+  const bounded = ["--concurrency", "auto", "--max-concurrency", "4"];
   for (const [args, extraEnv, label] of [
-    [["--concurrency", "auto:4"], {}, "cold auto:4"],
-    [["--concurrency", "auto:4"], {}, "warm auto:4"],
+    [bounded, {}, "cold auto + --max-concurrency 4"],
+    [bounded, {}, "warm auto + --max-concurrency 4"],
     [
-      ["--concurrency", "auto:4"],
+      bounded,
       { NODE_DISABLE_COMPILE_CACHE: "1" },
-      "uncached auto:4",
-    ],
-    [
-      ["--concurrency", "auto", "--max-concurrency", "4"],
-      { NODE_DISABLE_COMPILE_CACHE: "1" },
-      "auto + --max-concurrency 4",
+      "uncached auto + --max-concurrency 4",
     ],
     [
       ["--concurrency", "auto"],
@@ -274,7 +244,7 @@ export default [{files:['src/**/*.ts'], rules:{'no-debugger':'error'}}];
   }
 });
 
-test("--concurrency auto:<max> and --max-concurrency bound parallelism on >50 files", t => {
+test("--max-concurrency and LINTRS_MAX_CONCURRENCY bound parallelism on >50 files", t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "lintrs-auto-bounded-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
@@ -327,16 +297,10 @@ export default [{files:['src/**/*.ts'], rules:{'no-debugger':'error'}}];
 
   const cases = [
     {
-      label: "auto:1 stays single-threaded",
-      args: ["--concurrency", "auto:1"],
+      label: "auto + --max-concurrency 1 stays single-threaded",
+      args: ["--concurrency", "auto", "--max-concurrency", "1"],
       env: {},
       expectedWorkers: 1,
-    },
-    {
-      label: "auto:2 bounds to 2 threads",
-      args: ["--concurrency", "auto:2"],
-      env: {},
-      expectedWorkers: workerCount(totalFiles, "auto:2", cpus),
     },
     {
       label: "auto + --max-concurrency 2",
@@ -349,12 +313,6 @@ export default [{files:['src/**/*.ts'], rules:{'no-debugger':'error'}}];
       args: ["--concurrency", "auto"],
       env: { LINTRS_MAX_CONCURRENCY: "2" },
       expectedWorkers: workerCount(totalFiles, "auto", cpus, 2),
-    },
-    {
-      label: "auto:4 + --max-concurrency 2 takes min(4, 2)",
-      args: ["--concurrency", "auto:4", "--max-concurrency", "2"],
-      env: {},
-      expectedWorkers: workerCount(totalFiles, "auto:4", cpus, 2),
     },
     {
       label: "explicit 4 + --max-concurrency 2 clamps to 2",
@@ -370,9 +328,9 @@ export default [{files:['src/**/*.ts'], rules:{'no-debugger':'error'}}];
     },
     {
       label: "empty LINTRS_MAX_CONCURRENCY is ignored",
-      args: ["--concurrency", "auto:2"],
+      args: ["--concurrency", "2"],
       env: { LINTRS_MAX_CONCURRENCY: "" },
-      expectedWorkers: workerCount(totalFiles, "auto:2", cpus),
+      expectedWorkers: 2,
     },
   ];
 
@@ -409,23 +367,13 @@ test("invalid --concurrency and --max-concurrency flags fail cleanly", t => {
       encoding: "utf8",
     });
 
-  for (const value of [
-    "0",
-    "-1",
-    "fast",
-    "auto:",
-    "auto:0",
-    "auto:-1",
-    "auto:foo",
-    "auto:1.5",
-    "auto:+2",
-  ]) {
+  for (const value of ["0", "-1", "fast", "1.5", "auto:4"]) {
     const result = runBin(["--concurrency", value]);
     assert.equal(result.status, 2, `binary --concurrency ${value}`);
     assert.match(result.stderr, /concurrency/iu);
   }
 
-  for (const value of ["0", "-1", "abc", "1.5", "+2"]) {
+  for (const value of ["0", "-1", "abc", "1.5", "9007199254740993"]) {
     const result = runBin(["--max-concurrency", value]);
     assert.equal(result.status, 2, `binary --max-concurrency ${value}`);
     assert.match(result.stderr, /max-concurrency/iu);
@@ -438,6 +386,15 @@ test("invalid --concurrency and --max-concurrency flags fail cleanly", t => {
     assert.equal(result.status, 2, `binary LINTRS_MAX_CONCURRENCY=${value}`);
     assert.match(result.stderr, /LINTRS_MAX_CONCURRENCY/u);
   }
+
+  // The bound only applies to lint runs: --print-config ignores it.
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+  const printed = spawnSync(binary, ["--print-config", "a.ts"], {
+    cwd: dir,
+    env: { ...process.env, LINTRS_MAX_CONCURRENCY: "0" },
+    encoding: "utf8",
+  });
+  assert.equal(printed.status, 0, printed.stderr);
 
   // Also verify host/cli.mjs directly rejects invalid values.
   const cliPath = join(root, "host/cli.mjs");
@@ -457,7 +414,7 @@ test("invalid --concurrency and --max-concurrency flags fail cleanly", t => {
       },
     );
 
-  for (const value of ["auto:0", "auto:-1", "auto:foo", "0", "-1"]) {
+  for (const value of ["auto:4", "0", "-1", "1.5"]) {
     const result = runHost(["--concurrency", value]);
     assert.equal(result.status, 2, `host --concurrency ${value}`);
     assert.match(result.stderr, /--concurrency/u);
@@ -469,13 +426,6 @@ test("invalid --concurrency and --max-concurrency flags fail cleanly", t => {
     assert.match(result.stderr, /--max-concurrency/u);
   }
 
-  for (const value of ["0", "-1", "abc"]) {
-    const result = runHost(["--concurrency", "auto"], {
-      LINTRS_MAX_CONCURRENCY: value,
-    });
-    assert.equal(result.status, 2, `host LINTRS_MAX_CONCURRENCY=${value}`);
-    assert.match(result.stderr, /LINTRS_MAX_CONCURRENCY/u);
-  }
 });
 
 test(
@@ -571,7 +521,7 @@ export default [
     assert.equal(off.status, 1, `${off.stderr}\n${off.stdout}`);
     const baseline = JSON.parse(off.stdout);
     assert.ok(baseline.length >= count);
-    for (const value of ["2", "3", "auto", "auto:2", "auto:4"]) {
+    for (const value of ["2", "3", "+2", "auto"]) {
       const result = run(["-f", "json", "--concurrency", value, "src"]);
       assert.equal(result.status, 1, `concurrency ${value}: ${result.stderr}`);
       assert.deepEqual(JSON.parse(result.stdout), baseline);

@@ -79,91 +79,45 @@ function describeFailure(error) {
 
 const AUTO_FILES_PER_WORKER = 50;
 
-function parsePositiveInt(value) {
-  if (typeof value === "number") {
-    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
-  }
-  if (typeof value === "string" && /^\d+$/u.test(value)) {
-    const parsed = Number(value);
-    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
-  }
-  return undefined;
-}
-
-function parseConcurrency(concurrency) {
-  if (concurrency === "off") return { mode: "off" };
-  if (concurrency === "auto") return { mode: "auto", max: undefined };
-  if (typeof concurrency === "string" && concurrency.startsWith("auto:")) {
-    const max = parsePositiveInt(concurrency.slice("auto:".length));
-    if (max !== undefined) return { mode: "auto", max };
-  } else {
-    const count = parsePositiveInt(concurrency);
-    if (count !== undefined) return { mode: "count", count };
-  }
-  throw new Error(
-    `--concurrency expects a positive integer, "auto", "auto:<max>", or "off"; found ${JSON.stringify(concurrency)}`,
-  );
-}
-
-function normalizeMaxConcurrency(maxConcurrency) {
-  if (maxConcurrency === undefined) return undefined;
-  const parsed = parsePositiveInt(maxConcurrency);
-  if (parsed === undefined) {
-    throw new Error(
-      `--max-concurrency expects a positive integer; found ${JSON.stringify(maxConcurrency)}`,
-    );
-  }
-  return parsed;
-}
-
-function resolveAutoCap(autoMax, cpus, maxConcurrency) {
-  const safeCpus = Math.max(1, cpus);
-  const bound =
-    autoMax !== undefined && maxConcurrency !== undefined
-      ? Math.min(autoMax, maxConcurrency)
-      : (autoMax ?? maxConcurrency);
-  if (bound !== undefined) return Math.max(1, Math.min(bound, safeCpus));
-  return Math.max(1, Math.floor(safeCpus / 2));
-}
-
-// ESLint's getWorkerCountFor (eslint/lib/eslint/eslint.js), extended with
-// bounded automatic concurrency (`auto:<max>`) and `--max-concurrency`:
-// `auto` is ceil(files / 50) capped at half the machine's cores (or at
-// min(bound, cpus) when bounded); a count of one runs on the main thread.
+// ESLint's getWorkerCountFor (eslint/lib/eslint/eslint.js): `auto` is
+// ceil(files / 50) capped at half the machine's cores; a count of one means
+// the work runs on the main thread. `maxConcurrency` (--max-concurrency or
+// LINTRS_MAX_CONCURRENCY) only ever lowers that result.
 export function workerCount(
   files,
   concurrency,
   cpus = availableParallelism(),
   maxConcurrency = undefined,
 ) {
-  const spec = parseConcurrency(concurrency);
-  const max = normalizeMaxConcurrency(maxConcurrency);
-  if (spec.mode === "off") return 1;
-  if (spec.mode === "auto") {
-    const cap = resolveAutoCap(spec.max, cpus, max);
-    return Math.max(1, Math.min(Math.ceil(files / AUTO_FILES_PER_WORKER), cap));
-  }
-  const requested = max !== undefined ? Math.min(spec.count, max) : spec.count;
-  return Math.max(1, Math.min(requested, Math.max(1, files)));
+  let count;
+  if (concurrency === "off") count = 1;
+  else if (concurrency === "auto") {
+    const cap = Math.max(1, Math.floor(cpus / 2));
+    count = Math.max(
+      1,
+      Math.min(Math.ceil(files / AUTO_FILES_PER_WORKER), cap),
+    );
+  } else count = Math.min(concurrency, Math.max(1, files));
+  return maxConcurrency === undefined
+    ? count
+    : Math.max(1, Math.min(count, maxConcurrency));
 }
 
-// Upper bound for `estimateFileCount` before `loadConfig`: 0 skips eager
-// estimation and spawning altogether (when at most 1 worker can ever run),
-// and otherwise stops the walk once enough files saturate the worker cap.
+// How many files `estimateFileCount` needs to see before `loadConfig` to
+// size eager workers: 0 when at most one thread can ever run, so nothing is
+// walked or spawned.
 export function eagerEstimateLimit(
   concurrency,
   cpus = availableParallelism(),
   maxConcurrency = undefined,
 ) {
-  const spec = parseConcurrency(concurrency);
-  const max = normalizeMaxConcurrency(maxConcurrency);
-  if (spec.mode === "off") return 0;
-  if (spec.mode === "auto") {
-    const cap = resolveAutoCap(spec.max, cpus, max);
-    return cap <= 1 ? 0 : cap * AUTO_FILES_PER_WORKER;
-  }
-  const cap = max !== undefined ? Math.min(spec.count, max) : spec.count;
-  return cap <= 1 ? 0 : cap;
+  if (concurrency === "off") return 0;
+  const auto = concurrency === "auto";
+  const cap = auto ? Math.max(1, Math.floor(cpus / 2)) : concurrency;
+  const bounded =
+    maxConcurrency === undefined ? cap : Math.min(cap, maxConcurrency);
+  if (bounded <= 1) return 0;
+  return auto ? bounded * AUTO_FILES_PER_WORKER : bounded;
 }
 
 // Returns whether workers can be spawned before `loadConfig` on the main
