@@ -426,6 +426,7 @@ dependencies = [
  "anyhow",
  "apollo-parser",
  "clap",
+ "lintrs-rule-api",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -454,6 +455,19 @@ name = "lintrs-node"
 version = "0.3.6"
 dependencies = [
  "lintrs",
+]
+
+[[package]]
+name = "lintrs-rule-api"
+version = "0.3.6"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tsrs_ast",
+ "tsrs_checker",
+ "tsrs_compiler",
+ "tsrs_core",
+ "tsrs_scanner",
 ]
 
 [[package]]
@@ -1145,6 +1159,7 @@ dependencies = [
 name = "tsrs_api"
 version = "0.13.0"
 dependencies = [
+ "lintrs-rule-api",
  "rustc-hash 2.1.3",
  "serde_json",
  "tsrs_api_codec",

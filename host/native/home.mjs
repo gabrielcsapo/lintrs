@@ -2,8 +2,8 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-const libraryName =
-  process.platform === "darwin" ? "liblintrs.dylib" : "liblintrs.so";
+const extension = process.platform === "darwin" ? "dylib" : "so";
+const libraryName = `liblintrs.${extension}`;
 
 // The assembled native layout: { bin, lib } produced by
 // scripts/build-native.mjs (a dist ships lib/ next to host/; the sdk ships
@@ -32,8 +32,10 @@ export function nativeHome() {
   );
 }
 
+// The rule API dylib (lintrs-rule-api): what rule crates compile and link
+// against as `lintrs`.
 export function nativeLibrary() {
-  return join(nativeHome(), "lib", libraryName);
+  return join(nativeHome(), "lib", `liblintrs_rule_api.${extension}`);
 }
 
 function targetName() {

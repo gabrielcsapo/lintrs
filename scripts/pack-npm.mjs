@@ -36,11 +36,11 @@ function command(executable, args, options = {}) {
 // Locate the tsrs SDK the same way scripts/dist.mjs does: through the Cargo
 // metadata of a tsrs git dependency.
 const native = join(root, "target/lintrs-native");
-const libraryName =
-  process.platform === "darwin" ? "liblintrs.dylib" : "liblintrs.so";
+const extension = process.platform === "darwin" ? "dylib" : "so";
 for (const artifact of [
   join(native, "bin/lintrs"),
-  join(native, "lib", libraryName),
+  join(native, "lib", `liblintrs.${extension}`),
+  join(native, "lib", `liblintrs_rule_api.${extension}`),
   join(native, "lib/liblintrs.node"),
 ])
   if (!existsSync(artifact))

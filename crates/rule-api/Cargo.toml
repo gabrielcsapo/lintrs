@@ -1,0 +1,26 @@
+# The API native rule crates compile against (as `lintrs`, through
+# `--extern lintrs=<liblintrs_rule_api>`). Its dependency closure is all the
+# rule-crate SDK ships, so keep its dependencies to the tsrs crates rules see,
+# serde_json and serde (rules derive their options' Deserialize from it).
+[package]
+name = "lintrs-rule-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Rule-facing API of lintrs native rules"
+license = "MIT"
+repository = "https://github.com/gabrielcsapo/lintrs"
+
+[lib]
+name = "lintrs_rule_api"
+crate-type = ["rlib", "dylib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tsrs_ast.workspace = true
+tsrs_checker.workspace = true
+tsrs_compiler.workspace = true
+tsrs_core.workspace = true
+tsrs_scanner.workspace = true

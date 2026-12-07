@@ -95,6 +95,75 @@ export default [{files:['**/*.ts'],plugins:{demo:nativePlugin({name:'demo',rules
 );
 
 test(
+  "rule options derive serde::Deserialize from the sdk's serde",
+  { skip: skipNative },
+  t => {
+    const lint = options => {
+      const { dir, cache } = project(t, {
+        files: { "case.ts": "export const oldName = 1;\n" },
+        config: ({ crateDir }) => `
+import {nativePlugin} from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
+export default [{files:['**/*.ts'],plugins:{demo:nativePlugin({name:'demo',rules:['banned-names'],crate:${JSON.stringify(crateDir)}})},languageOptions:{parserOptions:{projectService:true}},rules:{'demo/banned-names':['error',${JSON.stringify(options)}]}}];`,
+      });
+      return run(dir, cache, ["-f", "json", "case.ts"]);
+    };
+    const result = lint({ names: ["oldName"], message: "renamed" });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(
+      JSON.parse(result.stdout)[0].messages.map(message => message.message),
+      ["renamed: oldName"],
+    );
+    const invalid = lint({ names: ["oldName"], extra: true });
+    assert.equal(invalid.status, 2, invalid.stdout);
+    assert.match(invalid.stderr, /banned-names: unknown field `extra`/u);
+  },
+);
+
+test(
+  "symbol_has_jsdoc_tag follows the declaration's JSDoc",
+  { skip: skipNative },
+  t => {
+    const { dir, cache } = project(t, {
+      files: {
+        "case.ts": `/** @deprecated use next */
+export function old() {}
+/** Current. */
+export function next() {}
+/**
+ * @typedef {string} Alias
+ * @deprecated
+ */
+export const typedefOnly = 1;
+/**
+ * @typedef {string} Other
+ * @param value
+ * @deprecated
+ */
+export function withParam(value: string) { return value; }
+old(); next(); typedefOnly; withParam("");
+`,
+      },
+      config: ({ crateDir }) => `
+import {nativePlugin} from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
+export default [{files:['**/*.ts'],plugins:{demo:nativePlugin({name:'demo',rules:['tagged-reference'],crate:${JSON.stringify(crateDir)}})},languageOptions:{parserOptions:{projectService:true}},rules:{'demo/tagged-reference':'error'}}];`,
+    });
+    const result = run(dir, cache, ["-f", "json", "case.ts"]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(
+      JSON.parse(result.stdout)[0].messages.map(
+        message => `${message.line} ${message.message}`,
+      ),
+      [
+        "2 @deprecated old",
+        "15 @deprecated withParam",
+        "16 @deprecated old",
+        "16 @deprecated withParam",
+      ],
+    );
+  },
+);
+
+test(
   "mixed native callback failures retain their cause and stop later files",
   { skip: skipNative },
   t => {

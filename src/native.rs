@@ -1,10 +1,8 @@
-//! Facade for native (Rust) lint rules loaded from dynamic libraries.
+//! Loads and runs native (Rust) lint rules from dynamic libraries.
 //!
-//! Rule libraries are compiled against this crate and the tsrs crates and are
-//! loaded with `dlopen`; the Rust ABI is shared because the plugin, this
-//! facade and the in-process binding all come from the same rustc and the same
-//! dependency graph. `RulesBundle::fingerprint` is checked before any rule
-//! runs.
+//! The rule-facing API is `lintrs_rule_api::native`, re-exported here; rule
+//! libraries compile against that crate and are loaded with `dlopen`.
+//! `RulesBundle::fingerprint` is checked before any rule runs.
 
 #[cfg(feature = "typed-native")]
 use std::collections::HashMap;
@@ -19,294 +17,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(feature = "typed-native")]
 use std::time::Instant;
 
-// Boundary types must resolve to this crate's dependency graph, never to an
-// instance the plugin may also depend on. Re-exporting them lets the macro
-// and plugin code go through `$crate::native::...` unconditionally.
-pub use serde_json::{self, Value};
-pub use tsrs_api::native_rules::{
-    LintrsNativeLocation as Location, LintrsNativePosition as Position, symbol_has_jsdoc_tag,
-};
-use tsrs_ast::{Kind, Node, SourceFile};
-use tsrs_checker::Checker;
-use tsrs_compiler::Program;
+// The rule-facing API lives in lintrs-rule-api, the crate rule libraries
+// compile against as `lintrs`; re-exported here at the same paths.
+pub use lintrs_rule_api::native::*;
+#[cfg(feature = "typed-native")]
+use tsrs_ast::{Kind, Node};
+#[cfg(feature = "typed-native")]
 use tsrs_core::P;
-
-/// tsrs types re-exported so rule libraries name them through this crate.
-pub mod ts {
-    pub use tsrs_ast as ast;
-    pub use tsrs_checker as checker;
-    pub use tsrs_compiler as compiler;
-    pub use tsrs_core as core;
-    pub use tsrs_scanner as scanner;
-}
-
-/// Identifies the exact Rust ABI surface a rule library was compiled for:
-/// this crate's version, the pinned tsrs revision, and the rustc that built
-/// the in-process binding. A library built for any other combination refuses
-/// to load.
-pub const ABI_FINGERPRINT: &str = concat!(
-    "lintrs/",
-    env!("CARGO_PKG_VERSION"),
-    "/native-4/tsrs-c21a36ef/rustc-",
-    env!("LINTRS_RUSTC_VERSION"),
-    "/",
-    env!("LINTRS_BUILD_ID")
-);
-
-/// Exposed for the single-copy guarantee: a rule library resolves this static
-/// in the already-loaded image, so its address must match ours.
-pub static LINTRS_PROBE: u8 = 0x42;
-
-pub fn probe_address() -> usize {
-    &LINTRS_PROBE as *const u8 as usize
-}
-
-pub trait Rule {
-    /// Called once per file before traversal. Override to inspect the source
-    /// file or prime per-file state.
-    fn initialize(&self, _context: &mut RuleContext<'_>) {}
-    fn listens_to(&self, kind: Kind) -> bool;
-    fn visit(&self, node: P<Node>, context: &mut RuleContext<'_>);
-    /// Called after the children of a node selected by `listens_to`.
-    fn exit(&self, _node: P<Node>, _context: &mut RuleContext<'_>) {}
-}
-
-#[derive(Clone)]
-pub struct Fix {
-    /// UTF-8 byte offsets into the source text.
-    pub pos: u32,
-    pub end: u32,
-    pub text: String,
-}
-
-#[derive(Clone)]
-pub struct Utf16Fix {
-    /// UTF-8 byte offsets into the source text, as with `Fix`.
-    pub pos: u32,
-    pub end: u32,
-    /// JavaScript string code units, including unpaired surrogates.
-    pub text: Vec<u16>,
-}
-
-#[derive(Clone)]
-pub struct Suggestion {
-    pub desc: String,
-    pub fix: Fix,
-    pub message_id: Option<String>,
-    pub data: Option<Value>,
-}
-
-pub struct Diagnostic {
-    pub rule_id: String,
-    pub message: String,
-    pub pos: u32,
-    pub end: u32,
-    pub fix: Option<Fix>,
-    pub fix_utf16: Option<Utf16Fix>,
-    pub suggestions: Vec<Suggestion>,
-    pub message_id: Option<String>,
-    pub node_type: Option<String>,
-    pub location: Option<Location>,
-}
-
-/// Either a node (reported over its full range) or an explicit range.
-/// All positions and ranges in this API are UTF-8 byte offsets into the
-/// source text, the same units `Node::pos`/`Node::end` use; the runner
-/// converts them to UTF-16 code units once at the boundary.
-pub enum ReportTarget {
-    Node(P<Node>),
-    Range { pos: u32, end: u32 },
-}
-
-impl From<P<Node>> for ReportTarget {
-    fn from(node: P<Node>) -> Self {
-        ReportTarget::Node(node)
-    }
-}
-
-impl From<(u32, u32)> for ReportTarget {
-    fn from((pos, end): (u32, u32)) -> Self {
-        ReportTarget::Range { pos, end }
-    }
-}
-
-pub struct RuleContext<'a> {
-    pub source_file: P<SourceFile>,
-    pub program: &'static Program,
-    pub checker: &'a mut Checker,
-    pub options: &'a Value,
-    rule_id: &'a str,
-    diagnostics: &'a mut Vec<Diagnostic>,
-    state: &'a tsrs_api::native_rules::NativeRuleState,
-    cache_key: &'a str,
-}
-
-impl RuleContext<'_> {
-    /// Shared across files for this rule's library, id and options, within one
-    /// snapshot, project and checker. A replacement checker starts empty.
-    pub fn cache<T: Default + Send + 'static>(&self) -> std::sync::Arc<std::sync::Mutex<T>> {
-        self.state.cache(self.cache_key)
-    }
-
-    pub fn report(&mut self, target: impl Into<ReportTarget>, message: impl Into<String>) {
-        let (pos, end) = self.range(target);
-        self.diagnostics.push(Diagnostic {
-            rule_id: self.rule_id.to_string(),
-            message: message.into(),
-            pos,
-            end,
-            fix: None,
-            suggestions: Vec::new(),
-            message_id: None,
-            node_type: None,
-            location: None,
-            fix_utf16: None,
-        });
-    }
-
-    /// Reports an explicit ESLint location independently of source offsets.
-    /// Lines are one-based (zero is allowed); columns are zero-based UTF-16.
-    /// Column -1 produces ESLint column zero for directive diagnostics.
-    /// Omit the end to retain a start-only diagnostic. Fix offsets remain UTF-8.
-    pub fn report_at_location(
-        &mut self,
-        location: Location,
-        message: impl Into<String>,
-    ) -> &mut Diagnostic {
-        self.report((0, 0), message);
-        let diagnostic = self.diagnostics.last_mut().unwrap();
-        diagnostic.location = Some(location);
-        diagnostic
-    }
-
-    pub fn report_with_id(
-        &mut self,
-        target: impl Into<ReportTarget>,
-        message: impl Into<String>,
-        message_id: impl Into<String>,
-        node_type: impl Into<String>,
-    ) -> &mut Diagnostic {
-        self.report(target, message);
-        let diagnostic = self.diagnostics.last_mut().unwrap();
-        diagnostic.message_id = Some(message_id.into());
-        diagnostic.node_type = Some(node_type.into());
-        diagnostic
-    }
-
-    pub fn report_with_fix(
-        &mut self,
-        target: impl Into<ReportTarget>,
-        message: impl Into<String>,
-        fix: Fix,
-    ) {
-        let (pos, end) = self.range(target);
-        self.diagnostics.push(Diagnostic {
-            rule_id: self.rule_id.to_string(),
-            message: message.into(),
-            pos,
-            end,
-            fix: Some(fix),
-            suggestions: Vec::new(),
-            message_id: None,
-            node_type: None,
-            location: None,
-            fix_utf16: None,
-        });
-    }
-
-    pub fn report_with_suggestions(
-        &mut self,
-        target: impl Into<ReportTarget>,
-        message: impl Into<String>,
-        suggestions: Vec<Suggestion>,
-    ) {
-        let (pos, end) = self.range(target);
-        self.diagnostics.push(Diagnostic {
-            rule_id: self.rule_id.to_string(),
-            message: message.into(),
-            pos,
-            end,
-            fix: None,
-            suggestions,
-            message_id: None,
-            node_type: None,
-            location: None,
-            fix_utf16: None,
-        });
-    }
-
-    fn range(&self, target: impl Into<ReportTarget>) -> (u32, u32) {
-        match target.into() {
-            ReportTarget::Node(node) => {
-                // Skip leading trivia so columns match ESLint's node-start
-                // convention (tsrs `pos` includes preceding whitespace/comments).
-                let pos = tsrs_scanner::get_token_pos_of_node(node, self.source_file, false);
-                (pos.max(0) as u32, node.end().max(0) as u32)
-            }
-            ReportTarget::Range { pos, end } => (pos, end),
-        }
-    }
-}
-
-/// `fn(&options) -> Result<Box<dyn Rule>, String>` per exported rule name.
-/// The boundary is Rust-ABI by design: plugin, facade and binding share one
-/// compiler, so `Result`/`Box<dyn>`/`&str` cross it unchanged.
-#[allow(improper_ctypes_definitions)]
-pub type RuleFactory = unsafe extern "C" fn(&Value) -> Result<Box<dyn Rule>, String>;
-
-#[repr(C)]
-pub struct RuleEntry {
-    pub name: &'static str,
-    pub create: RuleFactory,
-}
-
-#[repr(C)]
-pub struct RulesBundle {
-    pub fingerprint: &'static str,
-    pub rules: &'static [RuleEntry],
-}
-
-/// Constructor for option-less rules: `export_rules!("id" => simple::<R>)`.
-pub fn simple<R: Rule + Default + 'static>(_options: &Value) -> Result<Box<dyn Rule>, String> {
-    Ok(Box::new(R::default()))
-}
-
-#[macro_export]
-macro_rules! export_rules {
-    ($($name:literal => $create:expr),+ $(,)?) => {
-        static __LINTRS_RULES: &[$crate::native::RuleEntry] = &[
-            $(
-                $crate::native::RuleEntry {
-                    name: $name,
-                    create: {
-                        struct __LintrsFactory;
-                        impl __LintrsFactory {
-                            #[allow(improper_ctypes_definitions)]
-                            unsafe extern "C" fn call(
-                                options: &$crate::native::Value,
-                            ) -> Result<Box<dyn $crate::native::Rule>, String> {
-                                ($create)(options)
-                            }
-                        }
-                        __LintrsFactory::call
-                    },
-                }
-            ),+
-        ];
-        static __LINTRS_BUNDLE: $crate::native::RulesBundle =
-            $crate::native::RulesBundle {
-                fingerprint: $crate::native::ABI_FINGERPRINT,
-                rules: __LINTRS_RULES,
-            };
-        #[allow(improper_ctypes_definitions)]
-        #[unsafe(no_mangle)]
-        pub extern "C" fn lintrs_rules_v0() -> &'static $crate::native::RulesBundle {
-            &__LINTRS_BUNDLE
-        }
-    };
-}
-
-pub use crate::export_rules;
 
 #[cfg(feature = "in-process-node")]
 unsafe extern "C" {
@@ -602,16 +319,16 @@ unsafe fn execute_prepared(
         for pos in start..end {
             let index = listeners.indices[pos] as usize;
             let entry = &prepared[index];
-            let mut context = RuleContext {
-                source_file: call.source_file,
-                program: call.program,
-                checker: call.checker,
-                options: &entry.options,
-                rule_id: &entry.id,
+            let mut context = RuleContext::new(
+                call.source_file,
+                call.program,
+                call.checker,
+                &entry.options,
+                &entry.id,
                 diagnostics,
-                state: &call.state,
-                cache_key: &entry.cache_key,
-            };
+                &call.state,
+                &entry.cache_key,
+            );
             timed(times, index, || rules[index].visit(node, &mut context));
         }
         node.for_each_child(&mut |child| {
@@ -621,31 +338,31 @@ unsafe fn execute_prepared(
         for pos in start..end {
             let index = listeners.indices[pos] as usize;
             let entry = &prepared[index];
-            let mut context = RuleContext {
-                source_file: call.source_file,
-                program: call.program,
-                checker: call.checker,
-                options: &entry.options,
-                rule_id: &entry.id,
+            let mut context = RuleContext::new(
+                call.source_file,
+                call.program,
+                call.checker,
+                &entry.options,
+                &entry.id,
                 diagnostics,
-                state: &call.state,
-                cache_key: &entry.cache_key,
-            };
+                &call.state,
+                &entry.cache_key,
+            );
             timed(times, index, || rules[index].exit(node, &mut context));
         }
     }
     for (index, rule) in rules.iter().enumerate() {
         let entry = &prepared.rules[index];
-        let mut context = RuleContext {
-            source_file: call.source_file,
-            program: call.program,
-            checker: call.checker,
-            options: &entry.options,
-            rule_id: &entry.id,
-            diagnostics: &mut diagnostics,
-            state: &call.state,
-            cache_key: &entry.cache_key,
-        };
+        let mut context = RuleContext::new(
+            call.source_file,
+            call.program,
+            call.checker,
+            &entry.options,
+            &entry.id,
+            &mut diagnostics,
+            &call.state,
+            &entry.cache_key,
+        );
         timed(&mut times, index, || rule.initialize(&mut context));
     }
     call.source_file.as_node().for_each_child(&mut |child| {

@@ -5,6 +5,10 @@ Rust facade: `lintrs::native`. JavaScript facade: `@lintrs/cli/native`. Guide:
 
 ## Rust facade (`lintrs::native`)
 
+Defined in the `lintrs-rule-api` crate (`crates/rule-api`), which rule crates
+compile against as `lintrs`; the `lintrs` crate re-exports it at the same
+paths.
+
 ```rust
 pub trait Rule {
     fn initialize(&self, _context: &mut RuleContext<'_>) {}
@@ -61,7 +65,7 @@ UTF-16 offsets. Explicit `Position` columns use UTF-16 code units.
 JSON output. Its returned diagnostic can also carry a fix or suggestions.
 Suggestion message ids and data are optional and are preserved when supplied.
 An empty replacement string deletes the selected range, for both fixes and
-suggestions. Native plugins must be rebuilt with ABI `native-4`.
+suggestions. Native plugins must be rebuilt with ABI `native-5`.
 
 Set the returned diagnostic's `fix_utf16` to a `Utf16Fix` when replacement text
 contains JavaScript code units that Rust strings cannot represent, such as an
@@ -109,6 +113,8 @@ any rule runs) and the rule table.
 ### Re-exports
 
 - `lintrs::native::serde_json`, `lintrs::native::Value` — boundary JSON types.
+- `lintrs::native::serde` — the `serde` (with `derive`) that `Value`
+  deserializes into; derive option types from it.
 - `lintrs::ts::{ast, checker, compiler, core, scanner}` — the tsrs crates.
 
 ### Constants
