@@ -20,7 +20,7 @@ import {
   workerData,
 } from "node:worker_threads";
 
-import { loadConfig } from "./config.mjs";
+import { loadConfig, resolveRules } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { checkRequireNative, discoverFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
@@ -52,6 +52,7 @@ function warmRuntime(configs) {
   }
 }
 import {
+  collectInlineRuleIds,
   inlineConfigFromSource,
   scanInlineComments,
 } from "./inline-config.mjs";
@@ -181,14 +182,16 @@ function estimateFileCount(paths, limit) {
   return count;
 }
 
-function hasAnyNativeRules(loadedConfig) {
-  for (const config of loadedConfig.configs) {
-    for (const plugin of Object.values(config.plugins ?? {})) {
-      for (const rule of Object.values(plugin?.rules ?? {})) {
-        if (rule?.meta?.lintrs?.native === true) return true;
-      }
-    }
-  }
+// Whether a rule enabled in a config entry that may apply to the run's files
+// (as `scopeConfig` keeps them), or named by inline configuration, runs
+// natively. Only those rules are read, so a plugin none of whose rules apply
+// is never loaded; files' final configs then decide which libraries build.
+function hasAnyNativeRules(loadedConfig, inlineSources) {
+  resolveRules(loadedConfig, loadedConfig.configs, { entries: true });
+  for (const rule of loadedConfig.rules.values())
+    if (rule.meta?.lintrs?.native === true) return true;
+  for (const id of collectInlineRuleIds(inlineSources))
+    if (loadedConfig.lookupRule(id)?.meta?.lintrs?.native === true) return true;
   return false;
 }
 
@@ -719,7 +722,6 @@ export async function lint({
       }
     }
 
-    const hasNativeRules = hasAnyNativeRules(loadedConfig);
     const typed = hasTypedConfigs(configs);
     // Emitting the tsrs SDK forks node, which Linux refuses (ENOMEM) once a
     // thread's parser holds its raw-transfer buffers. Emit it here, before
@@ -746,17 +748,30 @@ export async function lint({
         scanInlineComments(orderedFiles),
       ) ?? scanInlineComments(orderedFiles);
 
-    // When native Rust rules are present, scope and resolve/build enabled
-    // native libraries on the main thread BEFORE posting work to workers so
-    // cargo never forks after any thread allocates raw-transfer buffers.
-    // Both use each file's config after inline settings and rule filtering,
-    // so a parallel run builds, and rejects, exactly what a serial run does.
-    let scopedConfig;
+    // Workers scope their configs while this thread decides what may run
+    // natively; they start linting on the second message.
+    for (const item of running)
+      item.worker.postMessage({
+        mode: "steal",
+        files: orderedFiles,
+        sizes,
+        inlineSources,
+        workers,
+        finalizerToken,
+        keepSource,
+      });
+    const scopedConfig = await (profile?.phaseAsync(
+      "Configuration scoping",
+      () => scopeConfig(loadedConfig, orderedFiles),
+    ) ?? scopeConfig(loadedConfig, orderedFiles));
+    // When native Rust rules are present, resolve/build enabled native
+    // libraries on the main thread BEFORE any thread starts linting so cargo
+    // never forks after a thread allocates raw-transfer buffers. Both use
+    // each file's config after inline settings and rule filtering, so a
+    // parallel run builds, and rejects, exactly what a serial run does.
+    const hasNativeRules = hasAnyNativeRules(scopedConfig, inlineSources);
     let resolvedNativeLibraries;
     if (hasNativeRules || requireNative) {
-      scopedConfig = await (profile?.phaseAsync("Configuration scoping", () =>
-        scopeConfig(loadedConfig, orderedFiles),
-      ) ?? scopeConfig(loadedConfig, orderedFiles));
       const entries = [
         ...effectiveConfigs(scopedConfig, orderedFiles, inlineSources, quiet),
       ];
@@ -776,7 +791,7 @@ export async function lint({
       const { countProjectFiles } = await import("./type-services.mjs");
       const counts = countProjectFiles(
         orderedFiles,
-        (scopedConfig ?? loadedConfig).configs,
+        scopedConfig.configs,
         loadedConfig.root,
       );
       const keys = [...counts.keys()];
@@ -786,22 +801,8 @@ export async function lint({
         remaining[index] = counts.get(keys[index]);
       sharedProjects = { keys, buffer };
     }
-    const work = {
-      mode: "steal",
-      files: orderedFiles,
-      sizes,
-      inlineSources,
-      workers,
-      finalizerToken,
-      sharedProjects,
-      keepSource,
-      resolvedNativeLibraries,
-    };
-    for (const item of running) item.worker.postMessage(work);
-
-    scopedConfig ??= await (profile?.phaseAsync("Configuration scoping", () =>
-      scopeConfig(loadedConfig, orderedFiles),
-    ) ?? scopeConfig(loadedConfig, orderedFiles));
+    for (const item of running)
+      item.worker.postMessage({ sharedProjects, resolvedNativeLibraries });
 
     let ownOutcome;
     try {
@@ -874,9 +875,18 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
   try {
     const profile = profiler();
     // Register the work listener before loading config so any message the
-    // parent sends while we load is queued and ready immediately.
+    // parent sends while we load is queued and ready immediately. The work
+    // comes first; the go-ahead to lint follows once the main thread has
+    // resolved native libraries, and is listened for at once.
+    let startPromise;
     const workPromise = new Promise(resolve =>
-      parentPort.once("message", resolve),
+      parentPort.once("message", work => {
+        if (work.mode !== "cancel")
+          startPromise = new Promise(start =>
+            parentPort.once("message", start),
+          );
+        resolve(work);
+      }),
     );
     const loaded = await (profile?.phaseAsync("Configuration load", () =>
       loadConfig(workerData.configPath, undefined, {
@@ -897,6 +907,7 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         "Configuration scoping",
         () => scopeConfig(loaded, files),
       ) ?? scopeConfig(loaded, files));
+      const { sharedProjects, resolvedNativeLibraries } = await startPromise;
       attachedFinalizer = attachStreamingFinalizer(work.finalizerToken);
       if (work.finalizerToken !== undefined && attachedFinalizer === undefined)
         throw new Error(
@@ -918,8 +929,8 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         finalizer: attachedFinalizer,
         keepSource: work.keepSource,
         isAborted: () => Atomics.load(workerCursor, 1) !== 0,
-        sharedProjects: work.sharedProjects,
-        resolvedNativeLibraries: work.resolvedNativeLibraries,
+        sharedProjects,
+        resolvedNativeLibraries,
       });
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     }

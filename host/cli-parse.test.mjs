@@ -222,6 +222,7 @@ test(
     for (const argv of [
       ["--api"],
       ["--inline-comments"],
+      ["--directive-rule-ids"],
       ["--parse-graphql"],
       ["--finalize-host"],
       ["src", "--api"],
