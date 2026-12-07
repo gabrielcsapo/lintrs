@@ -6,6 +6,7 @@ lintrs [--config <file>] [--format unix|json] [--quiet] [--require-native]
        [--max-concurrency <n>] [paths...]
 lintrs [--config <file>] --print-config <file>
 lintrs [--config <file>] --warm-cache [--cache-dir <dir>]
+lintrs --worker | --persistent_worker [--worker-max-rss <MB>] [startup flags]
 ```
 
 | Flag                           | Meaning                                                                                                                                                                                             |
@@ -51,6 +52,64 @@ keep their own state in every worker: a rule that builds a whole-project
 index, such as `import-x/no-cycle`'s module graph, builds it once per worker,
 which can cost more CPU than the workers save. Compare `--concurrency off`
 against a few worker counts on your project before choosing one.
+
+## Persistent workers
+
+`--worker` and `--persistent_worker` keep one lintrs process running and
+answer lint requests from stdin, so build tools skip process startup and
+config loading after the first request.
+
+| Flag                    | Meaning                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--worker`              | Newline-delimited JSON over stdio (below).                                                                                                                  |
+| `--persistent_worker`   | Bazel's [JSON worker protocol](https://bazel.build/remote/persistent). Flagfiles (`@file`) use Bazel's `multiline` format: one argument per line, verbatim. |
+| `--worker-max-rss <MB>` | After a response, once the process's resident memory exceeds this, answer every request already received and exit `0`, so the build tool starts a new one.  |
+
+A `--worker` request is one line:
+
+```txt
+{"id": 1, "cwd": "packages/app", "env": {"NAME": "value"}, "args": ["-f", "json", "src"]}
+```
+
+and its response is one line: `{ "id": 1, "exitCode": 1, "stdout": "…", "stderr": "…" }`.
+`id`, `cwd` and `env` are optional; an `env` value of `null` unsets the
+variable. `args` takes `--config`, `--format`, `--quiet`, `--require-native`,
+`--files-report`, `--concurrency`, `--max-concurrency`, `--print-config` and
+paths. A Bazel request's `sandboxDir` is its working directory.
+
+- Flags given at startup (`--config`, `--format`, `--quiet`,
+  `--require-native`, `--concurrency`, `--max-concurrency`) are defaults for
+  every request, which may override them; `--no-quiet` and
+  `--no-require-native` turn the booleans off. A relative `--config`
+  resolves from each request's working directory. Paths and
+  `--files-report` belong to requests only.
+- A request `env` that sets `LINTRS_MAX_CONCURRENCY` applies as it would to
+  a one-shot run under that environment.
+- Only responses reach stdout. Everything else the worker, its plugins or
+  their child processes print goes to stderr.
+
+Configs load and lint in a long-lived thread that later requests reuse.
+lintrs records every input of a config load (the modules it imports, and the
+files it reads or probes, including ones that did not exist) and starts a
+fresh thread, with a fresh module cache, before a request once any of them
+changes, so config inputs are never stale. A request whose `env` differs from
+the current thread's, or a failure that may have broken the thread (a config
+that fails to load, an unhandled promise rejection, a crash), also gets a
+fresh thread. Ordinary errors, such as a missing path, keep it.
+
+Two things are not refreshed while a thread lives:
+
+- Plugins' own in-memory caches (an import resolver's cache, a project
+  index) persist for the thread's life, as in ESLint's editor integrations.
+  Use a plugin's cache-lifetime settings where it has them, or restart the
+  worker, when such state must follow file changes.
+- Files the config does not read while loading, and installed packages
+  changed without touching their `package.json` or the package manager's
+  install state.
+
+`--concurrency` above `1` starts fresh worker threads for every request,
+which load the config again: such requests are not warm (on a small project
+about 150 ms against a few milliseconds with `--concurrency off`).
 
 ## Profiling
 

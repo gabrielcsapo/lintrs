@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{Parser, ValueEnum};
+use clap::{ArgGroup, Parser, ValueEnum};
 use serde::{Serialize, Serializer};
 
 #[derive(Clone, Copy, ValueEnum, Serialize)]
@@ -22,6 +22,7 @@ pub enum Format {
 // `runCli`, so a new flag reaches the host without launcher changes.
 #[derive(Parser, Serialize)]
 #[command(name = "lintrs", version)]
+#[command(group(ArgGroup::new("worker_mode").args(["worker", "persistent_worker"])))]
 #[serde(rename_all = "camelCase")]
 pub struct Cli {
     /// Flat-config module. Defaults to `eslint.config.mjs`.
@@ -40,7 +41,7 @@ pub struct Cli {
     #[arg(long)]
     pub require_native: bool,
     /// Write the paths of all linted files as JSON, including clean files in quiet mode.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "worker_mode")]
     pub files_report: Option<PathBuf>,
     /// Lint in parallel worker threads: a positive count, `auto`, or `off`.
     #[arg(long, value_name = "n|auto|off", default_value = "off", allow_hyphen_values = true, value_parser = parse_concurrency)]
@@ -50,19 +51,36 @@ pub struct Cli {
     #[arg(long, value_name = "n", allow_hyphen_values = true, value_parser = parse_positive_usize)]
     pub max_concurrency: Option<usize>,
     /// Print the configuration for the given file.
-    #[arg(long, value_name = "path")]
+    #[arg(long, value_name = "path", conflicts_with = "worker_mode")]
     pub print_config: Option<PathBuf>,
     /// Populate the Node.js V8 compile cache for the host and configuration, then exit.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "worker_mode")]
     pub warm_cache: bool,
     /// Directory for the Node.js V8 compile cache.
     #[arg(long, value_name = "dir")]
     pub cache_dir: Option<PathBuf>,
+    /// Run as a persistent NDJSON worker reading lint requests from stdin.
+    #[arg(long, conflicts_with = "persistent_worker")]
+    #[serde(skip)]
+    pub worker: bool,
+    /// Run as a Bazel persistent JSON worker reading WorkRequests from stdin.
+    #[arg(
+        long = "persistent_worker",
+        alias = "persistent-worker",
+        conflicts_with = "worker"
+    )]
+    #[serde(skip)]
+    pub persistent_worker: bool,
+    /// Exit cleanly after completing a worker request if RSS exceeds this limit (MiB).
+    #[arg(long, value_name = "MB", value_parser = parse_positive_f64, requires = "worker_mode")]
+    #[serde(skip)]
+    pub worker_max_rss: Option<f64>,
     /// Accepted for ESLint compatibility: lintrs never searches parent
     /// directories for a configuration, so this changes nothing.
     #[arg(long)]
     pub no_config_lookup: bool,
     /// Files or directories to lint. Default: `.`.
+    #[arg(conflicts_with = "worker_mode")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -99,6 +117,14 @@ fn parse_positive_usize(value: &str) -> Result<usize, String> {
         .ok()
         .filter(|count| (1..=MAX_SAFE_INTEGER).contains(count))
         .ok_or_else(|| format!("expected a positive integer, found `{value}`"))
+}
+
+fn parse_positive_f64(value: &str) -> Result<f64, String> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite() && *number > 0.0)
+        .ok_or_else(|| format!("expected a positive number, found `{value}`"))
 }
 
 fn parse_concurrency(value: &str) -> Result<Concurrency, String> {
@@ -198,7 +224,8 @@ impl Cli {
 /// options omitted; `{"mode":"exit","exitCode","stream","message"}` for help,
 /// version, and usage errors (`message` is clap's uncolored rendering, or the
 /// binary's own message); or
-/// `{"mode":"delegate"}` for helper modes.
+/// `{"mode":"delegate"}` for helper and worker modes (the binary gives a
+/// worker its protocol descriptor).
 pub fn parse_json(args: &[String]) -> String {
     let arguments = std::iter::once("lintrs").chain(args.iter().map(String::as_str));
     let value = match parse(arguments) {
@@ -215,7 +242,7 @@ pub fn parse_json(args: &[String]) -> String {
 }
 
 fn cli_json(cli: &Cli) -> serde_json::Value {
-    if cli.finalize_host {
+    if cli.finalize_host || cli.worker || cli.persistent_worker {
         return serde_json::json!({ "mode": "delegate" });
     }
     if cli.print_config.is_some() && !cli.paths.is_empty() {
@@ -408,5 +435,53 @@ mod tests {
         );
         let both = parsed(&["--print-config", "a.js", "b.js"]);
         assert_eq!(both["exitCode"], 2);
+        assert_eq!(parsed(&["--worker"])["mode"], "delegate");
+        assert_eq!(
+            parsed(&["--persistent_worker", "--quiet"])["mode"],
+            "delegate"
+        );
+        assert_eq!(parsed(&["--worker", "src"])["mode"], "exit");
+    }
+
+    #[test]
+    fn parses_worker_flags() {
+        let ndjson = Cli::try_parse_from(["lintrs", "--worker"]).unwrap();
+        assert!(ndjson.worker);
+        assert!(!ndjson.persistent_worker);
+        assert_eq!(ndjson.worker_max_rss, None);
+
+        let bazel =
+            Cli::try_parse_from(["lintrs", "--persistent_worker", "--worker-max-rss", "1024"])
+                .unwrap();
+        assert!(!bazel.worker);
+        assert!(bazel.persistent_worker);
+        assert_eq!(bazel.worker_max_rss, Some(1024.0));
+        // Startup lint flags remain per-request defaults.
+        assert!(
+            Cli::try_parse_from(["lintrs", "--worker", "--quiet", "-c", "eslint.config.mjs"])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_conflicting_or_invalid_worker_flags() {
+        for args in [
+            &["--worker", "--persistent_worker"][..],
+            &["--worker", "--print-config", "a.ts"],
+            &["--worker", "--warm-cache"],
+            &["--worker", "--worker-max-rss", "0"],
+            &["--worker", "--worker-max-rss", "-10"],
+            &["--worker", "--worker-max-rss", "abc"],
+            &["--worker", "src"],
+            &["--persistent_worker", "src/a.ts"],
+            &["--worker", "--files-report", "files.json"],
+            &["--worker-max-rss", "1024"],
+            &["--worker-max-rss", "1024", "src"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("lintrs").chain(args.iter().copied())).is_err(),
+                "expected `{args:?}` to be rejected"
+            );
+        }
     }
 }

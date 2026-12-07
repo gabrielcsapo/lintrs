@@ -8,6 +8,26 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         print!("{}", lintrs::host::finalize_json(&input)?);
         return Ok(false);
     }
+    if cli.worker || cli.persistent_worker {
+        let mode = if cli.persistent_worker {
+            lintrs::host::WorkerMode::Bazel
+        } else {
+            lintrs::host::WorkerMode::Ndjson
+        };
+        let concurrency = cli.concurrency.as_host_arg();
+        return lintrs::host::run_worker(&lintrs::host::WorkerOptions {
+            mode,
+            default_config: cli.config.as_deref(),
+            max_rss_mb: cli.worker_max_rss,
+            quiet: cli.quiet,
+            require_native: cli.require_native,
+            json: matches!(cli.format, Format::Json),
+            concurrency: &concurrency,
+            // A default for every request, which may set its own.
+            max_concurrency: cli.max_concurrency()?,
+            cache_dir: cli.cache_dir.as_deref(),
+        });
+    }
     let config_path = cli.config_path();
     if cli.warm_cache {
         return lintrs::host::warm_cache(&config_path, cli.cache_dir.as_deref());

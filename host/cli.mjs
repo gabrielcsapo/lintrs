@@ -17,6 +17,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { parseConcurrencyArg, parsePositiveInteger } from "./cli-args.mjs";
+
 function defaultCompileCacheDir() {
   return (
     process.env.NODE_COMPILE_CACHE ??
@@ -42,23 +44,6 @@ function configureCompileCache(cacheDir) {
     process.env.NODE_COMPILE_CACHE = cache.directory;
   }
   return cache;
-}
-
-// ESLint's --concurrency values: "off", "auto", or a positive integer
-// (optionator also accepts a leading "+").
-function parsePositiveInteger(value) {
-  if (!/^\+?\d+$/u.test(value)) return undefined;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function parseConcurrencyArg(value) {
-  if (value === "off" || value === "auto") return value;
-  const count = parsePositiveInteger(value);
-  if (count !== undefined) return count;
-  throw new Error(
-    `--concurrency expects a positive integer, "auto", or "off"; found ${JSON.stringify(value)}`,
-  );
 }
 
 // Why `--warm-cache` left nothing usable behind, if it did.
@@ -95,6 +80,9 @@ export async function runCli(options) {
     printConfig,
     warmCache = false,
     cacheDir,
+    worker = false,
+    persistentWorker = false,
+    workerMaxRss,
     paths = [],
   } = options;
   const concurrency = parseConcurrencyArg(String(concurrencyArg));
@@ -108,12 +96,54 @@ export async function runCli(options) {
         `--max-concurrency expects a positive integer; found ${JSON.stringify(maxConcurrencyArg)}`,
       );
   }
-  if (config === undefined || process.env.LINTRS_BINARY === undefined) {
+  const workerMode = worker || persistentWorker;
+  if (worker && persistentWorker)
+    throw new Error("--worker and --persistent_worker cannot be used together");
+  if (
+    workerMode &&
+    (paths.length > 0 || filesReport !== undefined || printConfig !== undefined)
+  )
+    throw new Error(
+      "Worker requests carry their own paths, --files-report and --print-config",
+    );
+  if (!workerMode && workerMaxRss !== undefined)
+    throw new Error(
+      "--worker-max-rss requires --worker or --persistent_worker",
+    );
+  let maxRssMb;
+  if (workerMaxRss !== undefined) {
+    maxRssMb = Number(workerMaxRss);
+    if (!Number.isFinite(maxRssMb) || maxRssMb <= 0)
+      throw new Error(
+        `--worker-max-rss expects a positive number; found ${JSON.stringify(workerMaxRss)}`,
+      );
+  }
+  if (
+    (!workerMode && config === undefined) ||
+    process.env.LINTRS_BINARY === undefined
+  ) {
     throw new Error(
       "Start the compatibility host through the lintrs Rust binary",
     );
   }
   const cache = configureCompileCache(cacheDir);
+
+  if (workerMode) {
+    const { runPersistentWorker } = await import("./persistent-worker.mjs");
+    await runPersistentWorker({
+      mode: persistentWorker ? "bazel" : "ndjson",
+      defaults: {
+        config,
+        format,
+        quiet,
+        requireNative,
+        concurrency,
+        maxConcurrency,
+      },
+      maxRssMb,
+    });
+    return;
+  }
 
   if (warmCache) {
     const [{ loadConfig }, , { hasTypedConfigs }] = await Promise.all([
@@ -268,6 +298,9 @@ export function hostOptions(argv) {
       "print-config": { type: "string" },
       "warm-cache": { type: "boolean", default: false },
       "cache-dir": { type: "string" },
+      worker: { type: "boolean", default: false },
+      persistent_worker: { type: "boolean", default: false },
+      "worker-max-rss": { type: "string" },
     },
   });
   return {
@@ -281,6 +314,9 @@ export function hostOptions(argv) {
     printConfig: values["print-config"],
     warmCache: values["warm-cache"],
     cacheDir: values["cache-dir"],
+    worker: values.worker,
+    persistentWorker: values.persistent_worker,
+    workerMaxRss: values["worker-max-rss"],
     paths: positionals,
   };
 }

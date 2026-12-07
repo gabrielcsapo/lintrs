@@ -65,6 +65,7 @@ import {
 
 const require = createRequire(import.meta.url);
 
+const PARALLEL_WORKER = "lintrs-parallel-worker";
 const CHUNK_MAX_FILES = 64;
 const CHUNK_TARGET_BYTES = 128 * 1024;
 const SKIP_ESTIMATE_DIRS = new Set(["node_modules", ".git"]);
@@ -307,7 +308,8 @@ async function lintFiles(options) {
   const { runHost } = await import("./engine.mjs");
   const { directOutput } = options;
   const keepSource =
-    directOutput === undefined || directOutput.format === "json";
+    options.keepSource ??
+    (directOutput === undefined || directOutput.format === "json");
   const finalizer =
     options.loadedConfig?.knownRules !== undefined
       ? createStreamingFinalizer(options.loadedConfig.knownRules, keepSource)
@@ -321,6 +323,7 @@ async function lintFiles(options) {
         requireNative: options.requireNative,
         loadedConfig: options.loadedConfig,
         inlineOverrides: options.inlineOverrides,
+        allowMultipleRegistrations: options.allowMultipleRegistrations,
       }),
     );
   }
@@ -334,6 +337,7 @@ async function lintFiles(options) {
       inlineOverrides: options.inlineOverrides,
       finalizer,
       keepSource,
+      allowMultipleRegistrations: options.allowMultipleRegistrations,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -371,6 +375,7 @@ async function lintIntoShared({
   isAborted,
   sharedProjects,
   resolvedNativeLibraries,
+  allowMultipleRegistrations,
 }) {
   const { runHost } = await import("./engine.mjs");
   if (nextBatch === undefined && files.length === 0) {
@@ -390,6 +395,7 @@ async function lintIntoShared({
     isAborted,
     sharedProjects,
     resolvedNativeLibraries,
+    allowMultipleRegistrations,
   });
   const claimed = nextBatch?.claimed;
   const aborted = result.aborted === true;
@@ -417,7 +423,7 @@ function spawnWorker(options, env, threads, profiles, onAbort) {
   const completed = Promise.withResolvers();
   completed.promise.catch(() => {});
   const worker = new Worker(new URL(import.meta.url), {
-    workerData: options,
+    workerData: { ...options, role: PARALLEL_WORKER },
     env,
     execArgv: workerExecArgv(),
   });
@@ -567,6 +573,8 @@ export async function lint({
   maxConcurrency,
   profiles,
   directOutput,
+  keepSource: keepSourceOption,
+  allowMultipleRegistrations = false,
 }) {
   const profile = profiler();
   const ownerRef = { owner: undefined };
@@ -645,6 +653,8 @@ export async function lint({
         quiet,
         requireNative,
         directOutput,
+        keepSource: keepSourceOption,
+        allowMultipleRegistrations,
         loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
           scopeConfig(loadedConfig, files),
         ) ?? scopeConfig(loadedConfig, files)),
@@ -661,7 +671,8 @@ export async function lint({
     }
     const abortAll = () => Atomics.store(cursor, 1, 1);
     const finalizedSource =
-      directOutput === undefined || directOutput.format === "json";
+      keepSourceOption ??
+      (directOutput === undefined || directOutput.format === "json");
     if (loadedConfig.knownRules !== undefined) {
       finalizer = createStreamingFinalizer(
         loadedConfig.knownRules,
@@ -813,6 +824,7 @@ export async function lint({
           isAborted: () => Atomics.load(cursor, 1) !== 0,
           sharedProjects,
           resolvedNativeLibraries,
+          allowMultipleRegistrations,
         }),
       );
     } catch (error) {
@@ -849,7 +861,8 @@ export async function lint({
   }
 }
 
-if (!isMainThread) {
+// Other threads (the persistent worker's lint thread) import this module too.
+if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
   const workerCursor =
     workerData.cursorBuffer === undefined
       ? undefined

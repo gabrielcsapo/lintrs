@@ -266,6 +266,11 @@ export function createProfiler({
 
 let current;
 
+/** Resets the thread's profiler between persistent worker requests. */
+export function resetProfiler() {
+  current = undefined;
+}
+
 /** The thread's profiler, or undefined when profiling is off. */
 export function profiler() {
   if (

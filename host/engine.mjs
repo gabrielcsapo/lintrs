@@ -35,12 +35,24 @@ const standardGlobals = eslintRequire("../conf/globals.js");
 const configuredGlobals = new NativeWeakMap();
 const SourceCode = loadSourceCode(eslintRequire, require);
 // One registration of each rule registry with the runtime, per thread.
-const registrations = new Map();
+// When `allowMultipleRegistrations` is enabled (persistent worker mode),
+// individual `(ruleId, rule)` slots are registered incrementally so distinct
+// configs and rule subsets share the same runtime without recycling. Slots
+// are never released: the persistent worker retires the thread instead.
+const registrations = new Set();
+const ruleSlots = new Map();
+let nextSlotIndex = 0;
+let nextPluginBatch = 0;
 const ruleIdentities = new NativeWeakMap();
 let nextRuleIdentity = 0;
 let activeRules;
 
 export class HostWorkerRecycleRequired extends Error {}
+
+/** Rule slots registered with this thread's runtime so far. */
+export function registeredRuleSlots() {
+  return ruleSlots.size;
+}
 
 function globalsForConfig(config) {
   if (configuredGlobals.has(config)) return configuredGlobals.get(config);
@@ -413,6 +425,7 @@ export async function runHost({
   isAborted,
   sharedProjects,
   resolvedNativeLibraries,
+  allowMultipleRegistrations = false,
 }) {
   const profile = profiler();
   const {
@@ -508,11 +521,11 @@ export async function runHost({
       output.push(entry);
     }
   };
-  const ruleNames = new Map();
   const registeredIds = new Map();
   const wrappedRules = new Array(rules.size);
-  const wrappedMeta = [];
+  const slotWrappedRules = [];
   const jsRuleEntries = [];
+  const jsRuleSlots = [];
   const nativeRules = new Map();
   const getCwd = () => root;
   let FileSourceCode;
@@ -563,10 +576,10 @@ export async function runHost({
       nativeRules.set(id, rule);
       continue;
     }
-    const name = `r${index}`;
-    ruleNames.set(name, id);
-    wrappedMeta.push([name, index, rule.meta]);
+    if (!ruleIdentities.has(rule)) ruleIdentities.set(rule, nextRuleIdentity++);
+    const slotKey = `${id}\0${ruleIdentities.get(rule)}`;
     jsRuleEntries.push([index, id]);
+    jsRuleSlots.push([index, id, rule, slotKey]);
     // ESLint gives each rule a new context for every file. Its constant part
     // lives on a prototype built once per runtime context (the runtime keeps
     // one per rule); each file's context is an instance over it with inline
@@ -903,31 +916,58 @@ export async function runHost({
   let typedServicesReady = !dynamic || services !== undefined;
   let selectedCount = dynamic ? 0 : files.length;
 
+  let servicesClosed = false;
+  const closeServices = () => {
+    if (!servicesClosed) {
+      servicesClosed = true;
+      services?.close?.();
+    }
+  };
+
   const initJsRuntime = async () => {
     if (runtimeReady) return;
-    if (registrations.size > 0 && !registrations.has(registrationId))
+    if (
+      !allowMultipleRegistrations &&
+      registrations.size > 0 &&
+      !registrations.has(registrationId)
+    )
       throw new HostWorkerRecycleRequired(
         "A different rule registry requires a fresh worker",
       );
     ({ binding, runtime } = await loadJsRuntime());
-    let registered = registrations.get(registrationId);
-    if (registered === undefined) {
+    const toRegister = [];
+    for (const [, , rule, slotKey] of jsRuleSlots) {
+      if (ruleSlots.has(slotKey)) continue;
+      const slotIndex = nextSlotIndex++;
+      toRegister.push([`r${slotIndex}`, slotIndex, rule.meta, slotKey]);
+    }
+    if (toRegister.length > 0) {
       const dispatchers = Object.fromEntries(
-        wrappedMeta.map(([name, index, meta]) => [
+        toRegister.map(([name, slotIndex, meta]) => [
           name,
-          dispatcherFor(index, meta),
+          dispatcherFor(slotIndex, meta),
         ]),
       );
-      registered = runtime.registerPlugin(
+      const registered = runtime.registerPlugin(
         { rules: dispatchers },
-        `lintrs_rules_${registrations.size}`,
+        `lintrs_rules_${nextPluginBatch++}`,
         true,
         null,
       );
-      registrations.set(registrationId, registered);
+      for (let i = 0; i < toRegister.length; i++) {
+        const [, slotIndex, , slotKey] = toRegister[i];
+        ruleSlots.set(slotKey, {
+          slotIndex,
+          runtimeId: registered.offset + i,
+        });
+      }
     }
-    for (const [index, name] of registered.ruleNames.entries())
-      registeredIds.set(registered.offset + index, ruleNames.get(name));
+    registrations.add(registrationId);
+    for (const [index, id, , slotKey] of jsRuleSlots) {
+      const slot = ruleSlots.get(slotKey);
+      registeredIds.set(slot.runtimeId, id);
+      slotWrappedRules[slot.slotIndex] = wrappedRules[index];
+    }
     // Rules read their options from lintrs's context (`setting.slice(1)`),
     // so the runtime's options table holds only its default entry.
     runtime.setOptions(
@@ -942,52 +982,58 @@ export async function runHost({
     runtimeReady = true;
   };
 
-  if (dynamic) {
-    if (services === undefined) {
-      // Lightweight untyped services until a claimed file actually needs TS.
-      services = await createTypeServices({
-        configs: baseConfigs,
-        files: [],
-        root,
-      });
-    }
-  } else {
-    // Files whose enabled rules are all native skip the JS plugin runtime
-    // entirely; they are linted through the native session after it.
-    for (const file of scriptFiles) {
-      const config = configs.getConfig(file);
-      fileConfigs.set(file, config);
-      if (cachedConfig(config).hasJsRules) jsFiles.push(file);
-      else nativeOnlyFiles.push(file);
-    }
-    // Resolve every native rule library now, building local crates, before
-    // the parser allocates its raw-transfer buffers: a build forks cargo,
-    // which Linux refuses (ENOMEM) while the host holds those buffers.
-    // Resolution is cached, so the per-file lookups during linting reuse these
-    // results.
-    if (nativeRules.size > 0)
-      for (const file of scriptFiles) nativeSpecsFor(fileConfigs.get(file));
+  try {
+    if (dynamic) {
+      if (services === undefined) {
+        // Lightweight untyped services until a claimed file actually needs TS.
+        services = await createTypeServices({
+          configs: baseConfigs,
+          files: [],
+          root,
+        });
+      }
+    } else {
+      // Files whose enabled rules are all native skip the JS plugin runtime
+      // entirely; they are linted through the native session after it.
+      for (const file of scriptFiles) {
+        const config = configs.getConfig(file);
+        fileConfigs.set(file, config);
+        if (cachedConfig(config).hasJsRules) jsFiles.push(file);
+        else nativeOnlyFiles.push(file);
+      }
+      // Resolve every native rule library now, building local crates, before
+      // the parser allocates its raw-transfer buffers: a build forks cargo,
+      // which Linux refuses (ENOMEM) while the host holds those buffers.
+      // Resolution is cached, so the per-file lookups during linting reuse these
+      // results.
+      if (nativeRules.size > 0)
+        for (const file of scriptFiles) nativeSpecsFor(fileConfigs.get(file));
 
-    services ??= await (profile?.phaseAsync("Type service initialization", () =>
-      createTypeServices({ configs, files: scriptFiles, root }),
-    ) ?? createTypeServices({ configs, files: scriptFiles, root }));
-    // Files the project service cannot find get ESLint's fatal parsing error
-    // and no rules, as typescript-eslint's parser fails on them.
-    const unparsed = new Set();
-    for (const filePath of scriptFiles) {
-      const message = services.projectServiceError?.(filePath);
-      if (message === undefined) continue;
-      unparsed.add(filePath);
-      // No line or column, as in ESLint.
-      emit(parseFailure(filePath, fileConfigs.get(filePath), rules, message));
+      services ??= await (profile?.phaseAsync(
+        "Type service initialization",
+        () => createTypeServices({ configs, files: scriptFiles, root }),
+      ) ?? createTypeServices({ configs, files: scriptFiles, root }));
+      // Files the project service cannot find get ESLint's fatal parsing error
+      // and no rules, as typescript-eslint's parser fails on them.
+      const unparsed = new Set();
+      for (const filePath of scriptFiles) {
+        const message = services.projectServiceError?.(filePath);
+        if (message === undefined) continue;
+        unparsed.add(filePath);
+        // No line or column, as in ESLint.
+        emit(parseFailure(filePath, fileConfigs.get(filePath), rules, message));
+      }
+      if (unparsed.size > 0) {
+        jsFiles = jsFiles.filter(file => !unparsed.has(file));
+        nativeOnlyFiles = nativeOnlyFiles.filter(file => !unparsed.has(file));
+      }
+      // JavaScript rules run in oxlint's JS plugin runtime, on ASTs that lintrs's
+      // Rust parses into the runtime's raw-transfer buffers.
+      if (jsFiles.length > 0) await initJsRuntime();
     }
-    if (unparsed.size > 0) {
-      jsFiles = jsFiles.filter(file => !unparsed.has(file));
-      nativeOnlyFiles = nativeOnlyFiles.filter(file => !unparsed.has(file));
-    }
-    // JavaScript rules run in oxlint's JS plugin runtime, on ASTs that lintrs's
-    // Rust parses into the runtime's raw-transfer buffers.
-    if (jsFiles.length > 0) await initJsRuntime();
+  } catch (error) {
+    closeServices();
+    throw error;
   }
   // GraphQL files take no directive prefixes (Rust ignores them there), so
   // they don't compute or validate `settings.lintrs.directivePrefixes`.
@@ -1205,16 +1251,9 @@ export async function runHost({
         };
   if (activeRules !== undefined)
     throw new Error("Concurrent host runs require separate workers");
-  activeRules = wrappedRules;
+  activeRules = slotWrappedRules;
   let parser;
   let aborted = false;
-  let servicesClosed = false;
-  const closeServices = () => {
-    if (!servicesClosed) {
-      servicesClosed = true;
-      services?.close?.();
-    }
-  };
   const lintNativeOnly = filePath => {
     const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
     const cached = finalizeConfigFor(config);
