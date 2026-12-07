@@ -425,7 +425,6 @@ test("invalid --concurrency and --max-concurrency flags fail cleanly", t => {
     assert.equal(result.status, 2, `host --max-concurrency ${value}`);
     assert.match(result.stderr, /--max-concurrency/u);
   }
-
 });
 
 test(
