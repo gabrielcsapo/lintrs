@@ -8,6 +8,7 @@ pub mod host;
 pub mod in_process;
 mod jsonc;
 pub mod native;
+pub use lintrs_rule_api::export_rules;
 /// tsrs types re-exported so rule libraries name them through `lintrs::ts`.
 pub use native::ts;
 pub mod languages;

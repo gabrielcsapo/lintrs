@@ -6,8 +6,8 @@
 //   node host/native/build.mjs <crate-dir> --out <dir>    → platform package
 //
 // Rule crates must NOT declare `lintrs` as a Cargo dependency: they compile
-// against the lintrs dylib via --extern so exactly one copy of lintrs+tsrs
-// exists in the linting process.
+// against the rule API dylib (lintrs-rule-api, named `lintrs`) via --extern so
+// exactly one copy of it, tsrs and serde_json exists in the linting process.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -66,11 +66,11 @@ function checkManifest(crateDir) {
     for (const dep of body.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=/gmu))
       declared.push(dep[1]);
   }
-  // Any crate that is also part of lintrs's graph cannot be a plugin
-  // dependency: rustc would see two candidates for the name (the sdk's
-  // --extern artifact and the plugin's own build) and either fail with an
-  // ambiguity error or, worse, link an ABI-incompatible instance at the
-  // boundary. Boundary types must come through the facade instead.
+  // Any crate in the rule API's graph (the sdk ships exactly that closure)
+  // cannot be a plugin dependency: rustc would see two candidates for the
+  // name (the sdk's --extern artifact and the plugin's own build) and either
+  // fail with an ambiguity error or, worse, link an ABI-incompatible instance
+  // at the boundary. Boundary types must come through the facade instead.
   const provided = new Set(
     readdirSync(nativeDeps())
       .map(
@@ -85,10 +85,10 @@ function checkManifest(crateDir) {
   if (collisions.length > 0)
     throw new Error(
       `${manifestPath} depends on ${collisions.join(", ")}, which ` +
-        `lintrs already ships in its dependency graph; rule crates cannot ` +
-        `depend on crates lintrs contains — use the facade's re-exports ` +
-        `(lintrs::native::serde_json, lintrs::native::Value, lintrs::ts::*) or ` +
-        `a crate lintrs does not contain`,
+        `the lintrs rule API already ships in its dependency graph; rule ` +
+        `crates cannot depend on crates it contains — use the facade's ` +
+        `re-exports (lintrs::native::serde, lintrs::native::serde_json, ` +
+        `lintrs::native::Value, lintrs::ts::*) or a crate outside the sdk`,
     );
   const crateTypeCdylib = /crate-type\s*=\s*\[[^\]]*"cdylib"/u.test(manifest);
   const name = /^\s*name\s*=\s*"([^"]+)"/mu.exec(manifest)?.[1];
@@ -220,9 +220,10 @@ export function buildCrate(crateDir) {
         : "-C prefer-dynamic";
     mkdirSync(entry, { recursive: true });
     writeFileSync(join(entry, "build.log"), `cargo rustc\n`);
-    // Every dep artifact from the lintrs build is offered via --extern so
-    // types shared with the facade (serde_json::Value, tsrs AST) are the
-    // exact same crate instances; the crate's own Cargo deps cover the rest.
+    // Every crate in the sdk (the rule API's dependency closure) is offered
+    // via --extern so types shared with the facade (serde_json::Value, tsrs
+    // AST) are the exact same crate instances; any other crate a rule uses
+    // must be one of its own Cargo dependencies.
     const externs = [];
     for (const file of readdirSync(nativeDeps())) {
       const match = /^lib(.+)-[0-9a-f]{16}\.rlib$/u.exec(file);

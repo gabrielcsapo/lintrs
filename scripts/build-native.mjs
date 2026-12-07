@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Builds the native layout in target/lintrs-native/:
 //   bin/lintrs            — the CLI (statically linked libstd)
-//   lib/liblintrs.{dylib,so} — the lintrs+tsrs dylib native rules link against
-//   lib/libstd-*.{dylib,so} — the shared Rust standard library it NEEDs
+//   lib/liblintrs_rule_api.{dylib,so} — the rule API with tsrs and serde;
+//                           native rules link against it
+//   lib/liblintrs.{dylib,so} — the rest of lintrs, linking the rule API
+//   lib/libstd-*.{dylib,so} — the shared Rust standard library both NEED
 //   lib/liblintrs.node    — thin Node-API wrapper; the in-process binding
-//   sdk/deps/*.rlib      — metadata for compiling rule crates via
-//                          --extern lintrs=<lib>/liblintrs.* -L dependency=<sdk>/deps
+//   sdk/deps/*.rlib      — metadata of the rule API's dependency closure, for
+//                          compiling rule crates via
+//                          --extern lintrs=<lib>/liblintrs_rule_api.*
+//                          -L dependency=<sdk>/deps
 // Usage: node scripts/build-native.mjs [--out <dir>]
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -18,7 +22,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 import { ensureCompiledSdk, tsrsSdkRoot } from "../host/type-services/sdk.mjs";
 
@@ -30,7 +34,10 @@ const option = name => {
 };
 const outDir = resolve(option("--out") ?? join(root, "target/lintrs-native"));
 const darwin = process.platform === "darwin";
-const libraryName = darwin ? "liblintrs.dylib" : "liblintrs.so";
+const dylibExtension = darwin ? "dylib" : "so";
+const libraryName = `liblintrs.${dylibExtension}`;
+const ruleApiName = `liblintrs_rule_api.${dylibExtension}`;
+const ruleApiPackage = "lintrs-rule-api";
 const stdPattern = darwin ? /^libstd-.*\.dylib$/u : /^libstd-.*\.so$/u;
 
 function run(command, commandArgs, options = {}) {
@@ -41,6 +48,7 @@ function run(command, commandArgs, options = {}) {
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0)
     throw new Error(`${command} ${commandArgs.join(" ")} failed`);
+  return result.stdout;
 }
 
 const manifest = join(root, "Cargo.toml");
@@ -64,7 +72,9 @@ run(
 );
 
 // A separate target directory: RUSTFLAGS differ, and sharing target/ would
-// make the two builds invalidate each other.
+// make the two builds invalidate each other. With prefer-dynamic, liblintrs
+// links the rule API dylib (and everything in it) instead of embedding it,
+// so the process and every rule library share one copy.
 const nativeTarget = join(root, "target/native");
 const preferDynamic = "-C prefer-dynamic";
 const rustflags = darwin
@@ -73,12 +83,13 @@ const rustflags = darwin
 console.log(
   "[build-native] cargo build --release -p lintrs -p lintrs-node (prefer-dynamic)",
 );
-run(
+const messages = run(
   "cargo",
   [
     "build",
     "--locked",
     "--release",
+    "--message-format=json-render-diagnostics",
     "--manifest-path",
     manifest,
     "-p",
@@ -89,6 +100,9 @@ run(
   ],
   {
     cwd: root,
+    stdio: ["inherit", "pipe", "inherit"],
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
     env: {
       ...process.env,
       RUSTFLAGS: rustflags,
@@ -96,52 +110,28 @@ run(
     },
   },
 );
+// Package id -> the files Cargo produced for its library target.
+const artifacts = new Map();
+for (const line of messages.split("\n")) {
+  if (!line.startsWith("{")) continue;
+  const message = JSON.parse(line);
+  if (message.reason !== "compiler-artifact") continue;
+  if (message.target.kind.includes("custom-build")) continue;
+  artifacts.set(message.package_id, [
+    ...(artifacts.get(message.package_id) ?? []),
+    ...message.filenames,
+  ]);
+}
 
 const release = join(root, "target/release");
 const nativeRelease = join(nativeTarget, "release");
 const deps = join(nativeRelease, "deps");
 
 const dylib = join(nativeRelease, libraryName);
-const wrapper = join(
-  nativeRelease,
-  darwin ? "liblintrs_node.dylib" : "liblintrs_node.so",
-);
-for (const artifact of [dylib, wrapper])
+const ruleApi = join(nativeRelease, ruleApiName);
+const wrapper = join(nativeRelease, `liblintrs_node.${dylibExtension}`);
+for (const artifact of [dylib, ruleApi, wrapper])
   if (!existsSync(artifact)) throw new Error(`Missing ${artifact}`);
-
-if (darwin) {
-  // The dylib must advertise @rpath so every consumer (wrapper, rule
-  // libraries, dlopen) resolves the one already-loaded image by name.
-  execFileSync("install_name_tool", ["-id", `@rpath/${libraryName}`, dylib]);
-  const needed = execFileSync("otool", ["-L", wrapper], { encoding: "utf8" });
-  const dep = needed
-    .split("\n")
-    .map(line => line.trim().split(" ")[0])
-    .find(line => line.endsWith(libraryName));
-  if (dep !== undefined && dep !== `@rpath/${libraryName}`)
-    execFileSync("install_name_tool", [
-      "-change",
-      dep,
-      `@rpath/${libraryName}`,
-      wrapper,
-    ]);
-  const rpaths = execFileSync("otool", ["-l", wrapper], { encoding: "utf8" });
-  if (!rpaths.includes("@loader_path"))
-    execFileSync("install_name_tool", ["-add_rpath", "@loader_path", wrapper]);
-  const dylibRpaths = execFileSync("otool", ["-l", dylib], {
-    encoding: "utf8",
-  });
-  if (!dylibRpaths.includes("@loader_path"))
-    execFileSync("install_name_tool", ["-add_rpath", "@loader_path", dylib]);
-} else {
-  execFileSync("patchelf", ["--set-soname", libraryName, dylib]);
-  // Both need $ORIGIN, like @loader_path on macOS: liblintrs.so is what
-  // NEEDs the shared libstd staged beside it, and a RUNPATH applies only to
-  // the object's own dependencies (it is not inherited from the wrapper,
-  // which, linked --as-needed, does not NEED libstd itself).
-  execFileSync("patchelf", ["--set-rpath", "$ORIGIN", dylib]);
-  execFileSync("patchelf", ["--set-rpath", "$ORIGIN", wrapper]);
-}
 
 // The shared libstd lands in deps/ when anything links it dynamically;
 // otherwise take it from the sysroot.
@@ -168,31 +158,123 @@ mkdirSync(join(outDir, "bin"), { recursive: true });
 mkdirSync(join(outDir, "lib"), { recursive: true });
 mkdirSync(join(outDir, "sdk/deps"), { recursive: true });
 cpSync(join(release, "lintrs"), join(outDir, "bin/lintrs"));
-cpSync(dylib, join(outDir, "lib", libraryName));
-cpSync(stdSource, join(outDir, "lib", std));
-cpSync(wrapper, join(outDir, "lib/liblintrs.node"));
+const lib = name => join(outDir, "lib", name);
+cpSync(dylib, lib(libraryName));
+cpSync(ruleApi, lib(ruleApiName));
+cpSync(stdSource, lib(std));
+cpSync(wrapper, lib("liblintrs.node"));
 
-// What rustc needs when compiling a rule crate: .rlib artifacts (metadata +
-// fallback objects) for lintrs's dependency crates — each is handed to rustc
-// via --extern so types match the facade — plus proc-macro dylibs (serde_derive
-// and friends are loaded at compile time).
+// Every consumer (the wrapper, liblintrs, rule libraries, dlopen) must
+// resolve the staged dylibs by name to the one already-loaded image, and
+// each finds its own dependencies beside itself.
+const shared = [libraryName, ruleApiName];
+if (darwin) {
+  for (const file of [...shared, "liblintrs.node"]) {
+    const path = lib(file);
+    if (shared.includes(file))
+      execFileSync("install_name_tool", ["-id", `@rpath/${file}`, path]);
+    const needed = execFileSync("otool", ["-L", path], { encoding: "utf8" })
+      .split("\n")
+      .slice(1)
+      .map(line => line.trim().split(" ")[0]);
+    for (const dep of needed) {
+      const name = basename(dep);
+      if (shared.includes(name) && dep !== `@rpath/${name}`)
+        execFileSync("install_name_tool", [
+          "-change",
+          dep,
+          `@rpath/${name}`,
+          path,
+        ]);
+    }
+    const rpaths = execFileSync("otool", ["-l", path], { encoding: "utf8" });
+    if (!rpaths.includes("@loader_path"))
+      execFileSync("install_name_tool", ["-add_rpath", "@loader_path", path]);
+  }
+} else {
+  // $ORIGIN, like @loader_path on macOS: a RUNPATH applies only to the
+  // object's own dependencies (it is not inherited from the wrapper, which,
+  // linked --as-needed, may not NEED libstd itself).
+  for (const file of shared)
+    execFileSync("patchelf", ["--set-soname", file, lib(file)]);
+  for (const file of [...shared, "liblintrs.node"])
+    execFileSync("patchelf", ["--set-rpath", "$ORIGIN", lib(file)]);
+}
+
+// What rustc needs when compiling a rule crate: the metadata of every crate
+// in the rule API's dependency closure (.rlib files, each also handed to
+// rustc via --extern so types match the rule API's) and the dylibs of the
+// proc macros among them (serde_derive). A proc-macro dylib is
+// self-contained, so the walk does not enter its dependencies. liblintrs'
+// other dependencies are not part of the rule ABI, so they do not ship.
+const host = /^host: (.+)$/mu.exec(
+  execFileSync("rustc", ["-vV"], { encoding: "utf8" }),
+)?.[1];
+if (host === undefined) throw new Error("Cannot determine Rust host target");
+const metadata = JSON.parse(
+  execFileSync(
+    "cargo",
+    [
+      "metadata",
+      "--locked",
+      "--offline",
+      "--format-version",
+      "1",
+      "--filter-platform",
+      host,
+      "--manifest-path",
+      manifest,
+    ],
+    { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+  ),
+);
+const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
+const procMacros = new Set(
+  metadata.packages
+    .filter(item =>
+      item.targets.some(target => target.kind.includes("proc-macro")),
+    )
+    .map(item => item.id),
+);
+const ruleApiId = metadata.packages.find(
+  item => item.name === ruleApiPackage,
+)?.id;
+if (ruleApiId === undefined)
+  throw new Error(`${ruleApiPackage} is not in the workspace`);
+const closure = new Set();
+const pending = [ruleApiId];
+while (pending.length > 0) {
+  const id = pending.pop();
+  if (procMacros.has(id)) continue;
+  for (const dep of nodes.get(id).deps) {
+    if (!dep.dep_kinds.some(kind => kind.kind === null)) continue;
+    if (closure.has(dep.pkg)) continue;
+    closure.add(dep.pkg);
+    pending.push(dep.pkg);
+  }
+}
+const sdkDeps = join(outDir, "sdk/deps");
 let copied = 0;
-for (const entry of readdirSync(deps)) {
-  if (
-    !entry.endsWith(".rlib") &&
-    !entry.endsWith(".dylib") &&
-    !entry.endsWith(".so")
-  )
-    continue;
-  if (
-    entry.startsWith("liblintrs-") ||
-    entry.startsWith("liblintrs_node-") ||
-    entry === libraryName ||
-    entry === `liblintrs_node.${libraryName.split(".")[1]}`
-  )
-    continue;
-  cpSync(join(deps, entry), join(outDir, "sdk/deps", entry));
-  copied += 1;
+for (const id of closure) {
+  const files = artifacts.get(id);
+  // Every crate in the closure must ship, or rule builds fail later with
+  // "can't find crate".
+  if (files === undefined)
+    throw new Error(`No build artifact for ${id}, part of the rule API's SDK`);
+  for (const file of files) {
+    if (!file.endsWith(".rlib") && !file.endsWith(`.${dylibExtension}`))
+      continue;
+    const staged = join(sdkDeps, basename(file));
+    cpSync(file, staged);
+    // rustc only dlopens proc macros and looks up their exported
+    // registrar; local symbols are dead weight.
+    if (procMacros.has(id))
+      execFileSync(
+        "strip",
+        darwin ? ["-x", staged] : ["--strip-unneeded", staged],
+      );
+    copied += 1;
+  }
 }
 
 // Pre-emit the pinned tsrs SDK into cache so local native runs load plain ESM
@@ -206,10 +288,11 @@ const report = {
   out: outDir,
   files: {
     "bin/lintrs": size(join(outDir, "bin/lintrs")),
-    [`lib/${libraryName}`]: size(join(outDir, "lib", libraryName)),
-    "lib/liblintrs.node": size(join(outDir, "lib/liblintrs.node")),
-    [`lib/${std}`]: size(join(outDir, "lib", std)),
-    "sdk/deps": { files: copied, bytes: dirSize(join(outDir, "sdk/deps")) },
+    [`lib/${libraryName}`]: size(lib(libraryName)),
+    [`lib/${ruleApiName}`]: size(lib(ruleApiName)),
+    "lib/liblintrs.node": size(lib("liblintrs.node")),
+    [`lib/${std}`]: size(lib(std)),
+    "sdk/deps": { files: copied, bytes: dirSize(sdkDeps) },
   },
 };
 writeFileSync(

@@ -71,6 +71,7 @@ jobs:
           test -f target/lintrs-native/bin/lintrs
           test -f target/lintrs-native/lib/liblintrs.node
           test -f target/lintrs-native/lib/liblintrs.${{ runner.os == 'macOS' && 'dylib' || 'so' }}
+          test -f target/lintrs-native/lib/liblintrs_rule_api.${{ runner.os == 'macOS' && 'dylib' || 'so' }}
       - name: Lint the typed-native build
         if: matrix.mode == 'eager'
         run: cargo clippy --locked --all-targets --features typed-native -p lintrs -- -D warnings

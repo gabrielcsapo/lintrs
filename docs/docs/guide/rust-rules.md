@@ -118,14 +118,24 @@ entry point with the ABI fingerprint.
 ## Dependencies
 
 lintrs builds crates with
-`cargo rustc --extern lintrs=<liblintrs> -L dependency=<sdk/deps>` so rule and
-host share one copy of lintrs and tsrs. So:
+`cargo rustc --extern lintrs=<liblintrs_rule_api> -L dependency=<sdk/deps>`.
+`lintrs` is the rule API crate (`lintrs-rule-api`): `lintrs::native`,
+`lintrs::ts` and `export_rules!`, built on tsrs, `serde` and `serde_json`. The
+rule and the host share one copy of it. The SDK holds only that crate's
+dependency closure, so:
 
-- Don't depend on `lintrs` or crates it contains (`serde_json`, tsrs crates,
-  …); the build fails.
-- Use the re-exports: `lintrs::native::serde_json`, `lintrs::native::Value`,
-  `lintrs::ts::{ast, checker, compiler, core, scanner}`.
-- Other crates are fine. `fixtures/native/casing-rules` uses `camino`.
+- Don't depend on `lintrs` or crates in the SDK (`serde`, `serde_json`, tsrs
+  crates, `regex`, …); the build fails.
+- Use the re-exports: `lintrs::native::{serde, serde_json, Value}`,
+  `lintrs::ts::{ast, checker, compiler, core, scanner}`. SDK crates are also
+  available under their own names without being declared.
+- For typed options, derive `serde::Deserialize` and read them with
+  `lintrs::native::serde_json::from_value`. Example: `banned-names` in
+  `fixtures/native/demo-rules/src/lib.rs`.
+- Declare every other crate in your `Cargo.toml`.
+  `fixtures/native/casing-rules` uses `camino`. Earlier SDKs held
+  all of lintrs' dependencies (`oxc_*`, `clap`, `smallvec`, …), and a rule
+  could use them without declaring them. Now a rule must declare them.
 
 See also: [Packaging](./packaging), [run-time requirements](./limitations#native-rules),
 [Native rules API](/reference/native-api).

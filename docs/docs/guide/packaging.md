@@ -50,7 +50,7 @@ With `crate:`, lintrs builds on first use. Needs:
   ```
 
   `@lintrs/sdk` installs the package for your platform
-  (`@lintrs/sdk-darwin-arm64` or `@lintrs/sdk-linux-x64-gnu`, about 90 MB
+  (`@lintrs/sdk-darwin-arm64` or `@lintrs/sdk-linux-x64-gnu`, about 40 MB
   compressed). With a release tarball, extract
   `lintrs-sdk-<version>-<target>.tar.gz` next to `lib/` instead. lintrs looks
   in `LINTRS_SDK_DIR`, then next to `lib/`, then for `@lintrs/sdk`, and
@@ -67,5 +67,5 @@ fingerprint and source hash. Hits never run Cargo.
 
 The ABI fingerprint (lintrs version, tsrs revision, `rustc` version, build id)
 must match exactly; on mismatch lintrs prints both. Rule libraries link against
-`lib/liblintrs.*`: never copy or rename it. Only the `.node` wrapper and rule
-libraries may move.
+`lib/liblintrs_rule_api.*`, which `lib/liblintrs.*` also links: never copy or
+rename either. Only the `.node` wrapper and rule libraries may move.

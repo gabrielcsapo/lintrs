@@ -11,6 +11,6 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
-# No dependencies: everything the rules touch (lintrs's facade and its
-# serde_json/tsrs re-exports) is supplied by lintrs through --extern so the
-# crate instances are identical to the ones inside liblintrs.
+# No dependencies: everything the rules touch (lintrs's facade, serde,
+# serde_json and tsrs) is supplied by lintrs through --extern so the crate
+# instances are identical to the ones inside liblintrs_rule_api.

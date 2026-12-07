@@ -13,9 +13,9 @@ npm run build:native
 
 `npm run build:native` (`scripts/build-native.mjs`):
 
-1. builds the release binary, the shared `liblintrs` and the
-   `liblintrs.node` wrapper (the shared half in `target/native`, with
-   `-C prefer-dynamic`);
+1. builds the release binary, the shared `liblintrs_rule_api` and
+   `liblintrs`, and the `liblintrs.node` wrapper (the shared half in
+   `target/native`, with `-C prefer-dynamic`);
 2. fixes install names and rpaths (`@rpath` + `@loader_path` on macOS,
    `$ORIGIN` on Linux) and copies the shared libstd;
 3. stages:
@@ -23,10 +23,11 @@ npm run build:native
 ```txt
 target/lintrs-native/
   bin/lintrs                   # CLI; finds lib/liblintrs.node automatically
-  lib/liblintrs.{dylib,so}     # the one shared copy of lintrs + tsrs
+  lib/liblintrs_rule_api.{dylib,so} # rule API + tsrs + serde; rules link it
+  lib/liblintrs.{dylib,so}     # the rest of lintrs; links the rule API
   lib/liblintrs.node           # thin Node addon wrapper (napi entry)
   lib/libstd-*.{dylib,so}     # shared libstd the dylib and rules link against
-  sdk/deps/                   # .rlib metadata + proc-macro dylibs
+  sdk/deps/                   # metadata of the rule API's dependencies
 ```
 
 A binary built from the checkout finds the host modules in `host/`. `sdk/` is staged for development only; releases ship it as the

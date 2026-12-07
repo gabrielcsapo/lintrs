@@ -29,15 +29,16 @@ const target = /^host: (.+)$/mu.exec(command("rustc", ["-vV"]))?.[1];
 if (target === undefined) throw new Error("Cannot determine Rust host target");
 
 // The dist ships the assembled native layout: bin/lintrs plus lib/ holding
-// the lintrs dylib, the .node binding wrapper and the shared libstd. The
+// the lintrs and rule API dylibs, the .node binding wrapper and the shared
+// libstd. The
 // sdk/ tree (metadata for compiling rule crates from source) is published as
 // a separate tarball — runtime users with prebuilt rules never need it.
 const native = join(root, "target/lintrs-native");
-const libraryName =
-  process.platform === "darwin" ? "liblintrs.dylib" : "liblintrs.so";
+const extension = process.platform === "darwin" ? "dylib" : "so";
 for (const artifact of [
   join(native, "bin/lintrs"),
-  join(native, "lib", libraryName),
+  join(native, "lib", `liblintrs.${extension}`),
+  join(native, "lib", `liblintrs_rule_api.${extension}`),
   join(native, "lib/liblintrs.node"),
   join(native, "sdk/deps"),
 ])

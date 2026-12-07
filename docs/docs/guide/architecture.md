@@ -40,8 +40,9 @@ flowchart TB
   project's last file.
 - **Dependencies.** Resolved from prebuilt declarations, not sources.
   Listing `Program.getSourceFiles()` filenames fetches no ASTs.
-- **Native rules.** `dlopen`ed libraries link against the shared `liblintrs`:
-  one copy of lintrs and tsrs, verified by the ABI fingerprint and a probe
+- **Native rules.** `dlopen`ed libraries link against the shared
+  `liblintrs_rule_api` (the rule API, tsrs and serde), which `liblintrs`
+  links too: one copy of each, verified by the ABI fingerprint and a probe
   static.
 - **Reporting.** JS and Rust diagnostics share one finalize step:
   `eslint-disable`, unused directives, `--quiet`, output.
