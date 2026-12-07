@@ -144,3 +144,83 @@ test("V8 coverage leaves implicit compilation caching disabled", t => {
   ]);
   assert.ok(f.trace().every(record => record.cache === null));
 });
+
+test("--warm-cache populates a portable compile cache directory for subsequent runs", t => {
+  const f = fixture(t);
+  const portable = join(f.dir, "portable-cache");
+  const warm = spawnSync(
+    binary,
+    ["--warm-cache", "--config", "eslint.config.mjs", "--cache-dir", portable],
+    {
+      cwd: f.dir,
+      env: {
+        ...process.env,
+        NODE_COMPILE_CACHE: undefined,
+        NODE_DISABLE_COMPILE_CACHE: undefined,
+        NODE_V8_COVERAGE: undefined,
+        LINTRS_CACHE_DIR: join(f.dir, "unused-default-cache"),
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.equal(warm.stdout, "");
+  assert.ok(
+    readdirSync(portable, { recursive: true }).length > 0,
+    "expected --warm-cache to write V8 bytecode entries into --cache-dir",
+  );
+
+  // A subsequent lint run pointing NODE_COMPILE_CACHE at the warmed directory
+  // observes populated entries immediately on its first run.
+  const messages = f.lint({ NODE_COMPILE_CACHE: portable }, false);
+  assert.deepEqual(messages, ["first", "first"]);
+  const last = f.trace().at(-1);
+  assert.equal(typeof last?.cache, "string");
+  assert.ok(last.cache.startsWith(portable), JSON.stringify(last));
+  assert.ok(last.entries > 0, JSON.stringify(last));
+});
+
+test("--warm-cache handles NODE_DISABLE_COMPILE_CACHE gracefully", t => {
+  const f = fixture(t);
+  const portable = join(f.dir, "disabled-cache");
+  const warm = spawnSync(
+    binary,
+    ["--warm-cache", "--config", "eslint.config.mjs", "--cache-dir", portable],
+    {
+      cwd: f.dir,
+      env: {
+        ...process.env,
+        NODE_COMPILE_CACHE: undefined,
+        NODE_DISABLE_COMPILE_CACHE: "1",
+        NODE_V8_COVERAGE: undefined,
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.equal(warm.stdout, "");
+  assert.match(warm.stderr, /NODE_DISABLE_COMPILE_CACHE/u);
+});
+
+test("--warm-cache handles an unusable cache directory gracefully", t => {
+  const f = fixture(t);
+  const file = join(f.dir, "not-a-dir");
+  writeFileSync(file, "regular file");
+  const warm = spawnSync(
+    binary,
+    ["--warm-cache", "--config", "eslint.config.mjs", "--cache-dir", file],
+    {
+      cwd: f.dir,
+      env: {
+        ...process.env,
+        NODE_COMPILE_CACHE: undefined,
+        NODE_DISABLE_COMPILE_CACHE: undefined,
+        NODE_V8_COVERAGE: undefined,
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.equal(warm.stdout, "");
+  assert.match(warm.stderr, /compile cache/u);
+});

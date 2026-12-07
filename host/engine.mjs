@@ -6,6 +6,7 @@ import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
 import { nativeBinding } from "./native/home.mjs";
 import { loadConfig } from "./config.mjs";
+import { loadSourceCode } from "./eslint-internals.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
 import { createNativeLibraryResolver } from "./native/resolve.mjs";
@@ -32,7 +33,7 @@ const require = createRequire(import.meta.url);
 const eslintRequire = createRequire(require.resolve("eslint"));
 const standardGlobals = eslintRequire("../conf/globals.js");
 const configuredGlobals = new NativeWeakMap();
-const { SourceCode } = require("eslint");
+const SourceCode = loadSourceCode(eslintRequire, require);
 // One registration of each rule registry with the runtime, per thread.
 const registrations = new Map();
 const ruleIdentities = new NativeWeakMap();

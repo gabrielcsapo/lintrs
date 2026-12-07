@@ -42,6 +42,12 @@ struct Cli {
     /// Print the configuration for the given file.
     #[arg(long, value_name = "path")]
     print_config: Option<PathBuf>,
+    /// Populate the Node.js V8 compile cache for the host and configuration, then exit.
+    #[arg(long)]
+    warm_cache: bool,
+    /// Directory for the Node.js V8 compile cache.
+    #[arg(long, value_name = "dir")]
+    cache_dir: Option<PathBuf>,
     /// Accepted for ESLint compatibility: lintrs never searches parent
     /// directories for a configuration, so this changes nothing.
     #[arg(long)]
@@ -117,8 +123,11 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         .config
         .clone()
         .unwrap_or_else(|| PathBuf::from("eslint.config.mjs"));
+    if cli.warm_cache {
+        return lintrs::host::warm_cache(&config_path, cli.cache_dir.as_deref());
+    }
     if let Some(file) = &cli.print_config {
-        return lintrs::host::print_config(&config_path, file);
+        return lintrs::host::print_config(&config_path, file, cli.cache_dir.as_deref());
     }
     let max_concurrency =
         resolve_max_concurrency(cli.max_concurrency, std::env::var("LINTRS_MAX_CONCURRENCY"))?;
@@ -137,6 +146,7 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         json: matches!(cli.format, Format::Json),
         concurrency: &concurrency,
         max_concurrency,
+        cache_dir: cli.cache_dir.as_deref(),
     })
 }
 

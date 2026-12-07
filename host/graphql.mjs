@@ -1,3 +1,4 @@
+import { loadSourceCode } from "./eslint-internals.mjs";
 import { hostCommand } from "./host-command.mjs";
 import { globSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -6,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 export function createGraphQLHost(root) {
   const require = createRequire(join(root, "eslint.config.mjs"));
   const eslintRequire = createRequire(require.resolve("eslint"));
-  const { SourceCode } = require("eslint");
+  const SourceCode = loadSourceCode(eslintRequire, require);
   const { FileReport } = eslintRequire("./linter/file-report.js");
   const selectors = eslintRequire("./linter/esquery.js");
   const pluginPath = dirname(require.resolve("@graphql-eslint/eslint-plugin"));

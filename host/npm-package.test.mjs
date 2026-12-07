@@ -155,7 +155,9 @@ test(
       LINTRS_CACHE_DIR: temporaryDirectory("lintrs-cache-"),
     };
 
-    // (1) A plain JS rule diagnostic through `npx lintrs`.
+    // (1) A plain JS rule diagnostic through `npx lintrs`, plus launcher
+    // features: in-process execution, --warm-cache, --print-config, local
+    // TypeScript plugins (enums), --concurrency, and Rust-delegated flags.
     mkdirSync(join(dir, "src"), { recursive: true });
     writeFileSync(
       join(dir, "eslint.config.mjs"),
@@ -169,6 +171,87 @@ test(
     );
     assert.equal(lint.status, 1, lint.stderr);
     assert.match(lint.stdout, /no-debugger/u, lint.stderr);
+
+    // Launcher --warm-cache populates a portable cache directory and exits 0.
+    const portableCache = join(dir, "portable-compile-cache");
+    const warm = command(
+      "npx",
+      [
+        "lintrs",
+        "--warm-cache",
+        "--config",
+        "eslint.config.mjs",
+        "--cache-dir",
+        portableCache,
+      ],
+      { cwd: dir, env },
+    );
+    assert.equal(warm.status, 0, warm.stderr);
+    assert.equal(warm.stdout, "");
+    assert.ok(readdirSync(portableCache, { recursive: true }).length > 0);
+
+    // Launcher --print-config and Rust-delegated --version / --help.
+    const printed = command(
+      "npx",
+      ["lintrs", "-c", "eslint.config.mjs", "--print-config", "src/case.ts"],
+      { cwd: dir, env },
+    );
+    assert.equal(printed.status, 0, printed.stderr);
+    assert.ok(JSON.parse(printed.stdout).rules["no-debugger"]);
+
+    const versionOut = command("npx", ["lintrs", "--version"], {
+      cwd: dir,
+      env,
+    });
+    assert.equal(versionOut.status, 0, versionOut.stderr);
+    assert.match(versionOut.stdout, /^lintrs \d+\.\d+\.\d+/u);
+
+    // Launcher runs in-process without spawning a second Node process: a config
+    // importing a local TypeScript plugin with an enum still works directly
+    // (and under --concurrency 2), and sees the launcher's own PID.
+    writeFileSync(
+      join(dir, "plugin.mts"),
+      `enum Message { Found = "ts-enum-plugin" }
+export default {
+  rules: {
+    report: {
+      create(context: { report(descriptor: object): void }) {
+        return { Program(node: object) { context.report({ node, message: Message.Found }); } };
+      },
+    },
+  },
+};
+`,
+    );
+    const pidFile = join(dir, "host-pid.txt");
+    writeFileSync(
+      join(dir, "enum.config.mjs"),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+export default [{
+  files: ["**/*.ts"],
+  plugins: { local: (await import("./plugin.mts")).default },
+  rules: { "local/report": "error" },
+}];
+`,
+    );
+    const launcherBin = join(dir, "node_modules/@lintrs/cli/bin/lintrs.js");
+    const inProcess = command(
+      process.execPath,
+      [launcherBin, "-c", "enum.config.mjs", "src"],
+      { cwd: dir, env },
+    );
+    assert.equal(inProcess.status, 1, inProcess.stderr);
+    assert.match(inProcess.stdout, /ts-enum-plugin/u);
+    assert.equal(readFileSync(pidFile, "utf8"), String(inProcess.pid));
+
+    const parallelEnum = command(
+      process.execPath,
+      [launcherBin, "-c", "enum.config.mjs", "--concurrency", "2", "src"],
+      { cwd: dir, env },
+    );
+    assert.equal(parallelEnum.status, 1, parallelEnum.stderr);
+    assert.match(parallelEnum.stdout, /ts-enum-plugin/u);
 
     // (2) A prebuilt native rule package consumed via `@lintrs/cli/native`.
     const key = platformKey();

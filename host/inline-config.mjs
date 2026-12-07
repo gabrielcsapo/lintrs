@@ -1,3 +1,4 @@
+import { loadSourceCode } from "./eslint-internals.mjs";
 import { hostCommand } from "./host-command.mjs";
 import { createRequire } from "node:module";
 
@@ -5,7 +6,7 @@ const require = createRequire(import.meta.url);
 const eslintRequire = createRequire(require.resolve("eslint"));
 const { ConfigCommentParser } = eslintRequire("@eslint/plugin-kit");
 const { Config } = eslintRequire("./config/config.js");
-const { SourceCode } = require("eslint");
+const SourceCode = loadSourceCode(eslintRequire, require);
 const globalConfigs = new WeakMap();
 
 export function hasInlineGlobals(config) {

@@ -24,8 +24,9 @@ import { loadConfig } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { checkRequireNative, discoverFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
+import { workerExecArgv } from "./ts-loader.mjs";
 
-function hasTypedConfigs(configs) {
+export function hasTypedConfigs(configs) {
   for (const config of configs) {
     const options = config?.languageOptions?.parserOptions;
     if (
@@ -418,6 +419,7 @@ function spawnWorker(options, env, threads, profiles, onAbort) {
   const worker = new Worker(new URL(import.meta.url), {
     workerData: options,
     env,
+    execArgv: workerExecArgv(),
   });
   threads.push(worker);
   let abortHandler = onAbort;
