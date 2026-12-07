@@ -208,6 +208,13 @@ explicit directory, and `NODE_DISABLE_COMPILE_CACHE=1` disables caching. The
 CLI leaves implicit caching disabled when `NODE_V8_COVERAGE` is set. An unusable
 cache directory does not prevent linting.
 
+`--cache-dir <dir>` selects the directory for one run, ahead of
+`NODE_COMPILE_CACHE`. `--warm-cache` fills it without linting: it loads the
+host, the configuration and, for typed configurations, the TypeScript SDK,
+then exits. Use it to bake a cache into a CI image. It exits with status 2
+when no cache could be written (caching disabled, `NODE_V8_COVERAGE` set, or
+an unwritable directory).
+
 Measure empty-cache and warm-cache runs separately: creating bytecode can add
 work to the first run. Reuse a cache directory across fresh processes to measure
 warm startup, and use `NODE_DISABLE_COMPILE_CACHE=1` for a control.

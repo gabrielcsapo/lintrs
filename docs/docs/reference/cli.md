@@ -5,6 +5,7 @@ lintrs [--config <file>] [--format unix|json] [--quiet] [--require-native]
        [--files-report <file>] [--concurrency <n|auto|off>]
        [--max-concurrency <n>] [paths...]
 lintrs [--config <file>] --print-config <file>
+lintrs [--config <file>] --warm-cache [--cache-dir <dir>]
 ```
 
 | Flag                           | Meaning                                                                                                                                                                                             |
@@ -17,6 +18,8 @@ lintrs [--config <file>] --print-config <file>
 | `--concurrency <n\|auto\|off>` | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`. Default: `off`. |
 | `--max-concurrency <n>`        | At most this many worker threads, for any `--concurrency` value; it only ever lowers the count `--concurrency` gives. Overrides `LINTRS_MAX_CONCURRENCY`.                                           |
 | `--print-config <file>`        | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                               |
+| `--warm-cache`                 | Load the host and configuration (and the TypeScript SDK for typed configs) to fill Node's compile cache, then exit without linting. Exit `2` if no cache was written.                               |
+| `--cache-dir <dir>`            | Compile cache directory for this run, ahead of `NODE_COMPILE_CACHE`. See [Module compilation cache](/guide/configuration#module-compilation-cache).                                                 |
 | `--no-config-lookup`           | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories, so it changes nothing.                                              |
 | `--version`                    | Print the version.                                                                                                                                                                                  |
 | `paths...`                     | Files or directories. Default: `.`.                                                                                                                                                                 |

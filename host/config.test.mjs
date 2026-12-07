@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { loadConfig } from "./config.mjs";
+import { loadBuiltinRules, loadSourceCode } from "./eslint-internals.mjs";
 import { fixture } from "./test-support/fixture.mjs";
 import { projectConfig, projectForFile } from "./type-services/project.mjs";
 
@@ -79,3 +82,81 @@ for (const [name, value, message] of [
     await assert.rejects(loadConfig(f.config), { message });
   });
 }
+
+test("loadBuiltinRules matches eslint/use-at-your-own-risk without loading ESLint CLI internals", t => {
+  const projectRequire = createRequire(import.meta.url);
+  const eslintRequire = createRequire(projectRequire.resolve("eslint"));
+  const direct = loadBuiltinRules(eslintRequire, projectRequire);
+  const upstream = projectRequire("eslint/use-at-your-own-risk").builtinRules;
+  assert.equal(direct, upstream);
+  assert.deepEqual([...direct.keys()], [...upstream.keys()]);
+  assert.equal(direct.get("no-debugger"), upstream.get("no-debugger"));
+
+  // Fallback path when ESLint's internal ./rules subpath is unavailable.
+  const fallback = loadBuiltinRules(
+    () => {
+      throw new Error("missing internal path");
+    },
+    id => {
+      assert.equal(id, "eslint/use-at-your-own-risk");
+      return { builtinRules: upstream };
+    },
+  );
+  assert.equal(fallback, upstream);
+
+  // Fresh process: loadConfig + parallel host imports must not evaluate
+  // eslint/lib/api.js or eslint/lib/unsupported-api.js.
+  const f = fixture(t, {
+    rules: { "no-debugger": "error" },
+    source: "debugger;\n",
+  });
+  const configUrl = new URL("./config.mjs", import.meta.url).href;
+  const parallelUrl = new URL("./parallel.mjs", import.meta.url).href;
+  const probe = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      import { createRequire } from "node:module";
+      const req = createRequire(process.argv[1]);
+      const [{ loadConfig }] = await Promise.all([
+        import(process.argv[1]),
+        import(process.argv[2]),
+      ]);
+      const loaded = await loadConfig(process.argv[3]);
+      assert.ok(loaded.rules.has("no-debugger"));
+      assert.equal(req.cache[req.resolve("eslint")], undefined);
+      assert.equal(
+        req.cache[req.resolve("eslint/use-at-your-own-risk")],
+        undefined,
+      );
+      `,
+      configUrl,
+      parallelUrl,
+      f.config,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(probe.status, 0, probe.stderr);
+});
+
+test("loadSourceCode matches require('eslint').SourceCode and supports fallback", () => {
+  const projectRequire = createRequire(import.meta.url);
+  const eslintRequire = createRequire(projectRequire.resolve("eslint"));
+  const direct = loadSourceCode(eslintRequire, projectRequire);
+  const upstream = projectRequire("eslint").SourceCode;
+  assert.equal(direct, upstream);
+
+  const fallback = loadSourceCode(
+    () => {
+      throw new Error("missing internal path");
+    },
+    id => {
+      assert.equal(id, "eslint");
+      return { SourceCode: upstream };
+    },
+  );
+  assert.equal(fallback, upstream);
+});

@@ -3,6 +3,8 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { configArrayClass } from "./config-array.mjs";
+import { loadBuiltinRules } from "./eslint-internals.mjs";
+import { ensureTypeScriptLoader } from "./ts-loader.mjs";
 
 // Identity-based config hashes must not expand every project root into each
 // import resolver cache key. Keep the metadata readable and JSON-serializable.
@@ -72,7 +74,8 @@ export async function loadConfig(
   );
   const eslintRequire = createRequire(require.resolve("eslint"));
   const FlatConfigArray = configArrayClass(eslintRequire);
-  const { builtinRules } = require("eslint/use-at-your-own-risk");
+  const builtinRules = loadBuiltinRules(eslintRequire, require);
+  ensureTypeScriptLoader();
   const module = await import(pathToFileURL(entry).href);
   const imported = module[exportName];
   const ruleFilter = module.ruleFilter;

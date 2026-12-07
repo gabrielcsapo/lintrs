@@ -720,7 +720,7 @@ fn host_dir() -> anyhow::Result<PathBuf> {
 }
 
 /// The Node host started on `cli.mjs` with `config`; callers add the mode's arguments.
-fn host_command(config: &Path) -> anyhow::Result<Command> {
+fn host_command(config: &Path, cache_dir: Option<&Path>) -> anyhow::Result<Command> {
     let script = host_dir()?.join("cli.mjs");
     let mut command = Command::new("node");
     // The SDK no longer needs these (it is pre-emitted to plain ESM), but user
@@ -735,13 +735,60 @@ fn host_command(config: &Path) -> anyhow::Result<Command> {
         .arg(script)
         .arg("--config")
         .arg(config);
+    if let Some(dir) = cache_dir {
+        command.arg("--cache-dir").arg(dir);
+        if std::env::var_os("NODE_V8_COVERAGE").is_none()
+            && std::env::var_os("NODE_DISABLE_COMPILE_CACHE").is_none()
+        {
+            let resolved = if dir.is_absolute() {
+                dir.to_path_buf()
+            } else {
+                std::env::current_dir()?.join(dir)
+            };
+            command.env("NODE_COMPILE_CACHE", resolved);
+        }
+    }
     command.env("LINTRS_BINARY", std::env::current_exe()?);
     Ok(command)
 }
 
+fn attach_native_binding(command: &mut Command) {
+    // The native layout ships lib/liblintrs.node next to bin/lintrs; point the
+    // host at it so typed services and native rules work without env setup.
+    if std::env::var_os("LINTRS_IN_PROCESS_BINDING").is_none()
+        && let Ok(executable) = std::env::current_exe()
+        && let Ok(canonical) = executable.canonicalize()
+        && let Some(bin) = canonical.parent()
+    {
+        let binding = bin.join("../lib/liblintrs.node");
+        if binding.exists() {
+            command.env("LINTRS_IN_PROCESS_BINDING", binding);
+            if std::env::var_os("LINTRS_TYPED_NATIVE").is_none() {
+                command.env("LINTRS_TYPED_NATIVE", "1");
+            }
+        }
+    }
+}
+
+/// `--warm-cache`: populate the V8 compile cache for the host and configuration,
+/// then exit 0.
+pub fn warm_cache(config: &Path, cache_dir: Option<&Path>) -> anyhow::Result<bool> {
+    let mut command = host_command(config, cache_dir)?;
+    command.arg("--warm-cache");
+    attach_native_binding(&mut command);
+    let status = command
+        .stdin(Stdio::null())
+        .status()
+        .context("starting JavaScript rule runtime")?;
+    match status.code() {
+        Some(0) => Ok(false),
+        _ => bail!("ESLint-compatible rule host failed: {status}"),
+    }
+}
+
 /// `--print-config`: ESLint's calculated config for `file`, as ESLint prints it.
-pub fn print_config(config: &Path, file: &Path) -> anyhow::Result<bool> {
-    let status = host_command(config)?
+pub fn print_config(config: &Path, file: &Path, cache_dir: Option<&Path>) -> anyhow::Result<bool> {
+    let status = host_command(config, cache_dir)?
         .arg("--print-config")
         .arg(file)
         .stdin(Stdio::null())
@@ -762,10 +809,11 @@ pub struct RunOptions<'a> {
     pub json: bool,
     pub concurrency: &'a str,
     pub max_concurrency: Option<usize>,
+    pub cache_dir: Option<&'a Path>,
 }
 
 pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
-    let mut command = host_command(options.config)?;
+    let mut command = host_command(options.config, options.cache_dir)?;
     if options.quiet {
         command.arg("--quiet");
     }
@@ -783,21 +831,7 @@ pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
         command.args(["--format", "json"]);
     }
     command.arg("--").args(options.paths);
-    // The native layout ships lib/liblintrs.node next to bin/lintrs; point the
-    // host at it so typed services and native rules work without env setup.
-    if std::env::var_os("LINTRS_IN_PROCESS_BINDING").is_none()
-        && let Ok(executable) = std::env::current_exe()
-        && let Ok(canonical) = executable.canonicalize()
-        && let Some(bin) = canonical.parent()
-    {
-        let binding = bin.join("../lib/liblintrs.node");
-        if binding.exists() {
-            command.env("LINTRS_IN_PROCESS_BINDING", binding);
-            if std::env::var_os("LINTRS_TYPED_NATIVE").is_none() {
-                command.env("LINTRS_TYPED_NATIVE", "1");
-            }
-        }
-    }
+    attach_native_binding(&mut command);
     let status = command
         .stdin(Stdio::null())
         .status()
