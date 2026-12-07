@@ -68,6 +68,41 @@ Without `-c`, lintrs reads `./eslint.config.mjs`, so the root is the same
 directory. ESLint itself is loaded from the working directory first, then
 from beside the config module.
 
+### Loading heavy plugins only when needed
+
+As in ESLint, a plugin's `rules` are read only for rules that a linted file's
+config enables, or that a directive comment names. Define `rules` as a getter
+to load a heavy plugin only when a file actually needs it:
+
+```js
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const storybook = {
+  meta: { name: "storybook" },
+  get rules() {
+    return require("eslint-plugin-storybook").rules;
+  },
+};
+
+export default [
+  {
+    files: ["**/*.stories.tsx"],
+    plugins: { storybook },
+    rules: { "storybook/default-exports": "error" },
+  },
+];
+```
+
+A run that lints no `*.stories.tsx` file never loads `eslint-plugin-storybook`.
+This is ESLint's own plugin contract, so the config works identically in
+ESLint and its editor integrations. Node 24 can `require()` an ES module
+plugin that has no top-level `await`. With `--concurrency`, each thread reads
+the rules enabled by any config entry whose `files` may match a linted file,
+since it cannot know in advance which files it will lint; on Windows, by any
+config entry.
+
 ### Selecting rules for separate lint stages
 
 Export a synchronous `ruleFilter` to select which enabled rules this run

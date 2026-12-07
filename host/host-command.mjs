@@ -16,6 +16,7 @@ import { isAbsolute } from "node:path";
 const prefixes = {
   "finalize-host": "lintrs",
   "inline-comments": "lintrs comment parser",
+  "directive-rule-ids": "lintrs comment parser",
   "parse-graphql": "lintrs GraphQL parser",
 };
 

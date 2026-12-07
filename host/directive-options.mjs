@@ -1,6 +1,6 @@
 import { skippedRuleIds } from "./rule-filter.mjs";
 
-export function skippedDirectiveRules(config, quiet, knownRules) {
+export function skippedDirectiveRules(config, quiet, isKnownRule) {
   const configured = config.settings?.lintrs?.quietUnusedDisableDirectives;
   const overrides = configured === undefined ? {} : configured;
   if (
@@ -13,7 +13,7 @@ export function skippedDirectiveRules(config, quiet, knownRules) {
       "settings.lintrs.quietUnusedDisableDirectives must map rule IDs to booleans",
     );
   for (const id of Object.keys(overrides))
-    if (!knownRules.has(id))
+    if (!isKnownRule(id))
       throw new Error(`Unknown unused-directive rule: ${id}`);
   const skipped = config[skippedRuleIds] ?? [];
   if (!quiet) return skipped;
@@ -56,4 +56,52 @@ export function directivePrefixes(config) {
   return config.linterOptions?.noInlineConfig === true
     ? []
     : [...new Set(configured)];
+}
+
+// Rust's `\s` and `str::trim` (Unicode White_Space), as src/directives.rs
+// parses directive comments.
+const WS =
+  "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
+const DISABLE_DIRECTIVE = new RegExp(
+  `(//|/\\*|#)${WS}*eslint-(?:disable(?:-next-line|-line)?|enable)(?=${WS}|\\*/|$)`,
+  "gu",
+);
+const SEPARATOR = new RegExp(`${WS}-{2,}${WS}`, "u");
+const TRIM = new RegExp(`^${WS}+|${WS}+$`, "gu");
+const LINE_END = /[\n\r\u2028\u2029]/gu;
+
+/**
+ * Every rule ID an `eslint-disable*` or `eslint-enable` comment in `text` may
+ * name, parsed as src/directives.rs does. Comments are found by their opener
+ * in the text, so this never misses an ID but may include IDs from strings:
+ * a cheap filter before the parsed comments are consulted.
+ */
+export function directiveRuleIds(text) {
+  const ids = new Set();
+  if (!text.includes("eslint-")) return ids;
+  for (const match of text.matchAll(DISABLE_DIRECTIVE)) {
+    const start = match.index + match[0].length;
+    let end;
+    if (match[1] === "/*") {
+      end = text.indexOf("*/", start);
+      if (end === -1) continue;
+    } else {
+      LINE_END.lastIndex = start;
+      end = LINE_END.exec(text)?.index ?? text.length;
+    }
+    let value = text.slice(start, end);
+    const separator = SEPARATOR.exec(value);
+    if (separator !== null) value = value.slice(0, separator.index);
+    for (const part of value.split(",")) {
+      let id = part.replace(TRIM, "");
+      if (
+        id.length >= 2 &&
+        (id[0] === "'" || id[0] === '"') &&
+        id.at(-1) === id[0]
+      )
+        id = id.slice(1, -1);
+      if (id.length > 0) ids.add(id);
+    }
+  }
+  return ids;
 }

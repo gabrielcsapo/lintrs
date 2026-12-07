@@ -40,6 +40,11 @@ pub struct HostFile {
     /// confirmed none can contain a directive or inline configuration.
     #[serde(default)]
     skip_comments: bool,
+    /// Rules this file's directives name that the host resolved, beyond the
+    /// run's `known_rules`: plugin rules are looked up only when a directive
+    /// names them, as ESLint's `ruleMapper` does.
+    #[serde(default)]
+    known_rules: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -525,6 +530,30 @@ pub fn inline_comments_json(input: &str) -> anyhow::Result<String> {
     Ok(serde_json::to_string(&found.concat())?)
 }
 
+/// `--directive-rule-ids`: `{ filePath, text }` on stdin; the rule IDs its
+/// ESLint disable and enable directives name, from the parsed comments.
+pub fn directive_rule_ids() -> anyhow::Result<()> {
+    let input = std::io::read_to_string(std::io::stdin().lock())?;
+    print!("{}", directive_rule_ids_json(&input)?);
+    Ok(())
+}
+
+/// The `--directive-rule-ids` transform as a function, for the in-process
+/// binding. A file that does not parse has no directives, as in `finalize`.
+pub fn directive_rule_ids_json(input: &str) -> anyhow::Result<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        file_path: PathBuf,
+        text: String,
+    }
+    let Input { file_path, text } = serde_json::from_str(input)?;
+    let comments = source_comments(&file_path, &text)?.unwrap_or_default();
+    Ok(serde_json::to_string(&directives::named_rule_ids(
+        &comments,
+    ))?)
+}
+
 /// The `--finalize-host` transform as a function, for the in-process binding.
 pub fn finalize_json(input: &str) -> anyhow::Result<String> {
     crate::output::json(&finalize(serde_json::from_str(input)?)?)
@@ -645,7 +674,7 @@ fn finalize_file(
         &disable_comments,
         if is_graphql { "GraphQL" } else { "TypeScript" },
         extra_prefixes,
-        &|id| known_rules.contains(id),
+        &|id| known_rules.contains(id) || file.known_rules.iter().any(|known| known == id),
     );
     let mut all = directives.problems.clone();
     all.extend(file.messages);
@@ -1036,6 +1065,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["native finding"]
         );
+    }
+
+    /// Plugin rules a directive names are known per file, from the host.
+    #[test]
+    fn finalize_accepts_rules_the_file_resolved() {
+        let mut input = serde_json::json!({
+            "files": [{
+                "filePath": "sample.ts",
+                "text": "// eslint-disable-next-line demo/rule\nvalue;\n",
+                "messages": [],
+                "usedDeprecatedRules": [],
+                "skippedRules": [],
+                "noInlineConfig": false,
+                "reportUnusedDisableDirectives": 0,
+                "reportUnusedInlineConfigs": 0,
+            }],
+            "knownRules": [],
+        });
+        let messages = |input: &serde_json::Value| {
+            super::finalize(serde_json::from_value(input.clone()).unwrap()).unwrap()[0]
+                .messages
+                .iter()
+                .map(|message| message.message.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            messages(&input),
+            ["Definition for rule 'demo/rule' was not found."]
+        );
+        input["files"][0]["knownRules"] = serde_json::json!(["demo/rule"]);
+        assert!(messages(&input).is_empty());
+    }
+
+    #[test]
+    fn directive_rule_ids_come_from_comments_only() {
+        let input = serde_json::json!({
+            "filePath": "sample.ts",
+            "text": "const code = \"// eslint-disable-line sb/x\";\n// eslint-disable-next-line p/a/b, 'q/r' -- why\nvalue;\n/* eslint p/s: off */\n// eslint-disable p/t\n",
+        });
+        let ids: Vec<String> =
+            serde_json::from_str(&super::directive_rule_ids_json(&input.to_string()).unwrap())
+                .unwrap();
+        assert_eq!(ids, ["p/a/b", "q/r"]);
     }
 
     #[test]

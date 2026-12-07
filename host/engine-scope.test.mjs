@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { loadConfig } from "./config.mjs";
+import { loadConfig, resolveRules } from "./config.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -27,7 +27,10 @@ export default [
 `,
   );
   const loaded = await loadConfig(configPath);
+  // Rules resolve for the configs files use, not when the config loads.
+  assert.equal(loaded.rules.size, 0);
   const config = loaded.configs.getConfig(join(dir, "src/probe.tsx"));
+  resolveRules(loaded, [config]);
   assert.ok(loaded.rules.size > 0);
   assert.equal(
     loaded.rules.get("@typescript-eslint/no-unsafe-unary-minus"),

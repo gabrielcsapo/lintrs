@@ -160,6 +160,7 @@ fn resolve_max_concurrency(
 #[derive(Clone, Copy)]
 pub enum Helper {
     InlineComments,
+    DirectiveRuleIds,
     ParseGraphql,
     Api,
 }
@@ -182,6 +183,7 @@ where
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
     for (flag, helper) in [
         ("--inline-comments", Helper::InlineComments),
+        ("--directive-rule-ids", Helper::DirectiveRuleIds),
         ("--parse-graphql", Helper::ParseGraphql),
         ("--api", Helper::Api),
     ] {

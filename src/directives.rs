@@ -265,6 +265,37 @@ pub fn collect(
     result
 }
 
+/// The rule IDs that ESLint directives in `comments` name: exactly those
+/// `collect` checks with `is_known_rule`, so the host looks up only these.
+pub fn named_rule_ids(comments: &[Comment]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for comment in comments {
+        let Some(parsed) = parse_directive(&comment.value) else {
+            continue;
+        };
+        if !INLINE_DIRECTIVE.is_match(parsed.label) {
+            continue;
+        }
+        let Some(kind) = directive_type(parsed.label, "eslint") else {
+            continue;
+        };
+        if comment.kind == CommentKind::Line
+            && !matches!(
+                kind,
+                DirectiveType::DisableLine | DirectiveType::DisableNextLine
+            )
+        {
+            continue;
+        }
+        for id in parse_list_config(parsed.value) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
 /// Whether a directive's rule ID covers a problem's. ESLint directives need
 /// the exact ID. Extra-prefix directives compare rule names without the plugin
 /// namespace, as Oxlint does, so `typescript/no-explicit-any` matches

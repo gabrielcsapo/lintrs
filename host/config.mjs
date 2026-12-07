@@ -73,6 +73,17 @@ function compactProjects(config, projects) {
   };
 }
 
+/** ESLint's `parseRuleId` (lib/config/config.js): an unscoped plugin name
+ * ends at the first `/`, a scoped one (`@scope/plugin`) at the last. */
+export function parseRuleId(ruleId) {
+  if (!ruleId.includes("/")) return { pluginName: "@", ruleName: ruleId };
+  const pluginName = ruleId.slice(
+    0,
+    ruleId.startsWith("@") ? ruleId.lastIndexOf("/") : ruleId.indexOf("/"),
+  );
+  return { pluginName, ruleName: ruleId.slice(pluginName.length + 1) };
+}
+
 /** The first `require` that can resolve ESLint, from each directory in order. */
 function eslintResolver(directories) {
   for (const directory of directories) {
@@ -160,7 +171,6 @@ async function evaluateConfig(
   );
   await configs.normalize();
   const plugins = new Map();
-  const ruleIds = new Set();
   for (const config of configs) {
     for (const [name, plugin] of Object.entries(config.plugins ?? {})) {
       if (name === "@") continue;
@@ -171,27 +181,77 @@ async function evaluateConfig(
       }
       plugins.set(name, plugin);
     }
-    for (const [id, setting] of Object.entries(config.rules ?? {})) {
+  }
+  // Plugin rules are read only when a linted file enables one or a directive
+  // names one, as ESLint does, so a plugin whose `rules` is a getter loads
+  // only when needed. `rules` fills in through `resolveRules`.
+  const lookupRule = id => {
+    const { pluginName, ruleName } = parseRuleId(id);
+    return pluginName === "@"
+      ? builtinRules.get(ruleName)
+      : plugins.get(pluginName)?.rules?.[ruleName];
+  };
+  const known = new Map();
+  // Whether `id` names a rule: of any plugin, or, given a file's `config`, of
+  // that config's plugins, as ESLint's directive `ruleMapper`
+  // (`config.getRuleDefinition`) decides.
+  const isKnownRule = (id, config) => {
+    const { pluginName, ruleName } = parseRuleId(id);
+    if (pluginName === "@") return builtinRules.has(ruleName);
+    if (config !== undefined && config.plugins?.[pluginName] === undefined)
+      return false;
+    let found = known.get(id);
+    if (found === undefined) {
+      found = Boolean(lookupRule(id));
+      known.set(id, found);
+    }
+    return found;
+  };
+  // Whether `isKnownRule(id, config)` would read a plugin's rules.
+  const needsLookup = (id, config) => {
+    if (known.has(id)) return false;
+    const { pluginName } = parseRuleId(id);
+    return pluginName !== "@" && config?.plugins?.[pluginName] !== undefined;
+  };
+  const loaded = {
+    configs,
+    rules: new Map(),
+    // The core rules; plugin rules are known per file (`isKnownRule`).
+    knownRules: [...builtinRules.keys()],
+    root,
+    ruleFilter,
+    lookupRule,
+    isKnownRule,
+    needsLookup,
+  };
+  if (!isFactory && overrideConfig.length === 0) {
+    setCachedStaticConfig(cacheKey, loaded);
+  }
+  return loaded;
+}
+
+/**
+ * Adds to `loaded.rules`, sorted by ID, each rule that `configs` enable:
+ * files' final configs, or (`entries`) config entries that may apply to
+ * them. An entry's rule no plugin defines is left out, as a later entry may
+ * turn it off; ESLint's config validation rejects it for any file whose
+ * config enables it. A file's enabled rule must exist.
+ */
+export function resolveRules(loaded, configs, { entries = false } = {}) {
+  const { rules } = loaded;
+  const ids = new Set();
+  for (const config of new Set(configs)) {
+    for (const [id, setting] of Object.entries(config?.rules ?? {})) {
       const level = Array.isArray(setting) ? setting[0] : setting;
-      if (level !== 0 && level !== "off") ruleIds.add(id);
+      if (level !== 0 && level !== "off" && !rules.has(id)) ids.add(id);
     }
   }
-  const rules = new Map();
-  const knownRules = new Set(builtinRules.keys());
-  for (const [namespace, plugin] of plugins) {
-    for (const name of Object.keys(plugin.rules ?? {}))
-      knownRules.add(`${namespace}/${name}`);
-  }
-  const lookupRule = id => {
-    const slash = id.lastIndexOf("/");
-    return slash === -1
-      ? builtinRules.get(id)
-      : plugins.get(id.slice(0, slash))?.rules?.[id.slice(slash + 1)];
-  };
-  for (const id of [...ruleIds].sort()) {
-    const rule = lookupRule(id);
-    if (rule === undefined)
+  for (const id of [...ids].sort()) {
+    const rule = loaded.lookupRule(id);
+    if (rule === undefined) {
+      if (entries) continue;
       throw new Error(`Rule ${id} has no registered implementation`);
+    }
     if (typeof rule.create !== "function") {
       throw new Error(
         `Rule ${id} does not implement the ESLint create(context) API`,
@@ -199,16 +259,4 @@ async function evaluateConfig(
     }
     rules.set(id, rule);
   }
-  const loaded = {
-    configs,
-    rules,
-    knownRules: [...knownRules],
-    root,
-    ruleFilter,
-    lookupRule,
-  };
-  if (!isFactory && overrideConfig.length === 0) {
-    setCachedStaticConfig(cacheKey, loaded);
-  }
-  return loaded;
 }

@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
 import { nativeBinding } from "./native/home.mjs";
-import { loadConfig } from "./config.mjs";
+import { loadConfig, resolveRules } from "./config.mjs";
 import { loadSourceCode } from "./eslint-internals.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
@@ -13,6 +13,7 @@ import { createNativeLibraryResolver } from "./native/resolve.mjs";
 import { createGraphQLHost } from "./graphql.mjs";
 import {
   directivePrefixes,
+  directiveRuleIds,
   skippedDirectiveRules,
 } from "./directive-options.mjs";
 import {
@@ -25,6 +26,7 @@ import {
 } from "./inline-config.mjs";
 import { profiler } from "./profile.mjs";
 import { encodeIllFormedFixes } from "./results.mjs";
+import { hostCommand } from "./host-command.mjs";
 import { tracer } from "./trace.mjs";
 import { createTypeServices, isTypedConfig } from "./type-services.mjs";
 
@@ -428,6 +430,7 @@ export async function runHost({
   allowMultipleRegistrations = false,
 }) {
   const profile = profiler();
+  const loaded = loadedConfig ?? (await loadConfig(configPath));
   const {
     configs: baseConfigs,
     ruleFilter,
@@ -435,7 +438,9 @@ export async function runHost({
     knownRules,
     root,
     lookupRule,
-  } = loadedConfig ?? (await loadConfig(configPath));
+    isKnownRule,
+    needsLookup,
+  } = loaded;
   // The rules this run owns: --quiet and the config's ruleFilter, applied
   // after inline configuration. Skipped rules are off in every config the
   // run sees, so nothing below checks --quiet for rule selection.
@@ -449,6 +454,10 @@ export async function runHost({
     inlineSourcesMap = new Map(
       (inlineSources ?? []).map(source => [source.filePath, source]),
     );
+    // A thread cannot know which files it will claim, so it registers the
+    // rules of every config entry that may apply to the run's files, without
+    // evaluating other threads' file configs.
+    resolveRules(loaded, baseConfigs, { entries: true });
     if (inlineSourcesMap.size > 0 && lookupRule !== undefined) {
       for (const id of collectInlineRuleIds(inlineSources)) {
         if (rules.has(id)) continue;
@@ -461,6 +470,10 @@ export async function runHost({
     files =
       profile?.phase("File configuration", () => selectFiles(paths, configs)) ??
       selectFiles(paths, configs);
+    resolveRules(
+      loaded,
+      files.map(file => configs.getConfig(file)),
+    );
     const overrides =
       inlineOverrides ??
       profile?.phase("Inline configuration", () =>
@@ -481,7 +494,35 @@ export async function runHost({
         rules,
       );
   }
-  const directiveRules = new Set(knownRules);
+  // The finalizer knows the core rules. A plugin rule is looked up only when
+  // a directive comment names it, in the file's own plugins, as ESLint's
+  // `ruleMapper` does; the file's known ones go with it.
+  const coreRules = new Set(knownRules);
+  const isDirectiveRule = id =>
+    coreRules.has(id) || (isKnownRule?.(id) ?? false);
+  const directiveRulesFor = (entry, config) => {
+    if (entry.skipComments || isKnownRule === undefined) return;
+    // A cheap scan of the text finds every ID a directive may name, and IDs
+    // inside strings too; when one would need a plugin's rules read, the IDs
+    // come from the parsed comments instead, so only real directives load a
+    // plugin.
+    let ids = [...directiveRuleIds(entry.text)].filter(
+      id => !coreRules.has(id),
+    );
+    if (ids.length === 0) return;
+    if (ids.some(id => needsLookup(id, config)))
+      ids = JSON.parse(
+        hostCommand(
+          "directive-rule-ids",
+          JSON.stringify({ filePath: entry.filePath, text: entry.text }),
+          16 * 1024 * 1024,
+        ),
+      );
+    const known = ids.filter(
+      id => !coreRules.has(id) && isKnownRule(id, config),
+    );
+    if (known.length > 0) entry.knownRules = known;
+  };
   const scriptFiles = dynamic
     ? []
     : files.filter(file => !file.endsWith(".graphql"));
@@ -505,6 +546,10 @@ export async function runHost({
     finalizer.pushBatch(JSON.stringify(finalizerBatch));
     finalizerBatch.length = 0;
     finalizerBatchBytes = 0;
+  };
+  const emitFor = (config, entry) => {
+    directiveRulesFor(entry, config);
+    emit(entry);
   };
   const emit = entry => {
     lintedCount++;
@@ -1041,7 +1086,11 @@ export async function runHost({
     const entry = cachedConfig(config);
     if (entry.usedDeprecatedRules === undefined) {
       entry.usedDeprecatedRules = deprecatedRules(config, rules);
-      entry.skippedRules = skippedDirectiveRules(config, quiet, directiveRules);
+      entry.skippedRules = skippedDirectiveRules(
+        config,
+        quiet,
+        isDirectiveRule,
+      );
     }
     return entry;
   };
@@ -1195,7 +1244,7 @@ export async function runHost({
       messages.push(...nativeMessages);
     if (messages.length > 1) messages.sort(compareMessages);
     const skipComments = current.hasDirectiveComments === false;
-    emit({
+    emitFor(config, {
       filePath,
       text: skipComments
         ? keepSource && messages.length > 0
@@ -1265,7 +1314,7 @@ export async function runHost({
       true,
     );
     messages.sort((a, b) => a.line - b.line || a.column - b.column);
-    emit({
+    emitFor(config, {
       filePath,
       text: finalizeText(text, messages, cached.prefixes, keepSource),
       messages,
@@ -1564,7 +1613,7 @@ export async function runHost({
         if (config.processor !== undefined)
           throw new Error(`GraphQL processors are unsupported: ${filePath}`);
         const cached = reportConfigFor(config);
-        emit({
+        emitFor(config, {
           filePath,
           text,
           messages: lintGraphQL({ filePath, text, config, rules }),
