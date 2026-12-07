@@ -567,6 +567,9 @@ function finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix) {
 }
 
 async function prepareWorkerEnv(ownerRef) {
+  // Workers load the native binding; this thread must hold it first.
+  const { pinNativeBinding } = await import("./native/home.mjs");
+  pinNativeBinding();
   const env = { ...process.env };
   // Locating the tsrs SDK in a source checkout runs rustc and cargo. Do it
   // once here, before any worker allocates raw-transfer buffers in this

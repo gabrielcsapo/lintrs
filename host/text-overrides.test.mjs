@@ -12,6 +12,7 @@ import { Worker } from "node:worker_threads";
 
 import { ESLint } from "eslint";
 
+import { pinNativeBinding } from "./native/home.mjs";
 import { comparable, fixture, root } from "./test-support/fixture.mjs";
 import { temporaryDirectory } from "./test-support/temporary.mjs";
 
@@ -27,6 +28,9 @@ const skipNative =
     : false;
 
 function lintThread(t, env = {}) {
+  // As the persistent worker does: the lint thread's exit must not unload
+  // the binding under the threads it started (Linux).
+  pinNativeBinding();
   const worker = new Worker(new URL("./lint-thread.mjs", import.meta.url), {
     env: { ...process.env, ...env },
     stdout: true,
