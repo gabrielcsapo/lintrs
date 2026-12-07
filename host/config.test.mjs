@@ -126,7 +126,8 @@ test("loadBuiltinRules matches eslint/use-at-your-own-risk without loading ESLin
         import(process.argv[2]),
       ]);
       const loaded = await loadConfig(process.argv[3]);
-      assert.ok(loaded.rules.has("no-debugger"));
+      // Rules resolve lazily (only those a linted file enables).
+      assert.ok(loaded.lookupRule("no-debugger"));
       assert.equal(req.cache[req.resolve("eslint")], undefined);
       assert.equal(
         req.cache[req.resolve("eslint/use-at-your-own-risk")],
