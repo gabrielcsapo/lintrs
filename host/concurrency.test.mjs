@@ -25,6 +25,7 @@ import { tsrsSdkRoot } from "./type-services/sdk.mjs";
 import {
   checkStolenOutcomes,
   eagerEstimateLimit,
+  effectiveParallelism,
   workerCount,
 } from "./parallel.mjs";
 import { countProjectFiles } from "./type-services.mjs";
@@ -159,6 +160,24 @@ test("workerCount follows ESLint's heuristic, lowered by maxConcurrency", () => 
   assert.equal(workerCount(1000, "auto", 14, 1), 1);
 });
 
+test("effectiveParallelism honors RAYON_NUM_THREADS and falls back cleanly", () => {
+  assert.equal(effectiveParallelism({ RAYON_NUM_THREADS: "1" }, 16), 1);
+  assert.equal(effectiveParallelism({ RAYON_NUM_THREADS: "2" }, 16), 2);
+  assert.equal(effectiveParallelism({ RAYON_NUM_THREADS: "4" }, 16), 4);
+  assert.equal(effectiveParallelism({ RAYON_NUM_THREADS: "32" }, 16), 16);
+  assert.equal(effectiveParallelism({}, 16), 16);
+  for (const ignored of ["0", "", "abc", "-1", " 2 ", "1.5"]) {
+    assert.equal(
+      effectiveParallelism({ RAYON_NUM_THREADS: ignored }, 16),
+      16,
+      `expected ${JSON.stringify(ignored)} to fall back`,
+    );
+  }
+  assert.equal(effectiveParallelism({}, 0), 1);
+  assert.equal(effectiveParallelism({ RAYON_NUM_THREADS: "1" }, 0), 1);
+  assert.equal(effectiveParallelism({ RAYON_NUM_THREADS: "0" }, 0), 1);
+});
+
 test("eagerEstimateLimit bounds pre-config walks to the worker cap", () => {
   assert.equal(eagerEstimateLimit("off", 14), 0);
   assert.equal(eagerEstimateLimit("auto", 14), 350);
@@ -280,6 +299,7 @@ export default [{files:['src/**/*.ts'], rules:{'no-debugger':'error'}}];
         ...process.env,
         NODE_DISABLE_COMPILE_CACHE: "1",
         LINTRS_MAX_CONCURRENCY: undefined,
+        RAYON_NUM_THREADS: undefined,
         ...extraEnv,
       },
       encoding: "utf8",
@@ -331,6 +351,18 @@ export default [{files:['src/**/*.ts'], rules:{'no-debugger':'error'}}];
       args: ["--concurrency", "2"],
       env: { LINTRS_MAX_CONCURRENCY: "" },
       expectedWorkers: 2,
+    },
+    {
+      label: "auto + RAYON_NUM_THREADS=1 stays single-threaded",
+      args: ["--concurrency", "auto"],
+      env: { RAYON_NUM_THREADS: "1" },
+      expectedWorkers: 1,
+    },
+    {
+      label: "auto + RAYON_NUM_THREADS=0 falls back to host parallelism",
+      args: ["--concurrency", "auto"],
+      env: { RAYON_NUM_THREADS: "0" },
+      expectedWorkers: workerCount(totalFiles, "auto", cpus),
     },
   ];
 

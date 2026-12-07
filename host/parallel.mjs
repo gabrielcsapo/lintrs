@@ -20,6 +20,7 @@ import {
   workerData,
 } from "node:worker_threads";
 
+import { parsePositiveInteger } from "./cli-args.mjs";
 import { loadConfig, resolveRules } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { checkRequireNative, discoverFiles } from "./engine.mjs";
@@ -82,6 +83,23 @@ function describeFailure(error) {
 
 const AUTO_FILES_PER_WORKER = 50;
 
+// Effective CPU count for default parallelism sizing: when
+// `RAYON_NUM_THREADS` is set to a positive integer (ignoring unset, empty,
+// zero, or invalid values, matching Rayon), cap the reported core count by
+// it so constrained environments do not oversubscribe host cores.
+export function effectiveParallelism(
+  env = process.env,
+  available = availableParallelism(),
+) {
+  const fallback = Math.max(1, available);
+  const raw = env?.RAYON_NUM_THREADS;
+  if (typeof raw === "string") {
+    const parsed = parsePositiveInteger(raw);
+    if (parsed !== undefined) return Math.min(fallback, parsed);
+  }
+  return fallback;
+}
+
 // ESLint's getWorkerCountFor (eslint/lib/eslint/eslint.js): `auto` is
 // ceil(files / 50) capped at half the machine's cores; a count of one means
 // the work runs on the main thread. `maxConcurrency` (--max-concurrency or
@@ -89,7 +107,7 @@ const AUTO_FILES_PER_WORKER = 50;
 export function workerCount(
   files,
   concurrency,
-  cpus = availableParallelism(),
+  cpus = effectiveParallelism(),
   maxConcurrency = undefined,
 ) {
   let count;
@@ -111,7 +129,7 @@ export function workerCount(
 // walked or spawned.
 export function eagerEstimateLimit(
   concurrency,
-  cpus = availableParallelism(),
+  cpus = effectiveParallelism(),
   maxConcurrency = undefined,
 ) {
   if (concurrency === "off") return 0;
@@ -594,7 +612,7 @@ export async function lint({
   const eagerRunning = [];
 
   try {
-    const cpus = availableParallelism();
+    const cpus = effectiveParallelism();
     // When the compile cache is warm (or disabled), spawn workers BEFORE
     // `loadConfig` so every worker isolate boots and loads ESLint plugins in
     // parallel with the main thread instead of waiting serially behind it.

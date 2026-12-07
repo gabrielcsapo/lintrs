@@ -54,11 +54,34 @@ pub struct HostOutput {
     known_rules: HashSet<String>,
 }
 
-/// Finalizes every file on all cores; files are independent, and results keep
+/// Effective worker thread count: honors `RAYON_NUM_THREADS` (ignoring unset,
+/// empty, zero, or invalid values, matching Rayon), otherwise falls back to
+/// `std::thread::available_parallelism()`, always returning at least 1.
+pub(crate) fn effective_parallelism() -> usize {
+    let env_val = std::env::var("RAYON_NUM_THREADS").ok();
+    let available = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    effective_parallelism_from(env_val.as_deref(), available)
+}
+
+fn effective_parallelism_from(env_val: Option<&str>, available: usize) -> usize {
+    env_val
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or_else(|| available.max(1))
+}
+
+/// Finalizes every file across worker threads (bounded by
+/// `RAYON_NUM_THREADS` when set); files are independent, and results keep
 /// the input order.
 pub fn finalize(output: HostOutput) -> anyhow::Result<Vec<LintResult>> {
     let HostOutput { files, known_rules } = output;
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let threads = effective_parallelism();
+    if threads <= 1 || files.len() <= 1 {
+        return files
+            .into_iter()
+            .map(|file| finalize_file(file, &known_rules, true))
+            .collect();
+    }
     let chunk = files.len().div_ceil(threads).max(1);
     let mut chunks = Vec::new();
     let mut files = files.into_iter().peekable();
@@ -532,42 +555,52 @@ pub fn inline_comments() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn scan_inline_comments(
+    paths: &[PathBuf],
+    pattern: &regex::Regex,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let mut found = Vec::new();
+    for path in paths {
+        // Parallel runs scan every discovered file before
+        // configs are evaluated, ignored ones included, so a
+        // file that can't be read has no inline configuration
+        // here: linting it (if configured) reports the error.
+        // Decoded as Node's `readFileSync(path, "utf8")` does.
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        // A file that does not parse has no inline configuration.
+        if pattern.is_match(text)
+            && let Some(comments) = comments_json(path, text)?
+        {
+            found.push(serde_json::json!({
+                "filePath": path,
+                "comments": comments,
+            }));
+        }
+    }
+    Ok(found)
+}
+
 /// The `--inline-comments` transform as a function, for the in-process binding.
 pub fn inline_comments_json(input: &str) -> anyhow::Result<String> {
     let paths: Vec<PathBuf> = serde_json::from_str(input)?;
     let pattern = regex::Regex::new(r"(?:/\*|#)\s*(?:eslint|globals?)\s")?;
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let threads = effective_parallelism();
+    if threads <= 1 || paths.len() <= 1 {
+        return Ok(serde_json::to_string(&scan_inline_comments(
+            &paths, &pattern,
+        )?)?);
+    }
     let chunk = paths.len().div_ceil(threads).max(1);
     let found = std::thread::scope(|scope| {
         let workers: Vec<_> = paths
             .chunks(chunk)
             .map(|paths| {
                 let pattern = &pattern;
-                scope.spawn(move || {
-                    let mut found = Vec::new();
-                    for path in paths {
-                        // Parallel runs scan every discovered file before
-                        // configs are evaluated, ignored ones included, so a
-                        // file that can't be read has no inline configuration
-                        // here: linting it (if configured) reports the error.
-                        // Decoded as Node's `readFileSync(path, "utf8")` does.
-                        let Ok(bytes) = std::fs::read(path) else {
-                            continue;
-                        };
-                        let text = String::from_utf8_lossy(&bytes);
-                        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-                        // A file that does not parse has no inline configuration.
-                        if pattern.is_match(text)
-                            && let Some(comments) = comments_json(path, text)?
-                        {
-                            found.push(serde_json::json!({
-                                "filePath": path,
-                                "comments": comments,
-                            }));
-                        }
-                    }
-                    anyhow::Ok(found)
-                })
+                scope.spawn(move || scan_inline_comments(paths, pattern))
             })
             .collect();
         workers
@@ -1060,7 +1093,25 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::select_host_dir;
+    use super::{effective_parallelism_from, select_host_dir};
+
+    #[test]
+    fn effective_parallelism_honors_rayon_num_threads() {
+        assert_eq!(effective_parallelism_from(Some("1"), 16), 1);
+        assert_eq!(effective_parallelism_from(Some("2"), 16), 2);
+        assert_eq!(effective_parallelism_from(Some("8"), 16), 8);
+        assert_eq!(effective_parallelism_from(None, 16), 16);
+        for ignored in ["0", "", "abc", "-1", " 2 ", "1.5"] {
+            assert_eq!(
+                effective_parallelism_from(Some(ignored), 16),
+                16,
+                "expected `{ignored}` to fall back to available parallelism"
+            );
+        }
+        assert_eq!(effective_parallelism_from(None, 0), 1);
+        assert_eq!(effective_parallelism_from(Some("0"), 0), 1);
+        assert_eq!(effective_parallelism_from(Some("abc"), 0), 1);
+    }
 
     #[test]
     fn global_comments_require_host_acknowledgement() {

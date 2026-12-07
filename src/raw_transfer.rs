@@ -191,8 +191,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Driver {
     pub(crate) fn start(jobs: Vec<Job>) -> Result<Arc<Self>, String> {
-        let threads = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
+        let threads = crate::host::effective_parallelism()
             .min(MAX_THREADS)
             .min(jobs.len())
             .max(1);
@@ -203,9 +202,7 @@ impl Driver {
     /// until [`Self::finish_input`] is called, reusing one allocator pool and
     /// background parser thread across all dynamically claimed batches.
     pub(crate) fn start_streaming() -> Result<Arc<Self>, String> {
-        let threads = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .clamp(1, MAX_THREADS);
+        let threads = crate::host::effective_parallelism().clamp(1, MAX_THREADS);
         Self::start_inner(Vec::new(), threads, false)
     }
 
