@@ -8,15 +8,23 @@ description: Live lintrs diagnostics, quick fixes and fix-on-save in VS Code, Cu
 server over stdio. Editors get the same results as the CLI, for unsaved
 buffers too:
 
-- diagnostics as you type, with the rule id as the diagnostic code
-- quick fixes for autofixable problems and for rule suggestions
-- a `source.fixAll.lintrs` code action that applies every autofix in the file
+- diagnostics as you type, with the rule id as the diagnostic code and a link
+  to the rule's documentation
+- quick fixes: a problem's autofix and suggestions, disabling a rule for a
+  line or a file, and removing unused `eslint-disable` directives
+- a `source.fixAll.lintrs` code action, for fix on save, that gives the same
+  text as `lintrs --fix`
+- a `lintrs.applyAllFixes` command (`workspace/executeCommand` with
+  arguments `[{ uri }]`) that fixes a document through `workspace/applyEdit`
 
-The server lints relative to its workspace folder (the root it is
-initialized with) and loads `eslint.config.{mjs,js,cjs}` from it, or the file
-given with `--config`. Start one server per project root. It accepts the same
-startup flags as the CLI where they make sense: `-c`/`--config`, `--quiet`,
-`--require-native` and `--cache-dir`.
+Each file uses the nearest `eslint.config.{js,mjs,cjs,ts,mts,cts}` in its
+directory or above, as ESLint's config lookup does, and its patterns resolve
+from that config's directory. One server handles any number of workspace
+folders, monorepo packages with their own configs, and a workspace opened
+below its config. The `config` setting (or `--config`) uses one config for
+every file instead. See
+[Editor integration (`--lsp`)](../reference/cli#editor-integration) in the
+CLI reference for the settings the server reads and everything it provides.
 
 Install lintrs in the project first ([Install and run](./getting-started)):
 
@@ -39,11 +47,11 @@ code --install-extension vscode-lintrs-*.vsix     # VS Code
 cursor --install-extension vscode-lintrs-*.vsix   # Cursor
 ```
 
-The extension starts `lintrs --lsp` for each workspace folder with a
-JavaScript, TypeScript or GraphQL file open. It uses `lintrs.path` if set,
-otherwise the nearest `node_modules/.bin/lintrs`, otherwise `lintrs` on
-`PATH`. The status bar item shows whether the server is running and opens the
-lintrs output when clicked.
+The extension starts one `lintrs --lsp` for the window once a JavaScript,
+TypeScript or GraphQL file is open. It uses `lintrs.path` if set, otherwise
+the nearest `node_modules/.bin/lintrs` of the first workspace folder that has
+one, otherwise `lintrs` on `PATH`. The status bar item shows whether the
+server is running and opens the lintrs output when clicked.
 
 ### Fix on save
 
@@ -56,26 +64,28 @@ lintrs output when clicked.
 }
 ```
 
-**lintrs: Fix all auto-fixable Problems** does the same on demand.
+`lintrs.codeActionsOnSave.mode` picks what is fixed: `"all"` (the result of
+`lintrs --fix`) or `"problems"` (the current problems' fixes, applied once).
+**lintrs: Fix all auto-fixable Problems** fixes the active file on demand
+with `lintrs.applyAllFixes`.
 
 ### Settings
 
-| Setting                         | Default                   | Description                                                     |
-| ------------------------------- | ------------------------- | --------------------------------------------------------------- |
-| `lintrs.enable`                 | `true`                    | Lint files in this workspace folder.                            |
-| `lintrs.path`                   | `null`                    | The `lintrs` executable: a path or a command name on `PATH`.    |
-| `lintrs.runtime`                | `null`                    | A Node.js 24+ `node` executable to run lintrs with.             |
-| `lintrs.config`                 | `null`                    | Config file passed as `--config`.                               |
-| `lintrs.validate`               | JS, JSX, TS, TSX, GraphQL | Language ids sent to lintrs.                                    |
-| `lintrs.quiet`                  | `false`                   | Report errors only.                                             |
-| `lintrs.run`                    | `"onType"`                | `"onType"` or `"onSave"`.                                       |
-| `lintrs.codeActionsOnSave.mode` | `"all"`                   | `"all"` or `"problems"` (only the problems currently reported). |
-| `lintrs.trace.server`           | `"off"`                   | Log LSP traffic to the lintrs output channel.                   |
+| Setting                         | Default                   | Description                                                        |
+| ------------------------------- | ------------------------- | ------------------------------------------------------------------ |
+| `lintrs.enable`                 | `true`                    | Lint files in this workspace folder.                               |
+| `lintrs.path`                   | `null`                    | The `lintrs` executable: a path or a command name on `PATH`.       |
+| `lintrs.runtime`                | `null`                    | A Node.js 24+ `node` executable to run lintrs with.                |
+| `lintrs.config`                 | `null`                    | One config file for every file instead of lookup, like `--config`. |
+| `lintrs.validate`               | JS, JSX, TS, TSX, GraphQL | Language ids lintrs lints.                                         |
+| `lintrs.quiet`                  | `false`                   | Report and fix errors only.                                        |
+| `lintrs.run`                    | `"onType"`                | `"onType"`, or `"onSave"` to lint when a file is opened or saved.  |
+| `lintrs.codeActionsOnSave.mode` | `"all"`                   | What `source.fixAll.lintrs` fixes: `"all"` or `"problems"`.        |
+| `lintrs.trace.server`           | `"off"`                   | Log LSP traffic to the lintrs output channel.                      |
 
-The extension passes its settings to the server as `initializationOptions`,
-in `workspace/didChangeConfiguration` and in answers to
-`workspace/configuration` requests for the `lintrs` section. `lintrs.run` and
-`lintrs.codeActionsOnSave.mode` apply once the server supports them.
+Settings other than `path`, `runtime` and `trace.server` can differ per
+workspace folder; the server reads them per folder with
+`workspace/configuration`.
 
 ### Migrating from the ESLint extension
 
@@ -96,24 +106,21 @@ in `workspace/didChangeConfiguration` and in answers to
    | `eslint.trace.server`                                  | `lintrs.trace.server`           |
    | `"source.fixAll.eslint"` in `editor.codeActionsOnSave` | `"source.fixAll.lintrs"`        |
 
-3. `eslint.workingDirectories` has no equivalent. Open each package as a
-   workspace folder instead; each folder gets its own server.
+3. `eslint.workingDirectories` is not needed: each file already uses its
+   nearest config, with that config's directory as the base for its patterns.
 
 Your `eslint.config.*` stays as it is.
 
 ## Neovim
 
 Neovim 0.11 or newer can define the server with `vim.lsp.config`, without
-plugins. This prefers the project's `node_modules/.bin/lintrs` and runs the
-server in the project root:
+plugins. This prefers the project's `node_modules/.bin/lintrs`. The root only
+decides which install runs and the workspace folder settings apply to; each
+file still uses its nearest config.
 
 ```lua
 -- ~/.config/nvim/init.lua (or lsp/lintrs.lua, returning the table)
-local root_markers = {
-  "eslint.config.mjs", "eslint.config.js", "eslint.config.cjs",
-  "eslint.config.ts", "eslint.config.mts", "eslint.config.cts",
-  "package.json", ".git",
-}
+local root_markers = { "package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".git" }
 
 vim.lsp.config("lintrs", {
   cmd = function(dispatchers)
@@ -126,14 +133,15 @@ vim.lsp.config("lintrs", {
     "javascript", "javascriptreact", "typescript", "typescriptreact", "graphql",
   },
   root_markers = root_markers,
-  -- Optional: the same settings object the VS Code extension sends.
-  init_options = { quiet = false },
+  -- Optional: the server's settings (enable, run, validate, quiet, config,
+  -- codeActionsOnSave = { mode }), as the VS Code extension sends them.
+  init_options = { run = "onType" },
 })
 vim.lsp.enable("lintrs")
 ```
 
-To pass a config file, add `"--config", "path/to/eslint.config.mjs"` after
-`"--lsp"`.
+To use one config file for every file, set `config` in `init_options`
+(relative to the workspace folder) or add `"--config", "path/to/eslint.config.mjs"` after `"--lsp"`.
 
 With nvim-lspconfig on older Neovim versions, register it as a custom server:
 
@@ -149,8 +157,7 @@ if not configs.lintrs then
         "javascript", "javascriptreact", "typescript", "typescriptreact", "graphql",
       },
       root_dir = lspconfig.util.root_pattern(
-        "eslint.config.mjs", "eslint.config.js", "eslint.config.cjs",
-        "eslint.config.ts", "package.json", ".git"
+        "package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".git"
       ),
     },
     on_new_config = function(config, root_dir)
@@ -166,7 +173,8 @@ lspconfig.lintrs.setup({})
 ### Fix on save in Neovim
 
 Request the `source.fixAll.lintrs` action before each write and apply it
-synchronously (Neovim 0.11+):
+synchronously (Neovim 0.11+). Its edit gives the same text as
+`lintrs --fix`:
 
 ```lua
 vim.api.nvim_create_autocmd("BufWritePre", {
@@ -191,44 +199,65 @@ vim.api.nvim_create_autocmd("BufWritePre", {
 })
 ```
 
+To fix the current buffer on demand, run the server's `lintrs.applyAllFixes`
+command; the server applies the fixes with `workspace/applyEdit`:
+
+```lua
+vim.api.nvim_create_user_command("LintrsFixAll", function()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local client = vim.lsp.get_clients({ bufnr = bufnr, name = "lintrs" })[1]
+  if not client then return end
+  client:request("workspace/executeCommand", {
+    command = "lintrs.applyAllFixes",
+    arguments = { { uri = vim.uri_from_bufnr(bufnr) } },
+  }, nil, bufnr)
+end, {})
+```
+
 ## Helix
 
 Add the server to `languages.toml` (`~/.config/helix/languages.toml`, or
 `.helix/languages.toml` in the project) and list it for each language next to
 the language's usual server. Helix runs `lintrs` from `PATH`, so either install
 it globally or point `command` at the project's `node_modules/.bin/lintrs`.
+`roots` only picks the workspace root; each file still uses its nearest
+config.
 
 ```toml
 [language-server.lintrs]
 command = "lintrs"
 args = ["--lsp"]
-# Sent as initializationOptions.
-config = { quiet = false }
+# The server's settings, sent as initializationOptions.
+config = { run = "onType" }
 
 [[language]]
 name = "javascript"
-roots = ["eslint.config.mjs", "eslint.config.js", "eslint.config.cjs", "package.json"]
+roots = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"]
 language-servers = ["typescript-language-server", "lintrs"]
 
 [[language]]
 name = "typescript"
-roots = ["eslint.config.mjs", "eslint.config.js", "eslint.config.cjs", "package.json"]
+roots = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"]
 language-servers = ["typescript-language-server", "lintrs"]
 
 [[language]]
 name = "tsx"
-roots = ["eslint.config.mjs", "eslint.config.js", "eslint.config.cjs", "package.json"]
+roots = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"]
 language-servers = ["typescript-language-server", "lintrs"]
 
 [[language]]
 name = "jsx"
-roots = ["eslint.config.mjs", "eslint.config.js", "eslint.config.cjs", "package.json"]
+roots = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"]
 language-servers = ["typescript-language-server", "lintrs"]
 ```
 
 Diagnostics and code actions from all servers are merged, so lintrs quick
-fixes and **Fix all auto-fixable lintrs problems** appear in the code action
-menu (`space a`). Helix has no setting to run code actions on save.
+fixes, including **Fix all auto-fixable problems**, appear in the code action
+menu (`space a`). Helix has no setting to run code actions on save, so
+`source.fixAll.lintrs` cannot run on save there; fix from the code action
+menu, or run `lintrs --fix` before committing. `lintrs.applyAllFixes` needs
+the document as its argument (`[{ uri }]`), so it suits editors whose command
+invocation can pass one.
 
 ## Zed
 
@@ -240,6 +269,9 @@ does not have a Zed extension yet. Until it does, use the CLI (or a
 
 ## Other editors
 
-Any editor with a generic LSP client can run lintrs: start `lintrs --lsp` over
-stdio in the project root, attach it to JavaScript, TypeScript and GraphQL
-buffers, and request `source.fixAll.lintrs` code actions to fix a whole file.
+Any editor with a generic LSP client can run lintrs: start one `lintrs --lsp`
+over stdio, attach it to JavaScript, TypeScript and GraphQL buffers, request
+`source.fixAll.lintrs` code actions to fix a whole file (for example before
+saving), or run `lintrs.applyAllFixes` with `[{ uri }]`. The
+[CLI reference](../reference/cli#editor-integration) lists the settings and
+capabilities.

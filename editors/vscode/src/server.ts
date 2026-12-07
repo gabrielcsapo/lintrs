@@ -1,4 +1,4 @@
-// How the extension starts `lintrs --lsp` for a workspace folder. Free of the
+// How the extension starts `lintrs --lsp`. Free of the
 // `vscode` module so tests can launch the real server with the same logic.
 import { existsSync } from "node:fs";
 import { delimiter, dirname } from "node:path";
@@ -16,27 +16,24 @@ export type LaunchResult =
   { ok: true; launch: LaunchSpec } | { ok: false; reason: string };
 
 /**
- * `lintrs --lsp [--config <file>] [--quiet]`, started in the workspace folder
- * (the server lints relative to its first workspace folder and finds
- * `eslint.config.*` there). `lintrs.runtime` puts that node first on PATH, which
- * both the npm launcher's `#!/usr/bin/env node` and the native binary's
- * `node` lookup honor.
+ * `lintrs --lsp`, started in `cwd` (the first workspace folder; the server
+ * finds each document's config itself and takes `config` and `quiet` as
+ * settings, per workspace folder, rather than flags). `lintrs.runtime` puts
+ * that node first on PATH, which both the npm launcher's
+ * `#!/usr/bin/env node` and the native binary's `node` lookup honor.
  */
 export function buildLaunch(
   command: string,
-  settings: Pick<LintrsSettings, "config" | "quiet" | "runtime">,
-  folder: string,
+  settings: Pick<LintrsSettings, "runtime">,
+  cwd: string,
   baseEnv: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): LaunchResult {
   const args = ["--lsp"];
-  if (settings.config !== null)
-    args.push("--config", expandPath(settings.config, folder));
-  if (settings.quiet) args.push("--quiet");
 
   const env: NodeJS.ProcessEnv = { ...baseEnv };
   if (settings.runtime !== null) {
-    const runtime = expandPath(settings.runtime, folder);
+    const runtime = expandPath(settings.runtime, cwd);
     if (!existsSync(runtime))
       return {
         ok: false,
@@ -58,7 +55,7 @@ export function buildLaunch(
       args: shell
         ? args.map(arg => (arg.includes(" ") ? `"${arg}"` : arg))
         : args,
-      options: { cwd: folder, env, shell },
+      options: { cwd, env, shell },
     },
   };
 }

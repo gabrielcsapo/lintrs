@@ -65,18 +65,33 @@ writeFileSync(
   }),
 );
 
-// A second folder with its own config, opened as a multi-root workspace.
+// A second folder with its own config and its own lintrs shim (the first
+// folder's is used), opened as a multi-root workspace.
 const other = join(root, "other");
 mkdirSync(join(other, "node_modules/.bin"), { recursive: true });
 symlinkSync(lintrs, join(other, "node_modules/.bin/lintrs"));
 symlinkSync(eslint, join(other, "node_modules/eslint"));
 writeFileSync(
   join(other, "eslint.config.mjs"),
-  'export default [{ rules: { eqeqeq: "error" } }];\n',
+  'export default [{ rules: { eqeqeq: "error", "no-var": "error" } }];\n',
 );
 writeFileSync(
   join(other, "index.js"),
   "var value = 1;\nif (value == 1) console.log(value);\n",
+);
+writeFileSync(join(other, "fix.js"), "var other = 1;\nconsole.log(other);\n");
+
+// A package with its own config inside the first folder: its files use the
+// nearest config, not the folder's.
+const pkg = join(project, "packages/pkg");
+mkdirSync(pkg, { recursive: true });
+writeFileSync(
+  join(pkg, "eslint.config.mjs"),
+  'export default [{ rules: { eqeqeq: "error" } }];\n',
+);
+writeFileSync(
+  join(pkg, "index.js"),
+  "var nested = 1;\nif (nested == 1) console.log(nested);\n",
 );
 const workspace = join(root, "lintrs.code-workspace");
 writeFileSync(

@@ -5,8 +5,12 @@ as you type, with quick fixes, suggestions and fix-all on save. lintrs runs the
 rules in your existing `eslint.config.*`, so this extension replaces the ESLint
 extension for projects linted with lintrs.
 
-The extension starts `lintrs --lsp`, the language server built into the
-lintrs CLI, once per workspace folder.
+The extension starts one `lintrs --lsp`, the language server built into the
+lintrs CLI, for the whole window. Each file uses the nearest
+`eslint.config.*` in its directory or above, as ESLint's config lookup does,
+so monorepo packages and multi-root workspaces need no setup. See
+[Editor integration (`--lsp`)](https://gabrielcsapo.github.io/lintrs/reference/cli#editor-integration)
+for what the server does.
 
 ## Requirements
 
@@ -37,21 +41,24 @@ Or run **Extensions: Install from VSIX...** from the command palette.
 
 ## Finding lintrs
 
-For each workspace folder the extension uses the first of:
+The extension starts the first of these it finds, looking at each workspace
+folder in order (or, in a window without folders, at the opened file's
+directory):
 
 1. `lintrs.path`, if set: an absolute path, a path relative to the workspace
    folder, or a command name looked up on `PATH`. If it does not resolve, the
    extension reports that and does not fall back.
-2. `node_modules/.bin/lintrs` in the workspace folder or the nearest parent
-   folder that has one (the `@lintrs/cli` launcher).
+2. `node_modules/.bin/lintrs` in the folder or the nearest parent folder that
+   has one (the `@lintrs/cli` launcher).
 3. `lintrs` on `PATH`.
+
+One server lints every folder. When folders resolve different lintrs
+installs, the first one is used and the others are logged to the lintrs
+output.
 
 If none exists, the status bar item turns yellow and a notification links to
 the install instructions. Installing `@lintrs/cli` (which changes
 `package.json`) or running **lintrs: Restart Language Server** retries.
-
-The server runs with the workspace folder as its working directory and finds
-`eslint.config.{mjs,js,cjs}` there, unless `lintrs.config` is set.
 
 ## Fix on save
 
@@ -66,50 +73,51 @@ Add this to your settings (user, workspace or `.vscode/settings.json`):
 ```
 
 `"source.fixAll": "explicit"` also runs lintrs's fixes, together with every
-other extension's fix-all action.
+other extension's fix-all action. `lintrs.codeActionsOnSave.mode` picks what
+gets fixed.
 
 ## Settings
 
-| Setting                         | Default                                                                         | Description                                                                                                       |
-| ------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `lintrs.enable`                 | `true`                                                                          | Lint files in this workspace folder.                                                                              |
-| `lintrs.path`                   | `null`                                                                          | The `lintrs` executable (see [Finding lintrs](#finding-lintrs)).                                                  |
-| `lintrs.runtime`                | `null`                                                                          | A `node` executable (Node.js 24+); its directory is put first on the server's `PATH`.                             |
-| `lintrs.config`                 | `null`                                                                          | Config file, passed as `--config`. Relative paths resolve against the workspace folder.                           |
-| `lintrs.validate`               | `["javascript", "javascriptreact", "typescript", "typescriptreact", "graphql"]` | Language ids sent to lintrs. Files must also match your config.                                                   |
-| `lintrs.quiet`                  | `false`                                                                         | Report errors only (`--quiet`).                                                                                   |
-| `lintrs.run`                    | `"onType"`                                                                      | `"onType"` or `"onSave"`. Forwarded to the server.                                                                |
-| `lintrs.codeActionsOnSave.mode` | `"all"`                                                                         | `"all"` fixes every auto-fixable problem; `"problems"` only the ones currently reported. Forwarded to the server. |
-| `lintrs.trace.server`           | `"off"`                                                                         | `"messages"` or `"verbose"` logs the LSP traffic to the lintrs output channel.                                    |
+| Setting                         | Default                   | Description                                                                                                     |
+| ------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `lintrs.enable`                 | `true`                    | Lint files in this workspace folder.                                                                            |
+| `lintrs.path`                   | `null`                    | The `lintrs` executable (see [Finding lintrs](#finding-lintrs)).                                                |
+| `lintrs.runtime`                | `null`                    | A `node` executable (Node.js 24+); its directory is put first on the server's `PATH`.                           |
+| `lintrs.config`                 | `null`                    | A config file for every file instead of lookup, relative to the file's workspace folder (like `--config`).      |
+| `lintrs.validate`               | JS, JSX, TS, TSX, GraphQL | Language ids lintrs lints (`javascript`, `javascriptreact`, `typescript`, `typescriptreact`, `graphql`).        |
+| `lintrs.quiet`                  | `false`                   | Report and fix errors only (`--quiet`).                                                                         |
+| `lintrs.run`                    | `"onType"`                | `"onType"`, or `"onSave"` to lint when a file is opened or saved.                                               |
+| `lintrs.codeActionsOnSave.mode` | `"all"`                   | `"all"` gives the result of `lintrs --fix`; `"problems"` applies the current problems' fixes once, as ESLint's. |
+| `lintrs.trace.server`           | `"off"`                   | `"messages"` or `"verbose"` logs the LSP traffic to the lintrs output channel.                                  |
 
-Changing `enable`, `path`, `runtime`, `config`, `quiet` or `validate` restarts
-the folder's server. Every other change is sent to the running server.
+Every setting except `path`, `runtime` and `trace.server` can differ per
+workspace folder. Changing `path`, `runtime` or `validate` restarts the
+server; every other change applies to the running server.
 
-The server receives the settings in three ways, so it can use whichever it
-supports: as `initializationOptions`, in `workspace/didChangeConfiguration`
-notifications (`{ settings: {...} }`), and as the answer to
-`workspace/configuration` requests for the `lintrs` section. All three carry
-the same object: the settings above, with `config` resolved to an absolute
-path, plus `workspaceFolder: { name, uri }`. `run` and
-`codeActionsOnSave.mode` only take effect once the server implements them.
+The server receives the settings as `initializationOptions` (the global
+`lintrs` settings), in `workspace/didChangeConfiguration` (`settings.lintrs`)
+and as the answer to `workspace/configuration` requests for the `lintrs`
+section, globally and per workspace folder.
 
 ## Commands
 
-- **lintrs: Fix all auto-fixable Problems** (`lintrs.fixAll`): applies the
-  `source.fixAll.lintrs` action to the active file.
-- **lintrs: Restart Language Server** (`lintrs.restart`): restarts every
-  folder's server and looks for the executable again.
+- **lintrs: Fix all auto-fixable Problems** (`lintrs.fixAll`): fixes the
+  active file with the server's `lintrs.applyAllFixes` command, the same
+  result as `lintrs --fix`.
+- **lintrs: Restart Language Server** (`lintrs.restart`): restarts the server
+  and looks for the executable again.
 - **lintrs: Show Output Channel** (`lintrs.showOutputChannel`): server logs,
   config errors and (with `lintrs.trace.server`) LSP traffic. Clicking the
   status bar item does the same.
 
+Quick fixes also offer **Disable _rule_ for this line / the entire file** and
+**Show documentation for _rule_**.
+
 ## Multi-root workspaces
 
-Each workspace folder gets its own `lintrs --lsp` process, started when the
-first file it lints is opened. The server lints relative to one root folder,
-the one it is initialized with, so every folder gets its own executable,
-config and settings. When folders are nested, a file belongs to the innermost
-folder.
+One server lints every workspace folder, started when the first file it lints
+is opened. Workspace folders added or removed later are passed on to it. Each
+file uses its nearest config, and its folder's `lintrs.*` settings.
 
 ## Migrating from the ESLint extension
 
@@ -129,8 +137,9 @@ settings:
 | `eslint.trace.server`                                  | `lintrs.trace.server`           |
 | `"source.fixAll.eslint"` in `editor.codeActionsOnSave` | `"source.fixAll.lintrs"`        |
 
-`eslint.workingDirectories` has no equivalent: add each package as a workspace
-folder instead.
+`eslint.workingDirectories` is not needed: each file already uses the nearest
+`eslint.config.*` in its directory or above, with that config's directory as
+the base for its patterns.
 
 ## Workspace trust
 

@@ -117,7 +117,13 @@ test("documents that are not validated start no server", async () => {
   await extension.deactivate();
 });
 
-test("lintrs.fixAll applies the server's source.fixAll.lintrs action", async () => {
+test("without a server command, lintrs.fixAll applies the source.fixAll.lintrs action", async t => {
+  // No lintrs anywhere, so no client starts and the code action path runs.
+  const originalPath = process.env.PATH;
+  process.env.PATH = "/nonexistent";
+  t.after(() => {
+    process.env.PATH = originalPath;
+  });
   const stub = createVscodeStub({
     activeDocument: { path: "/w/a.ts", languageId: "typescript" },
   });

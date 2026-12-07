@@ -1,7 +1,5 @@
 // The `lintrs.*` settings, normalized. Free of the `vscode` module so it can
 // be tested with plain node:test; extension.ts supplies the getter.
-import { expandPath } from "./resolve.ts";
-
 export const DEFAULT_VALIDATE = [
   "javascript",
   "javascriptreact",
@@ -23,17 +21,11 @@ export interface LintrsSettings {
 
 /**
  * Settings that change how the server process is started (its executable,
- * flags or document selector): changing one restarts the folder's server.
- * Every other `lintrs.*` change is pushed to the running server.
+ * its node, or the client's document selector): changing one restarts the
+ * server. Every other `lintrs.*` change is pushed to the running server,
+ * which applies it per workspace folder.
  */
-export const RESTART_SETTINGS = [
-  "enable",
-  "path",
-  "runtime",
-  "config",
-  "quiet",
-  "validate",
-] as const;
+export const RESTART_SETTINGS = ["path", "runtime", "validate"] as const;
 
 export type SettingGetter = (key: string) => unknown;
 
@@ -60,21 +52,20 @@ export function normalizeSettings(get: SettingGetter): LintrsSettings {
 }
 
 /**
- * The settings object the server receives as `initializationOptions`, in
- * `workspace/didChangeConfiguration` and as the answer to
- * `workspace/configuration` for the `lintrs` section. `config` is resolved
- * to an absolute path so it does not depend on the server's cwd.
+ * The `lintrs` settings object the server reads: as `initializationOptions`
+ * (global), as `settings.lintrs` in `workspace/didChangeConfiguration`
+ * (global) and as the answer to `workspace/configuration` for the `lintrs`
+ * section (global, or per workspace folder with `scopeUri`). `config` stays
+ * as written: the server resolves it from the document's workspace folder.
+ * `path` and `runtime` only concern the client and are left out.
  */
-export function serverSettings(
-  settings: LintrsSettings,
-  folder: { name: string; uri: string; fsPath: string },
-): Record<string, unknown> {
-  return {
-    ...settings,
-    config:
-      settings.config === null
-        ? null
-        : expandPath(settings.config, folder.fsPath),
-    workspaceFolder: { name: folder.name, uri: folder.uri },
-  };
+export function serverSettings({
+  enable,
+  run,
+  validate,
+  quiet,
+  config,
+  codeActionsOnSave,
+}: LintrsSettings): Record<string, unknown> {
+  return { enable, run, validate, quiet, config, codeActionsOnSave };
 }

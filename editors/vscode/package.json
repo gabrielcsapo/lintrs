@@ -66,7 +66,7 @@
           ],
           "default": null,
           "scope": "machine-overridable",
-          "markdownDescription": "Path to the `lintrs` executable: absolute, relative to the workspace folder, or a command name looked up on `PATH`. When unset, the extension uses the nearest `node_modules/.bin/lintrs` (from `@lintrs/cli`) at or above the workspace folder, then `lintrs` on `PATH`."
+          "markdownDescription": "Path to the `lintrs` executable: absolute, relative to the workspace folder, or a command name looked up on `PATH`. When unset, the extension uses the nearest `node_modules/.bin/lintrs` (from `@lintrs/cli`) at or above the first workspace folder that has one, then `lintrs` on `PATH`. One server serves every workspace folder."
         },
         "lintrs.runtime": {
           "type": [
@@ -75,7 +75,7 @@
           ],
           "default": null,
           "scope": "machine-overridable",
-          "markdownDescription": "Path to the `node` executable (Node.js 24 or newer) lintrs should run on. Its directory is put first on the server's `PATH`. When unset, lintrs uses `node` from `PATH`."
+          "markdownDescription": "Path to the `node` executable (Node.js 24 or newer) lintrs should run on. Its directory is put first on the server's `PATH`. When unset, lintrs uses `node` from `PATH`. Changing it restarts the server."
         },
         "lintrs.config": {
           "type": [
@@ -84,7 +84,7 @@
           ],
           "default": null,
           "scope": "resource",
-          "markdownDescription": "Config file passed to `lintrs --lsp` as `--config` (relative paths resolve against the workspace folder). When unset, the server looks for `eslint.config.{mjs,js,cjs}` in the workspace folder."
+          "markdownDescription": "A config file to use for every file instead of config lookup (relative paths resolve against the file's workspace folder), like `lintrs --config`. When unset, each file uses the nearest `eslint.config.{js,mjs,cjs,ts,mts,cts}` in its directory or above."
         },
         "lintrs.run": {
           "type": "string",
@@ -98,7 +98,7 @@
           ],
           "default": "onType",
           "scope": "resource",
-          "markdownDescription": "When to lint. Forwarded to the language server in its settings; a server without support for it lints as you type."
+          "markdownDescription": "When to lint: as you type, or when a file is opened or saved."
         },
         "lintrs.validate": {
           "type": "array",
@@ -113,13 +113,13 @@
             "graphql"
           ],
           "scope": "resource",
-          "markdownDescription": "Language ids of the documents sent to lintrs. A file is only linted if your `eslint.config.*` also matches it."
+          "markdownDescription": "Language ids of the documents lintrs lints. A file is only linted if its `eslint.config.*` also matches it. Changing it restarts the server."
         },
         "lintrs.quiet": {
           "type": "boolean",
           "default": false,
           "scope": "resource",
-          "markdownDescription": "Report errors only, like `lintrs --quiet`."
+          "markdownDescription": "Report and fix errors only, like `lintrs --quiet`."
         },
         "lintrs.codeActionsOnSave.mode": {
           "type": "string",
@@ -128,12 +128,12 @@
             "problems"
           ],
           "enumDescriptions": [
-            "Fix all auto-fixable problems in the file.",
-            "Fix only the problems currently reported for the file."
+            "Fix all auto-fixable problems, in repeated passes like `lintrs --fix`.",
+            "Apply the fixes of the problems currently reported, once."
           ],
           "default": "all",
           "scope": "resource",
-          "markdownDescription": "What `source.fixAll.lintrs` fixes when it runs from `#editor.codeActionsOnSave#`. Forwarded to the language server in its settings."
+          "markdownDescription": "What `source.fixAll.lintrs` fixes when it runs from `#editor.codeActionsOnSave#`: `all` gives the result of `lintrs --fix` (repeated fix passes), `problems` applies the current problems' fixes once."
         },
         "lintrs.trace.server": {
           "type": "string",

@@ -15,6 +15,7 @@ import {
   expandPath,
   localCandidates,
   resolveExecutable,
+  resolveForWorkspace,
 } from "../src/resolve.ts";
 
 const root = realpathSync(
@@ -150,3 +151,39 @@ test("expandPath expands ~ and resolves relative paths", () => {
   assert.equal(expandPath("tools/lintrs", "/w"), "/w/tools/lintrs");
   assert.equal(expandPath("/abs/lintrs", "/w"), "/abs/lintrs");
 });
+
+test(
+  "resolveForWorkspace uses the first folder that has lintrs and reports others",
+  { skip: process.platform === "win32" },
+  () => {
+    const base = join(root, "workspace");
+    const plain = join(base, "plain");
+    const withShim = join(base, "with-shim");
+    const other = join(base, "other");
+    for (const dir of [plain, withShim, other])
+      mkdirSync(dir, { recursive: true });
+    const shim = executable(join(withShim, "node_modules/.bin/lintrs"));
+    const otherShim = executable(join(other, "node_modules/.bin/lintrs"));
+    const noPath = { PATH: join(root, "empty") };
+
+    const chosen = resolveForWorkspace([plain, withShim, other], [], noPath);
+    assert.ok(chosen.result.found);
+    assert.equal(chosen.result.command, shim);
+    assert.equal(chosen.folder, withShim);
+    assert.deepEqual(chosen.differing, [{ folder: other, command: otherShim }]);
+
+    // lintrs.path of the first folder wins.
+    const configured = resolveForWorkspace(
+      [plain, withShim],
+      [custom, null],
+      noPath,
+    );
+    assert.ok(configured.result.found);
+    assert.equal(configured.result.command, custom);
+    assert.equal(configured.folder, plain);
+
+    const none = resolveForWorkspace([plain], [], noPath);
+    assert.equal(none.result.found, false);
+    assert.equal(none.folder, plain);
+  },
+);

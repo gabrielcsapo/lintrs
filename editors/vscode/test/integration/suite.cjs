@@ -25,6 +25,12 @@ async function open(name, folderIndex = 0) {
   return document;
 }
 
+const codes = document =>
+  waitFor(`diagnostics for ${document.uri.fsPath}`, () => {
+    const list = vscode.languages.getDiagnostics(document.uri).map(codeOf);
+    return list.length > 0 ? list : undefined;
+  });
+
 const tests = {
   // First, so the command runs while the server is still starting.
   async "lintrs.fixAll applies the fixes"() {
@@ -75,24 +81,48 @@ const tests = {
     assert.match(document.getText(), /^(let|const) saved = 1;/);
   },
 
-  async "each workspace folder uses its own config"() {
+  async "each workspace folder and package uses its nearest config"() {
     const first = await open("index.js", 0);
     const second = await open("index.js", 1);
-    const codes = document =>
-      waitFor(`diagnostics for ${document.uri.fsPath}`, () => {
-        const list = vscode.languages.getDiagnostics(document.uri).map(codeOf);
-        return list.length > 0 ? list : undefined;
-      });
+    const nested = await open("packages/pkg/index.js", 0);
     assert.deepEqual(await codes(first), ["no-var"]);
-    assert.deepEqual(await codes(second), ["eqeqeq"]);
+    assert.deepEqual(await codes(second), ["no-var", "eqeqeq"]);
+    assert.deepEqual(await codes(nested), ["eqeqeq"]);
+  },
+
+  async "quick fixes and lintrs.fixAll work in the second folder"() {
+    const document = await open("fix.js", 1);
+    const [diagnostic] = await waitFor("no-var in the second folder", () => {
+      const list = vscode.languages
+        .getDiagnostics(document.uri)
+        .filter(item => codeOf(item) === "no-var");
+      return list.length > 0 ? list : undefined;
+    });
+    const actions = await vscode.commands.executeCommand(
+      "vscode.executeCodeActionProvider",
+      document.uri,
+      diagnostic.range,
+      vscode.CodeActionKind.QuickFix.value,
+    );
+    assert.ok(
+      actions.some(action => /no-var/.test(action.title)),
+      JSON.stringify(actions.map(a => a.title)),
+    );
+    await vscode.commands.executeCommand("lintrs.fixAll");
+    await waitFor("fixed text in the second folder", () =>
+      document.getText().startsWith("let other = 1;"),
+    );
   },
 
   async "registers its commands"() {
     const commands = await vscode.commands.getCommands(true);
+    // The extension's own, and the server's (registered by the client).
     for (const command of [
       "lintrs.restart",
       "lintrs.showOutputChannel",
       "lintrs.fixAll",
+      "lintrs.applyAllFixes",
+      "lintrs.showDocumentation",
     ])
       assert.ok(commands.includes(command), command);
     await vscode.commands.executeCommand("lintrs.restart");

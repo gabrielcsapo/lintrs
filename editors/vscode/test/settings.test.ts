@@ -50,25 +50,28 @@ test("normalizeSettings applies defaults and drops invalid values", () => {
   );
 });
 
-test("serverSettings resolves config and names the workspace folder", () => {
+test("serverSettings sends the server's settings, config as written", () => {
   const settings = normalizeSettings(key =>
-    key === "config" ? "lint/eslint.config.mjs" : undefined,
+    key === "config"
+      ? "lint/eslint.config.mjs"
+      : key === "path"
+        ? "/opt/lintrs"
+        : undefined,
   );
-  const sent = serverSettings(settings, {
-    name: "app",
-    uri: "file:///w/app",
-    fsPath: "/w/app",
+  assert.deepEqual(serverSettings(settings), {
+    enable: true,
+    run: "onType",
+    validate: DEFAULT_VALIDATE,
+    quiet: false,
+    config: "lint/eslint.config.mjs",
+    codeActionsOnSave: { mode: "all" },
   });
-  assert.equal(sent.config, "/w/app/lint/eslint.config.mjs");
-  assert.deepEqual(sent.workspaceFolder, { name: "app", uri: "file:///w/app" });
-  assert.equal(sent.run, "onType");
-  assert.deepEqual(sent.codeActionsOnSave, { mode: "all" });
 });
 
-test("buildLaunch starts --lsp in the folder with --config and --quiet", () => {
+test("buildLaunch starts --lsp in the given directory", () => {
   const result = buildLaunch(
     "/w/node_modules/.bin/lintrs",
-    { config: "eslint.config.ts", quiet: true, runtime: null },
+    { runtime: null },
     "/w",
     { PATH: "/usr/bin" },
     "darwin",
@@ -76,18 +79,9 @@ test("buildLaunch starts --lsp in the folder with --config and --quiet", () => {
   assert.ok(result.ok);
   assert.deepEqual(result.launch, {
     command: "/w/node_modules/.bin/lintrs",
-    args: ["--lsp", "--config", "/w/eslint.config.ts", "--quiet"],
+    args: ["--lsp"],
     options: { cwd: "/w", env: { PATH: "/usr/bin" }, shell: false },
   });
-  const plain = buildLaunch(
-    "lintrs",
-    { config: null, quiet: false, runtime: null },
-    "/w",
-    {},
-    "linux",
-  );
-  assert.ok(plain.ok);
-  assert.deepEqual(plain.launch.args, ["--lsp"]);
 });
 
 test("buildLaunch puts lintrs.runtime's directory first on PATH", () => {
@@ -99,7 +93,7 @@ test("buildLaunch puts lintrs.runtime's directory first on PATH", () => {
     writeFileSync(node, "");
     const result = buildLaunch(
       "lintrs",
-      { config: null, quiet: false, runtime: node },
+      { runtime: node },
       "/w",
       { PATH: "/usr/bin" },
       "darwin",
@@ -108,7 +102,7 @@ test("buildLaunch puts lintrs.runtime's directory first on PATH", () => {
     assert.equal(result.launch.options.env.PATH, `${dir}:/usr/bin`);
     const missing = buildLaunch(
       "lintrs",
-      { config: null, quiet: false, runtime: join(dir, "nope") },
+      { runtime: join(dir, "nope") },
       "/w",
       {},
       "darwin",
@@ -122,7 +116,7 @@ test("buildLaunch puts lintrs.runtime's directory first on PATH", () => {
 test("buildLaunch runs Windows .cmd shims through a shell", () => {
   const result = buildLaunch(
     "C:\\Program Files\\w\\node_modules\\.bin\\lintrs.cmd",
-    { config: null, quiet: false, runtime: null },
+    { runtime: null },
     "C:\\w",
     { Path: "C:\\Windows" },
     "win32",

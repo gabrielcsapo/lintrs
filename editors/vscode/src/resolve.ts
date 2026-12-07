@@ -156,3 +156,49 @@ export function resolveExecutable({
     searched,
   };
 }
+
+export interface WorkspaceResolution {
+  /** The executable to start, from the first folder that has one. */
+  result: ResolveResult;
+  /** The folder `result` was resolved for. */
+  folder: string | undefined;
+  /** Other folders that resolve a different executable (not used). */
+  differing: Array<{ folder: string; command: string }>;
+}
+
+/**
+ * Resolves one executable for the whole workspace: the first folder's (the
+ * server handles every folder), or the first folder that has one. Folders
+ * resolving to a different install are reported so the caller can log them.
+ * `setting` is `lintrs.path` for each folder, in the same order.
+ */
+export function resolveForWorkspace(
+  folders: string[],
+  settings: Array<string | null | undefined>,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): WorkspaceResolution {
+  const results = folders.map((folder, index) => ({
+    folder,
+    result: resolveExecutable({
+      folder,
+      setting: settings[index],
+      env,
+      platform,
+    }),
+  }));
+  const chosen = results.find(entry => entry.result.found) ?? results[0];
+  if (chosen === undefined)
+    return {
+      result: resolveExecutable({ folder: process.cwd(), env, platform }),
+      folder: undefined,
+      differing: [],
+    };
+  const command = chosen.result.found ? chosen.result.command : undefined;
+  const differing = results.flatMap(entry =>
+    entry.result.found && entry.result.command !== command
+      ? [{ folder: entry.folder, command: entry.result.command }]
+      : [],
+  );
+  return { result: chosen.result, folder: chosen.folder, differing };
+}

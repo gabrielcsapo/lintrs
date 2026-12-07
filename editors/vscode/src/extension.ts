@@ -1,6 +1,9 @@
-// lintrs for VS Code and Cursor: starts `lintrs --lsp` once per workspace
-// folder, because the server resolves eslint.config.* and lints relative to a
-// single root (the first workspace folder it is initialized with).
+// lintrs for VS Code and Cursor: one `lintrs --lsp` for the whole window, as
+// vscode-eslint runs one server. The server handles every workspace folder
+// (and didChangeWorkspaceFolders) itself, finds each document's nearest
+// eslint.config.*, and reads its settings per workspace folder.
+import { dirname } from "node:path";
+
 import * as vscode from "vscode";
 import {
   DidChangeConfigurationNotification,
@@ -11,9 +14,10 @@ import {
   type ServerOptions,
 } from "vscode-languageclient/node";
 
-import { resolveExecutable } from "./resolve.ts";
+import { resolveForWorkspace } from "./resolve.ts";
 import { buildLaunch } from "./server.ts";
 import {
+  DEFAULT_VALIDATE,
   normalizeSettings,
   RESTART_SETTINGS,
   serverSettings,
@@ -21,216 +25,46 @@ import {
 } from "./settings.ts";
 
 const FIX_ALL_KIND = vscode.CodeActionKind.SourceFixAll.append("lintrs");
+const APPLY_ALL_FIXES = "lintrs.applyAllFixes";
 const INSTALL_URL =
   "https://gabrielcsapo.github.io/lintrs/guide/getting-started";
 const HIDE_NOT_FOUND_KEY = "lintrs.hideNotFoundWarning";
 
 // Files whose changes can change lint results without the linted file
-// changing; the server reloads its config on workspace/didChangeWatchedFiles.
+// changing; the server reloads configs on workspace/didChangeWatchedFiles.
 const WATCHED_FILES =
   "**/{eslint.config.{js,mjs,cjs,ts,mts,cts},package.json,tsconfig*.json,jsconfig*.json,.gitignore,.eslintignore}";
 
-type Status = "starting" | "running" | "error" | "notFound";
+type Status = "stopped" | "starting" | "running" | "error" | "notFound";
 
-function readSettings(folder: vscode.WorkspaceFolder): LintrsSettings {
-  const configuration = vscode.workspace.getConfiguration("lintrs", folder.uri);
+function readSettings(scope?: vscode.Uri): LintrsSettings {
+  const configuration = vscode.workspace.getConfiguration("lintrs", scope);
   return normalizeSettings(key => configuration.get(key));
-}
-
-function folderSettings(folder: vscode.WorkspaceFolder) {
-  return serverSettings(readSettings(folder), {
-    name: folder.name,
-    uri: folder.uri.toString(),
-    fsPath: folder.uri.fsPath,
-  });
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** One `lintrs --lsp` process and its client, for one workspace folder. */
-class FolderServer {
-  status: Status = "starting";
-  /** Settles once the server is running or has failed to start. */
-  started: Promise<void> = Promise.resolve();
-  detail = "Starting the lintrs language server.";
-  client: LanguageClient | undefined;
-  private stopping = false;
-  private readonly disposables: vscode.Disposable[] = [];
+function isCancellation(error: unknown): boolean {
+  return error instanceof Error && error.name === "Canceled";
+}
 
-  readonly folder: vscode.WorkspaceFolder;
-  private readonly host: Lintrs;
-
-  constructor(folder: vscode.WorkspaceFolder, host: Lintrs) {
-    this.folder = folder;
-    this.host = host;
-  }
-
-  get key(): string {
-    return this.folder.uri.toString();
-  }
-
-  /** True when `document` belongs to this folder and not a nested one. */
-  owns(document: vscode.TextDocument): boolean {
-    return (
-      vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ===
-      this.key
-    );
-  }
-
-  private setStatus(status: Status, detail: string): void {
-    this.status = status;
-    this.detail = detail;
-    this.host.updateStatusBar();
-  }
-
-  async start(): Promise<void> {
-    const folderPath = this.folder.uri.fsPath;
-    const settings = readSettings(this.folder);
-    const resolved = resolveExecutable({
-      folder: folderPath,
-      setting: settings.path,
-    });
-    if (!resolved.found) {
-      this.host.log(`[${this.folder.name}] ${resolved.reason}`);
-      this.host.log(`  searched: ${resolved.searched.join(", ")}`);
-      this.setStatus("notFound", resolved.reason);
-      this.host.warnNotFound(this.folder, resolved.reason);
-      return;
-    }
-    const launch = buildLaunch(resolved.command, settings, folderPath);
-    if (!launch.ok) {
-      this.host.log(`[${this.folder.name}] ${launch.reason}`);
-      this.setStatus("error", launch.reason);
-      return;
-    }
-    const { command, args, options } = launch.launch;
-    this.host.log(
-      `[${this.folder.name}] starting ${command} ${args.join(" ")} (from ${resolved.source}, cwd ${folderPath})`,
-    );
-
-    const watchers = [
-      vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(this.folder, WATCHED_FILES),
-      ),
-    ];
-    this.disposables.push(...watchers);
-
-    const serverOptions: ServerOptions = { command, args, options };
-    // A string pattern rather than a RelativePattern: the client converts
-    // selectors to LSP filters, which only carry string globs.
-    const pattern = `${folderPath.replaceAll("\\", "/")}/**/*`;
-    const clientOptions: LanguageClientOptions = {
-      documentSelector: settings.validate.map(language => ({
-        scheme: "file",
-        language,
-        pattern,
-      })),
-      // Initializes the server with this folder only (rootUri and
-      // workspaceFolders), which is the root it lints relative to.
-      workspaceFolder: this.folder,
-      diagnosticCollectionName: "lintrs",
-      outputChannel: this.host.output,
-      traceOutputChannel: this.host.output,
-      revealOutputChannelOn: RevealOutputChannelOn.Never,
-      initializationOptions: () => folderSettings(this.folder),
-      synchronize: { fileEvents: watchers },
-      initializationFailedHandler: error => {
-        this.setStatus(
-          "error",
-          `The lintrs language server failed to initialize: ${errorMessage(error)}`,
-        );
-        return false;
-      },
-      middleware: {
-        // A nested workspace folder's documents also match this folder's
-        // glob; leave them to the nested folder's server.
-        didOpen: (document, next) =>
-          this.owns(document) ? next(document) : Promise.resolve(),
-        workspace: {
-          // Answer `workspace/configuration` for the `lintrs` section with
-          // the same normalized object the server got at initialize.
-          configuration: async (params, token, next) => {
-            const result = await next(params, token);
-            if (!Array.isArray(result)) return result;
-            return params.items.map((item, index) => {
-              if (item.section !== "lintrs") return result[index];
-              const scope =
-                item.scopeUri === undefined
-                  ? undefined
-                  : vscode.workspace.getWorkspaceFolder(
-                      vscode.Uri.parse(item.scopeUri),
-                    );
-              return folderSettings(scope ?? this.folder);
-            });
-          },
-        },
-      },
+/**
+ * Where to look for the executable: the workspace folders in order, or the
+ * directory of `document` in a window without folders.
+ */
+function resolutionRoots(document: vscode.TextDocument): {
+  paths: string[];
+  scopes: Array<vscode.Uri | undefined>;
+} {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (folders.length > 0)
+    return {
+      paths: folders.map(folder => folder.uri.fsPath),
+      scopes: folders.map(folder => folder.uri),
     };
-
-    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
-    const client = new LanguageClient(
-      "lintrs",
-      multiRoot ? `lintrs (${this.folder.name})` : "lintrs",
-      serverOptions,
-      clientOptions,
-    );
-    this.client = client;
-    this.disposables.push(
-      client.onDidChangeState(({ newState }) => {
-        if (newState === State.Running) {
-          const version = client.initializeResult?.serverInfo?.version;
-          this.setStatus(
-            "running",
-            `lintrs${version ? ` ${version}` : ""} is linting ${this.folder.name} (${command}).`,
-          );
-        } else if (newState === State.Starting) {
-          this.setStatus("starting", "Starting the lintrs language server.");
-        } else if (!this.stopping) {
-          this.setStatus(
-            "error",
-            "The lintrs language server stopped. See the lintrs output for details.",
-          );
-        }
-      }),
-    );
-    try {
-      await client.start();
-    } catch (error) {
-      this.host.log(`[${this.folder.name}] ${errorMessage(error)}`);
-      if (!this.stopping)
-        this.setStatus(
-          "error",
-          `The lintrs language server could not start: ${errorMessage(error)}`,
-        );
-    }
-  }
-
-  /** Pushes changed settings to the running server (push and pull models). */
-  pushSettings(): void {
-    if (this.client?.state !== State.Running) return;
-    void this.client
-      .sendNotification(DidChangeConfigurationNotification.type, {
-        settings: folderSettings(this.folder),
-      })
-      .catch(error => this.host.log(errorMessage(error)));
-  }
-
-  async stop(): Promise<void> {
-    this.stopping = true;
-    for (const disposable of this.disposables.splice(0)) disposable.dispose();
-    const client = this.client;
-    this.client = undefined;
-    if (client === undefined) return;
-    try {
-      await client.dispose(2000);
-    } catch (error) {
-      this.host.log(
-        `[${this.folder.name}] stopping the server: ${errorMessage(error)}`,
-      );
-    }
-  }
+  return { paths: [dirname(document.uri.fsPath)], scopes: [undefined] };
 }
 
 class Lintrs implements vscode.Disposable {
@@ -242,10 +76,16 @@ class Lintrs implements vscode.Disposable {
     vscode.StatusBarAlignment.Right,
     0,
   );
-  private readonly servers = new Map<string, FolderServer>();
   private readonly disposables: vscode.Disposable[] = [];
-  private warnedNotFound = false;
   private readonly context: vscode.ExtensionContext;
+  private client: LanguageClient | undefined;
+  private readonly clientDisposables: vscode.Disposable[] = [];
+  private status: Status = "stopped";
+  private detail = "";
+  /** Settles once the server is running or has failed to start. */
+  private started: Promise<void> | undefined;
+  private stopping = false;
+  private warnedNotFound = false;
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
@@ -273,11 +113,10 @@ class Lintrs implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration(event =>
         this.onDidChangeConfiguration(event),
       ),
-      vscode.workspace.onDidChangeWorkspaceFolders(event =>
-        this.onDidChangeWorkspaceFolders(event),
-      ),
-      // Installing @lintrs/cli touches package.json: retry folders whose
-      // executable was missing.
+      // The client forwards folder changes to the server; a new folder may
+      // hold the first document lintrs lints.
+      vscode.workspace.onDidChangeWorkspaceFolders(() => this.scan()),
+      // Installing @lintrs/cli touches package.json: try again.
       packageJsonWatcher.onDidCreate(() => this.retryNotFound()),
       packageJsonWatcher.onDidChange(() => this.retryNotFound()),
     );
@@ -287,59 +126,198 @@ class Lintrs implements vscode.Disposable {
     this.output.info(message);
   }
 
-  /** Starts servers for the documents that are already open. */
+  /** Starts the server if an open document needs it. */
   scan(): void {
     for (const document of vscode.workspace.textDocuments)
       this.startFor(document);
     this.updateStatusBar();
   }
 
-  /** The workspace folder whose server should lint `document`, if any. */
-  private folderFor(
-    document: vscode.TextDocument,
-  ): vscode.WorkspaceFolder | undefined {
-    if (document.uri.scheme !== "file") return undefined;
-    const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-    if (folder === undefined) return undefined;
-    const settings = readSettings(folder);
-    if (!settings.enable || !settings.validate.includes(document.languageId))
-      return undefined;
-    return folder;
+  /** Whether lintrs lints `document`, by its folder's (or global) settings. */
+  private lints(document: vscode.TextDocument): boolean {
+    if (document.uri.scheme !== "file") return false;
+    const settings = readSettings(
+      vscode.workspace.getWorkspaceFolder(document.uri)?.uri,
+    );
+    return settings.enable && settings.validate.includes(document.languageId);
+  }
+
+  /**
+   * Every language any folder validates: the client's document selector.
+   * The server applies each folder's `enable` and `validate` itself.
+   */
+  private selectorLanguages(): string[] {
+    const languages = new Set(readSettings().validate);
+    for (const folder of vscode.workspace.workspaceFolders ?? [])
+      for (const language of readSettings(folder.uri).validate)
+        languages.add(language);
+    return languages.size > 0 ? [...languages] : [...DEFAULT_VALIDATE];
   }
 
   private startFor(document: vscode.TextDocument): void {
-    const folder = this.folderFor(document);
-    if (folder === undefined) return;
-    const key = folder.uri.toString();
-    if (this.servers.has(key)) return;
-    const server = new FolderServer(folder, this);
-    this.servers.set(key, server);
-    this.updateStatusBar();
-    server.started = server.start();
+    if (this.status !== "stopped" || !this.lints(document)) return;
+    this.started = this.start(document);
   }
 
-  private async stopFolders(keys: string[]): Promise<void> {
-    const stopping = keys.flatMap(key => {
-      const server = this.servers.get(key);
-      this.servers.delete(key);
-      return server === undefined ? [] : [server.stop()];
-    });
-    await Promise.all(stopping);
+  private setStatus(status: Status, detail: string): void {
+    this.status = status;
+    this.detail = detail;
+    this.updateStatusBar();
+  }
+
+  private async start(document: vscode.TextDocument): Promise<void> {
+    this.stopping = false;
+    this.setStatus("starting", "Starting the lintrs language server.");
+    const roots = resolutionRoots(document);
+    const { result, folder, differing } = resolveForWorkspace(
+      roots.paths,
+      roots.scopes.map(scope => readSettings(scope).path),
+    );
+    if (!result.found) {
+      this.log(result.reason);
+      this.log(`  searched: ${result.searched.join(", ")}`);
+      this.setStatus("notFound", result.reason);
+      this.warnNotFound(result.reason);
+      return;
+    }
+    for (const other of differing)
+      this.log(
+        `${other.folder} resolves ${other.command}; using ${result.command} (from ${folder}) for every folder.`,
+      );
+    // The server does not depend on its cwd; the first folder is a stable
+    // base for a relative lintrs.runtime.
+    const cwd = roots.paths[0];
+    const scope =
+      roots.scopes[folder === undefined ? 0 : roots.paths.indexOf(folder)];
+    const launch = buildLaunch(result.command, readSettings(scope), cwd);
+    if (!launch.ok) {
+      this.log(launch.reason);
+      this.setStatus("error", launch.reason);
+      return;
+    }
+    const { command, args, options } = launch.launch;
+    this.log(
+      `starting ${command} ${args.join(" ")} (from ${result.source}, cwd ${cwd})`,
+    );
+
+    const watcher = vscode.workspace.createFileSystemWatcher(WATCHED_FILES);
+    this.clientDisposables.push(watcher);
+    const serverOptions: ServerOptions = { command, args, options };
+    const clientOptions: LanguageClientOptions = {
+      documentSelector: this.selectorLanguages().map(language => ({
+        scheme: "file",
+        language,
+      })),
+      diagnosticCollectionName: "lintrs",
+      outputChannel: this.output,
+      traceOutputChannel: this.output,
+      revealOutputChannelOn: RevealOutputChannelOn.Never,
+      initializationOptions: () => serverSettings(readSettings()),
+      synchronize: { fileEvents: watcher },
+      initializationFailedHandler: error => {
+        this.setStatus(
+          "error",
+          `The lintrs language server failed to initialize: ${errorMessage(error)}`,
+        );
+        return false;
+      },
+      middleware: {
+        workspace: {
+          // Answer `workspace/configuration` for the `lintrs` section with
+          // the normalized settings of the requested folder (or the global
+          // ones without `scopeUri`).
+          configuration: async (params, token, next) => {
+            const result = await next(params, token);
+            if (!Array.isArray(result)) return result;
+            return params.items.map((item, index) =>
+              item.section === "lintrs"
+                ? serverSettings(
+                    readSettings(
+                      item.scopeUri === undefined
+                        ? undefined
+                        : vscode.Uri.parse(item.scopeUri),
+                    ),
+                  )
+                : result[index],
+            );
+          },
+        },
+      },
+    };
+
+    const client = new LanguageClient(
+      "lintrs",
+      "lintrs",
+      serverOptions,
+      clientOptions,
+    );
+    this.client = client;
+    this.clientDisposables.push(
+      client.onDidChangeState(({ newState }) => {
+        if (newState === State.Running) {
+          const version = client.initializeResult?.serverInfo?.version;
+          this.setStatus(
+            "running",
+            `lintrs${version ? ` ${version}` : ""} is running (${command}).`,
+          );
+        } else if (newState === State.Starting) {
+          this.setStatus("starting", "Starting the lintrs language server.");
+        } else if (!this.stopping) {
+          this.setStatus(
+            "error",
+            "The lintrs language server stopped. See the lintrs output for details.",
+          );
+        }
+      }),
+    );
+    try {
+      await client.start();
+    } catch (error) {
+      this.log(errorMessage(error));
+      if (!this.stopping)
+        this.setStatus(
+          "error",
+          `The lintrs language server could not start: ${errorMessage(error)}`,
+        );
+    }
+  }
+
+  /** Pushes changed settings; the server then pulls each folder's. */
+  private pushSettings(): void {
+    if (this.client?.state !== State.Running) return;
+    void this.client
+      .sendNotification(DidChangeConfigurationNotification.type, {
+        settings: { lintrs: serverSettings(readSettings()) },
+      })
+      .catch(error => this.log(errorMessage(error)));
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    for (const disposable of this.clientDisposables.splice(0))
+      disposable.dispose();
+    const client = this.client;
+    this.client = undefined;
+    this.started = undefined;
+    this.setStatus("stopped", "");
+    if (client === undefined) return;
+    try {
+      await client.dispose(2000);
+    } catch (error) {
+      this.log(`stopping the server: ${errorMessage(error)}`);
+    }
   }
 
   async restart(): Promise<void> {
     this.warnedNotFound = false;
-    await this.stopFolders([...this.servers.keys()]);
+    await this.stop();
     this.log("restarting");
     this.scan();
   }
 
   private async retryNotFound(): Promise<void> {
-    const keys = [...this.servers.values()]
-      .filter(server => server.status === "notFound")
-      .map(server => server.key);
-    if (keys.length === 0) return;
-    await this.stopFolders(keys);
+    if (this.status !== "notFound") return;
+    await this.stop();
     this.scan();
   }
 
@@ -347,31 +325,21 @@ class Lintrs implements vscode.Disposable {
     event: vscode.ConfigurationChangeEvent,
   ): Promise<void> {
     if (!event.affectsConfiguration("lintrs")) return;
-    const restart: string[] = [];
-    for (const server of this.servers.values()) {
-      const scope = server.folder.uri;
-      if (
-        RESTART_SETTINGS.some(name =>
-          event.affectsConfiguration(`lintrs.${name}`, scope),
-        )
+    if (
+      this.status !== "stopped" &&
+      RESTART_SETTINGS.some(name =>
+        event.affectsConfiguration(`lintrs.${name}`),
       )
-        restart.push(server.key);
-      else if (event.affectsConfiguration("lintrs", scope))
-        server.pushSettings();
+    ) {
+      await this.restart();
+      return;
     }
-    await this.stopFolders(restart);
-    // `enable` or `validate` may now cover documents in other folders.
+    this.pushSettings();
+    // `enable` or `validate` may now cover an open document.
     this.scan();
   }
 
-  private async onDidChangeWorkspaceFolders(
-    event: vscode.WorkspaceFoldersChangeEvent,
-  ): Promise<void> {
-    await this.stopFolders(event.removed.map(folder => folder.uri.toString()));
-    this.scan();
-  }
-
-  warnNotFound(folder: vscode.WorkspaceFolder, reason: string): void {
+  private warnNotFound(reason: string): void {
     if (
       this.warnedNotFound ||
       this.context.workspaceState.get(HIDE_NOT_FOUND_KEY) === true
@@ -383,7 +351,7 @@ class Lintrs implements vscode.Disposable {
     const hide = "Don't Show Again";
     void vscode.window
       .showWarningMessage(
-        `lintrs is not linting "${folder.name}": ${reason}`,
+        `lintrs is not linting: ${reason}`,
         install,
         settings,
         hide,
@@ -403,9 +371,11 @@ class Lintrs implements vscode.Disposable {
 
   updateStatusBar(): void {
     const document = vscode.window.activeTextEditor?.document;
-    const folder = document && this.folderFor(document);
-    const server = folder && this.servers.get(folder.uri.toString());
-    if (server === undefined) {
+    if (
+      this.status === "stopped" ||
+      document === undefined ||
+      !this.lints(document)
+    ) {
       this.statusBar.hide();
       return;
     }
@@ -414,36 +384,44 @@ class Lintrs implements vscode.Disposable {
       running: "$(check)",
       error: "$(error)",
       notFound: "$(warning)",
-    }[server.status];
+    }[this.status];
     this.statusBar.text = `${icon} lintrs`;
-    this.statusBar.tooltip = `${server.detail}\nClick to show the lintrs output.`;
+    this.statusBar.tooltip = `${this.detail}\nClick to show the lintrs output.`;
     this.statusBar.backgroundColor =
-      server.status === "error"
+      this.status === "error"
         ? new vscode.ThemeColor("statusBarItem.errorBackground")
-        : server.status === "notFound"
+        : this.status === "notFound"
           ? new vscode.ThemeColor("statusBarItem.warningBackground")
           : undefined;
     this.statusBar.show();
   }
 
-  /** Waits for the server of `document`'s folder to finish starting. */
-  private async whenStarted(document: vscode.TextDocument): Promise<void> {
-    const folder = this.folderFor(document);
-    if (folder === undefined) return;
-    this.startFor(document);
-    await this.servers.get(folder.uri.toString())?.started;
-  }
-
+  /**
+   * Fixes the active document with the server's `lintrs.applyAllFixes`
+   * command (the fix passes of `--fix`), or its `source.fixAll.lintrs` code
+   * action when the server has no such command.
+   */
   private async fixAll(): Promise<void> {
     const document = vscode.window.activeTextEditor?.document;
     if (document === undefined) return;
-    // The server's code action provider is only registered once it runs.
-    await this.whenStarted(document);
-    await fixAll(document);
-  }
-
-  async stopAll(): Promise<void> {
-    await this.stopFolders([...this.servers.keys()]);
+    this.startFor(document);
+    // The server's commands and code actions exist only once it runs.
+    await this.started;
+    const commands =
+      this.client?.initializeResult?.capabilities.executeCommandProvider
+        ?.commands ?? [];
+    if (
+      this.client?.state === State.Running &&
+      commands.includes(APPLY_ALL_FIXES)
+    ) {
+      const applied = await vscode.commands.executeCommand(APPLY_ALL_FIXES, {
+        uri: document.uri.toString(),
+        version: document.version,
+      });
+      if (applied === null || applied === undefined) noFixes();
+      return;
+    }
+    await applyFixAllAction(document);
   }
 
   dispose(): void {
@@ -451,8 +429,11 @@ class Lintrs implements vscode.Disposable {
   }
 }
 
-function isCancellation(error: unknown): boolean {
-  return error instanceof Error && error.name === "Canceled";
+function noFixes(): void {
+  void vscode.window.setStatusBarMessage(
+    "lintrs: no auto-fixable problems",
+    3000,
+  );
 }
 
 /**
@@ -475,14 +456,12 @@ async function requestCodeActions(
   }
 }
 
-/** Runs the server's `source.fixAll.lintrs` action on `document`. */
-async function fixAll(document: vscode.TextDocument): Promise<void> {
+/** Applies the `source.fixAll.lintrs` code action to `document`. */
+async function applyFixAllAction(document: vscode.TextDocument): Promise<void> {
   const range = document.validateRange(
     new vscode.Range(0, 0, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
   );
   const actions = await requestCodeActions(document.uri, range);
-  // Commands (no `kind`) and other providers' actions are skipped; with
-  // nested workspace folders only the owning server returns an action.
   const fix = actions?.find(
     (candidate): candidate is vscode.CodeAction =>
       "kind" in candidate &&
@@ -490,10 +469,7 @@ async function fixAll(document: vscode.TextDocument): Promise<void> {
       FIX_ALL_KIND.contains(candidate.kind),
   );
   if (fix === undefined) {
-    void vscode.window.setStatusBarMessage(
-      "lintrs: no auto-fixable problems",
-      3000,
-    );
+    noFixes();
     return;
   }
   if (fix.edit !== undefined) await vscode.workspace.applyEdit(fix.edit);
@@ -513,6 +489,6 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export async function deactivate(): Promise<void> {
-  await extension?.stopAll();
+  await extension?.stop();
   extension = undefined;
 }
