@@ -77,6 +77,10 @@ export default nativePlugin({
 });
 ```
 
+For [`--fix-type`](/reference/cli#fixing-problems), give each rule its ESLint
+`meta.type` (`problem`, `suggestion` or `layout`) with `nativePlugin`'s
+`meta` option, as in `meta: { "call-returns-union": { type: "problem" } }`.
+
 ## `RuleContext`
 
 | Member                                                      | What it is                                                  |
