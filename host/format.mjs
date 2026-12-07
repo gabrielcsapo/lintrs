@@ -1,4 +1,5 @@
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { format as format_ } from "node:util";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -56,13 +57,9 @@ export function normalizeFormatterPackageName(name) {
   return normalized;
 }
 
-function searchRoots(cwd, configPath) {
-  const roots = [cwd];
-  if (configPath !== undefined) {
-    const configDir = dirname(resolve(cwd, configPath));
-    if (configDir !== cwd) roots.push(configDir);
-  }
-  return roots;
+// ESLint resolves formatter packages from the working directory only.
+function searchRoots(cwd) {
+  return [cwd];
 }
 
 function tryResolveFromRoots(specifier, roots) {
@@ -90,7 +87,7 @@ function resolveEslintFormattersDir(roots) {
     : join(dirname(pkgPath), "lib", "cli-engine", "formatters");
 }
 
-function resolveFormatterPath(name, cwd, configPath) {
+function resolveFormatterPath(name, cwd) {
   const normalized = name.replace(/\\/gu, "/");
   const namespace = getNamespaceFromTerm(normalized);
 
@@ -108,7 +105,7 @@ function resolveFormatterPath(name, cwd, configPath) {
     }
   }
 
-  const roots = searchRoots(cwd, configPath);
+  const roots = searchRoots(cwd);
   const npmFormat = normalizeFormatterPackageName(normalized);
   const resolvedPackage = tryResolveFromRoots(npmFormat, roots);
   if (resolvedPackage !== undefined) return resolvedPackage;
@@ -146,10 +143,7 @@ function buildRulesMeta(results, loadedConfig) {
  * npm packages (`eslint-formatter-*` / `@scope/eslint-formatter-*`), or
  * ESLint's core formatters (`stylish`, `html`, `json-with-metadata`, ...).
  */
-export async function loadFormatter(
-  name,
-  { cwd = process.cwd(), configPath } = {},
-) {
+export async function loadFormatter(name, { cwd = process.cwd() } = {}) {
   if (typeof name !== "string" || name.length === 0) {
     throw new Error(
       "There was a problem loading formatter: format name must be a non-empty string",
@@ -162,7 +156,7 @@ export async function loadFormatter(
     return { format: results => `${JSON.stringify(results)}\n` };
   }
 
-  const formatterPath = resolveFormatterPath(name, cwd, configPath);
+  const formatterPath = resolveFormatterPath(name, cwd);
   if (/\.[cm]?ts$/u.test(formatterPath)) ensureTypeScriptLoader();
 
   let formatter;
@@ -234,27 +228,22 @@ export async function writeFormattedOutput({
   formatter,
   outputFile,
   cwd = process.cwd(),
-  configPath,
   loadedConfig,
 }) {
-  let output;
-  if (format === "json") {
-    output = `${JSON.stringify(results)}\n`;
-  } else if (format === "unix") {
-    output = formatUnix(results);
-  } else {
-    const loaded =
-      formatter ?? (await loadFormatter(format, { cwd, configPath }));
-    output = await loaded.format(results, { cwd, loadedConfig });
-    if (output === undefined || output === null) output = "";
-    else if (typeof output !== "string") output = String(output);
+  if (isBuiltinFormat(format)) {
+    // lintrs's stdout form ends with the newline console.log would add; a
+    // file gets the formatter's output as is, as in ESLint.
+    const text =
+      format === "json" ? `${JSON.stringify(results)}\n` : formatUnix(results);
+    if (outputFile !== undefined)
+      writeOutputFile(outputFile, text.slice(0, -1), cwd);
+    else process.stdout.write(text);
+    return;
   }
-
-  if (outputFile !== undefined) {
-    writeOutputFile(outputFile, output, cwd);
-  } else if (isBuiltinFormat(format)) {
-    process.stdout.write(output);
-  } else if (output) {
-    process.stdout.write(`${output}\n`);
-  }
+  const loaded = formatter ?? (await loadFormatter(format, { cwd }));
+  // ESLint's printResults: written as returned (a non-string fails the
+  // write), or printed with console.log when truthy.
+  const output = await loaded.format(results, { cwd, loadedConfig });
+  if (outputFile !== undefined) writeOutputFile(outputFile, output, cwd);
+  else if (output) process.stdout.write(`${format_(output)}\n`);
 }

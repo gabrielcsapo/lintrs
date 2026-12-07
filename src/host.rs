@@ -216,29 +216,25 @@ impl StreamingFinalizer {
         }
         let has_errors = results.iter().any(|result| result.error_count > 0);
         if let Some(path) = output_file {
-            if let Some(parent) = path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!(
-                        "There was a problem writing the output file: {}",
-                        path.display()
-                    )
-                })?;
-            }
-            let file = std::fs::File::create(path).with_context(|| {
-                format!(
-                    "There was a problem writing the output file: {}",
-                    path.display()
-                )
+            // As ESLint's printResults: the formatter's output verbatim (no
+            // newline console.log would add), and one error for any failure.
+            let write = || -> std::io::Result<()> {
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut out = BufWriter::with_capacity(64 * 1024, std::fs::File::create(path)?);
+                write_formatted(&results, format, &mut out, false)?;
+                out.flush()
+            };
+            write().map_err(|error| {
+                anyhow::anyhow!("There was a problem writing the output file:\n{error}")
             })?;
-            let mut out = BufWriter::with_capacity(64 * 1024, file);
-            write_formatted(&results, format, &mut out)?;
-            out.flush()?;
         } else {
             let stdout = std::io::stdout();
             let mut out = BufWriter::with_capacity(64 * 1024, BlockingStdout(stdout.lock()));
-            write_formatted(&results, format, &mut out)?;
+            write_formatted(&results, format, &mut out, true)?;
             out.flush()?;
         }
         Ok(has_errors)
@@ -389,18 +385,30 @@ fn cmp_utf16(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// `newline`: end with the newline `console.log` adds on stdout; files get
+/// the formatter's output as is, as in ESLint.
 fn write_formatted(
     results: &[LintResult],
     format: &str,
     out: &mut impl Write,
-) -> anyhow::Result<()> {
+    newline: bool,
+) -> std::io::Result<()> {
     if format == "json" {
         serde_json::to_writer(&mut *out, results)?;
-        out.write_all(b"\n")?;
+        if newline {
+            out.write_all(b"\n")?;
+        }
+        Ok(())
+    } else if newline {
+        write_unix(results, out)
     } else {
-        write_unix(results, out)?;
+        // The unix formatter's own output: lintrs's stdout form without the
+        // final newline (an empty string for a clean run).
+        let mut text = Vec::new();
+        write_unix(results, &mut text)?;
+        text.pop();
+        out.write_all(&text)
     }
-    Ok(())
 }
 
 /// Formats `LintResult`s in ESLint's `unix` format, matching `host/results.mjs`.
@@ -799,6 +807,14 @@ pub enum WorkerMode {
 
 /// The Node host started on `cli.mjs` (with `config`, if given); callers add
 /// the mode's arguments.
+/// `--name=value` as one argument, so a value starting with `-` is never
+/// read as a flag by the host's argument parser.
+fn flag_value(name: &str, value: impl AsRef<std::ffi::OsStr>) -> std::ffi::OsString {
+    let mut argument = std::ffi::OsString::from(format!("--{name}="));
+    argument.push(value);
+    argument
+}
+
 fn host_command(config: Option<&Path>, cache_dir: Option<&Path>) -> anyhow::Result<Command> {
     let script = host_dir()?.join("cli.mjs");
     let mut command = Command::new("node");
@@ -813,10 +829,10 @@ fn host_command(config: Option<&Path>, cache_dir: Option<&Path>) -> anyhow::Resu
         ])
         .arg(script);
     if let Some(config) = config {
-        command.arg("--config").arg(config);
+        command.arg(flag_value("config", config));
     }
     if let Some(dir) = cache_dir {
-        command.arg("--cache-dir").arg(dir);
+        command.arg(flag_value("cache-dir", dir));
         if std::env::var_os("NODE_V8_COVERAGE").is_none()
             && std::env::var_os("NODE_DISABLE_COMPILE_CACHE").is_none()
         {
@@ -1014,17 +1030,17 @@ pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
         command.arg("--require-native");
     }
     if let Some(path) = options.files_report {
-        command.arg("--files-report").arg(path);
+        command.arg(flag_value("files-report", path));
     }
     command.args(["--concurrency", options.concurrency]);
     if let Some(max) = options.max_concurrency {
         command.args(["--max-concurrency", &max.to_string()]);
     }
     if options.format != "unix" {
-        command.args(["--format", options.format]);
+        command.arg(flag_value("format", options.format));
     }
     if let Some(path) = options.output_file {
-        command.arg("--output-file").arg(path);
+        command.arg(flag_value("output-file", path));
     }
     command.arg("--").args(options.paths);
     attach_native_binding(&mut command);

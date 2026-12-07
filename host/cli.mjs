@@ -206,7 +206,7 @@ export async function runCli(options) {
   const builtinFormat = format === "unix" || format === "json";
   const formatter = builtinFormat
     ? undefined
-    : await formatModule.loadFormatter(format, { cwd, configPath: config });
+    : await formatModule.loadFormatter(format, { cwd });
 
   const profileEnabled =
     (process.env.TIMING ?? "") !== "" ||
@@ -270,7 +270,6 @@ export async function runCli(options) {
       formatter,
       outputFile,
       cwd,
-      configPath: config,
       loadedConfig,
     });
     process.exitCode = results.some(item => item.errorCount > 0) ? 1 : 0;

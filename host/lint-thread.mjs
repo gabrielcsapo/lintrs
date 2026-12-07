@@ -206,19 +206,12 @@ async function lintRequest(request) {
   assertOutputFilePath(request.outputFile, request.cwd);
   const builtinFormat = isBuiltinFormat(request.format);
   let formatter;
-  if (!builtinFormat) {
-    try {
-      formatter = await configLoad.run(true, () =>
-        loadFormatter(request.format, {
-          cwd: request.cwd,
-          configPath: request.config,
-        }),
-      );
-    } catch (error) {
-      if (current !== undefined) current.broken = true;
-      throw error;
-    }
-  }
+  // Loaded under the tracking hooks, so an edited formatter retires the
+  // thread; a failed load (a typo, a missing file) leaves it usable.
+  if (!builtinFormat)
+    formatter = await configLoad.run(true, () =>
+      loadFormatter(request.format, { cwd: request.cwd }),
+    );
   const profile = profiler();
   const profiles = [];
   const started = performance.now();
@@ -255,7 +248,6 @@ async function lintRequest(request) {
     formatter,
     outputFile: request.outputFile,
     cwd: request.cwd,
-    configPath: request.config,
     loadedConfig,
   });
   if (profile !== undefined)

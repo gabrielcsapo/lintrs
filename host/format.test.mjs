@@ -354,3 +354,54 @@ test("-f reports exit 2 for missing, invalid, and removed ESLint formatters", t 
     /The compact formatter is no longer part of core ESLint/u,
   );
 });
+
+test("-o writes a formatter's output as returned, as ESLint's printResults does", async t => {
+  const f = fixture(t, {
+    rules: { "no-debugger": "error" },
+    source: "debugger;\n",
+  });
+  const clean = join(f.dir, "clean.ts");
+  writeFileSync(clean, "export const ok = 1;\n");
+
+  // json: JSON.stringify(results) with no trailing newline.
+  const json = runLintrs(
+    ["-c", f.config, "-f", "json", "-o", "r.json", f.file],
+    f.dir,
+  );
+  assert.equal(json.status, 1, json.stderr);
+  const written = readFileSync(join(f.dir, "r.json"), "utf8");
+  assert.ok(written.endsWith("]"), JSON.stringify(written.slice(-3)));
+  const eslint = new ESLint({ cwd: f.dir, overrideConfigFile: f.config });
+  const formatter = await eslint.loadFormatter("json");
+  const expected = await formatter.format(await eslint.lintFiles([f.file]));
+  assert.equal(written.endsWith("\n"), expected.endsWith("\n"));
+
+  // unix on a clean run: an empty file, not a newline.
+  const unix = runLintrs(["-c", f.config, "-o", "clean.txt", clean], f.dir);
+  assert.equal(unix.status, 0, unix.stderr);
+  assert.equal(readFileSync(join(f.dir, "clean.txt"), "utf8"), "");
+
+  // A formatter returning undefined cannot be written: exit 2 with
+  // ESLint's message.
+  writeFileSync(
+    join(f.dir, "nothing.cjs"),
+    "module.exports = () => undefined;\n",
+  );
+  const nothing = runLintrs(
+    ["-c", f.config, "-f", "./nothing.cjs", "-o", "n.txt", f.file],
+    f.dir,
+  );
+  assert.equal(nothing.status, 2, nothing.stderr);
+  assert.match(nothing.stderr, /There was a problem writing the output file/u);
+
+  // A value starting with "-" stays the option's value.
+  const dashed = runLintrs(
+    ["-c", f.config, "--output-file=-report.txt", f.file],
+    f.dir,
+  );
+  assert.equal(dashed.status, 1, dashed.stderr);
+  assert.match(
+    readFileSync(join(f.dir, "-report.txt"), "utf8"),
+    /\[Error\/no-debugger\]/u,
+  );
+});
