@@ -77,16 +77,47 @@ function describeFailure(error) {
       : String(error);
 }
 
+const AUTO_FILES_PER_WORKER = 50;
+
 // ESLint's getWorkerCountFor (eslint/lib/eslint/eslint.js): `auto` is
 // ceil(files / 50) capped at half the machine's cores; a count of one means
-// the work runs on the main thread.
-export function workerCount(files, concurrency, cpus = availableParallelism()) {
-  if (concurrency === "off") return 1;
-  if (concurrency === "auto") {
+// the work runs on the main thread. `maxConcurrency` (--max-concurrency or
+// LINTRS_MAX_CONCURRENCY) only ever lowers that result.
+export function workerCount(
+  files,
+  concurrency,
+  cpus = availableParallelism(),
+  maxConcurrency = undefined,
+) {
+  let count;
+  if (concurrency === "off") count = 1;
+  else if (concurrency === "auto") {
     const cap = Math.max(1, Math.floor(cpus / 2));
-    return Math.max(1, Math.min(Math.ceil(files / 50), cap));
-  }
-  return Math.min(concurrency, Math.max(1, files));
+    count = Math.max(
+      1,
+      Math.min(Math.ceil(files / AUTO_FILES_PER_WORKER), cap),
+    );
+  } else count = Math.min(concurrency, Math.max(1, files));
+  return maxConcurrency === undefined
+    ? count
+    : Math.max(1, Math.min(count, maxConcurrency));
+}
+
+// How many files `estimateFileCount` needs to see before `loadConfig` to
+// size eager workers: 0 when at most one thread can ever run, so nothing is
+// walked or spawned.
+export function eagerEstimateLimit(
+  concurrency,
+  cpus = availableParallelism(),
+  maxConcurrency = undefined,
+) {
+  if (concurrency === "off") return 0;
+  const auto = concurrency === "auto";
+  const cap = auto ? Math.max(1, Math.floor(cpus / 2)) : concurrency;
+  const bounded =
+    maxConcurrency === undefined ? cap : Math.min(cap, maxConcurrency);
+  if (bounded <= 1) return 0;
+  return auto ? bounded * AUTO_FILES_PER_WORKER : bounded;
 }
 
 // Returns whether workers can be spawned before `loadConfig` on the main
@@ -531,6 +562,7 @@ export async function lint({
   quiet,
   requireNative,
   concurrency,
+  maxConcurrency,
   profiles,
   directOutput,
 }) {
@@ -544,16 +576,19 @@ export async function lint({
   const eagerRunning = [];
 
   try {
+    const cpus = availableParallelism();
     // When the compile cache is warm (or disabled), spawn workers BEFORE
     // `loadConfig` so every worker isolate boots and loads ESLint plugins in
     // parallel with the main thread instead of waiting serially behind it.
-    if (concurrency !== "off" && canEagerSpawn()) {
-      const cap =
-        concurrency === "auto"
-          ? Math.max(1, Math.floor(availableParallelism() / 2)) * 50
-          : concurrency;
-      const estimated = estimateFileCount(paths, cap);
-      const eagerWorkers = workerCount(estimated, concurrency);
+    const estimateCap = eagerEstimateLimit(concurrency, cpus, maxConcurrency);
+    if (estimateCap > 0 && canEagerSpawn()) {
+      const estimated = estimateFileCount(paths, estimateCap);
+      const eagerWorkers = workerCount(
+        estimated,
+        concurrency,
+        cpus,
+        maxConcurrency,
+      );
       if (eagerWorkers > 1) {
         workerEnv = await prepareWorkerEnv(ownerRef);
         cursorBuffer = new SharedArrayBuffer(8);
@@ -590,7 +625,12 @@ export async function lint({
       profile?.phase("File discovery", () => discoverFiles(paths, configs)) ??
       discoverFiles(paths, configs);
     if (files.length === 0) throw new Error("No configured files selected");
-    const workers = workerCount(files.length, concurrency);
+    const workers = workerCount(
+      files.length,
+      concurrency,
+      cpus,
+      maxConcurrency,
+    );
     if (workers === 1) {
       // A cancelled worker's failure is its own: it must not stop the run.
       for (const item of eagerRunning) {

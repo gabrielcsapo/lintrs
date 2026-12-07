@@ -12,6 +12,23 @@ import {
 } from "./profile.mjs";
 import { formatUnix } from "./results.mjs";
 
+// ESLint's --concurrency values: "off", "auto", or a positive integer
+// (optionator also accepts a leading "+").
+function parsePositiveInteger(value) {
+  if (!/^\+?\d+$/u.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function parseConcurrencyArg(value) {
+  if (value === "off" || value === "auto") return value;
+  const count = parsePositiveInteger(value);
+  if (count !== undefined) return count;
+  throw new Error(
+    `--concurrency expects a positive integer, "auto", or "off"; found ${JSON.stringify(value)}`,
+  );
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -22,18 +39,21 @@ async function main() {
       "files-report": { type: "string" },
       format: { type: "string", default: "unix" },
       concurrency: { type: "string", default: "off" },
+      "max-concurrency": { type: "string" },
       "print-config": { type: "string" },
     },
   });
-  const concurrency = values.concurrency;
-  if (
-    concurrency !== "off" &&
-    concurrency !== "auto" &&
-    !(Number.isSafeInteger(Number(concurrency)) && Number(concurrency) > 0)
-  )
-    throw new Error(
-      `--concurrency expects a positive integer, "auto", or "off"; found ${JSON.stringify(concurrency)}`,
-    );
+  const concurrency = parseConcurrencyArg(values.concurrency);
+  // The Rust CLI resolves --max-concurrency and LINTRS_MAX_CONCURRENCY
+  // (only for lint runs) and passes the result here.
+  let maxConcurrency;
+  if (values["max-concurrency"] !== undefined) {
+    maxConcurrency = parsePositiveInteger(values["max-concurrency"]);
+    if (maxConcurrency === undefined)
+      throw new Error(
+        `--max-concurrency expects a positive integer; found ${JSON.stringify(values["max-concurrency"])}`,
+      );
+  }
   if (values.config === undefined || process.env.LINTRS_BINARY === undefined) {
     throw new Error(
       "Start the compatibility host through the lintrs Rust binary",
@@ -88,7 +108,8 @@ async function main() {
     paths: positionals,
     quiet: values.quiet,
     requireNative: values["require-native"],
-    concurrency: /^\d+$/u.test(concurrency) ? Number(concurrency) : concurrency,
+    concurrency,
+    maxConcurrency,
     profiles,
     directOutput: {
       format: values.format,

@@ -753,30 +753,36 @@ pub fn print_config(config: &Path, file: &Path) -> anyhow::Result<bool> {
     }
 }
 
-pub fn run(
-    config: &Path,
-    paths: &[PathBuf],
-    quiet: bool,
-    require_native: bool,
-    files_report: Option<&Path>,
-    json: bool,
-    concurrency: &str,
-) -> anyhow::Result<bool> {
-    let mut command = host_command(config)?;
-    if quiet {
+pub struct RunOptions<'a> {
+    pub config: &'a Path,
+    pub paths: &'a [PathBuf],
+    pub quiet: bool,
+    pub require_native: bool,
+    pub files_report: Option<&'a Path>,
+    pub json: bool,
+    pub concurrency: &'a str,
+    pub max_concurrency: Option<usize>,
+}
+
+pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
+    let mut command = host_command(options.config)?;
+    if options.quiet {
         command.arg("--quiet");
     }
-    if require_native {
+    if options.require_native {
         command.arg("--require-native");
     }
-    if let Some(path) = files_report {
+    if let Some(path) = options.files_report {
         command.arg("--files-report").arg(path);
     }
-    command.args(["--concurrency", concurrency]);
-    if json {
+    command.args(["--concurrency", options.concurrency]);
+    if let Some(max) = options.max_concurrency {
+        command.args(["--max-concurrency", &max.to_string()]);
+    }
+    if options.json {
         command.args(["--format", "json"]);
     }
-    command.arg("--").args(paths);
+    command.arg("--").args(options.paths);
     // The native layout ships lib/liblintrs.node next to bin/lintrs; point the
     // host at it so typed services and native rules work without env setup.
     if std::env::var_os("LINTRS_IN_PROCESS_BINDING").is_none()
