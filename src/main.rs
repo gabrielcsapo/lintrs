@@ -8,6 +8,14 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         print!("{}", lintrs::host::finalize_json(&input)?);
         return Ok(false);
     }
+    if cli.lsp {
+        return lintrs::host::run_lsp(&lintrs::host::LspOptions {
+            config: cli.config.as_deref(),
+            quiet: cli.quiet,
+            require_native: cli.require_native,
+            cache_dir: cli.cache_dir.as_deref(),
+        });
+    }
     if cli.worker || cli.persistent_worker {
         let mode = if cli.persistent_worker {
             lintrs::host::WorkerMode::Bazel

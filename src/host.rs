@@ -533,29 +533,50 @@ pub fn inline_comments() -> anyhow::Result<()> {
 }
 
 /// The `--inline-comments` transform as a function, for the in-process binding.
+/// Each entry may be a file path string (read from disk) or an object
+/// `{ filePath, text }` carrying in-memory buffer contents.
 pub fn inline_comments_json(input: &str) -> anyhow::Result<String> {
-    let paths: Vec<PathBuf> = serde_json::from_str(input)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Target {
+        Path(PathBuf),
+        #[serde(rename_all = "camelCase")]
+        Override {
+            file_path: PathBuf,
+            text: String,
+        },
+    }
+    let targets: Vec<Target> = serde_json::from_str(input)?;
     let pattern = regex::Regex::new(r"(?:/\*|#)\s*(?:eslint|globals?)\s")?;
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let chunk = paths.len().div_ceil(threads).max(1);
+    let chunk = targets.len().div_ceil(threads).max(1);
     let found = std::thread::scope(|scope| {
-        let workers: Vec<_> = paths
+        let workers: Vec<_> = targets
             .chunks(chunk)
-            .map(|paths| {
+            .map(|targets| {
                 let pattern = &pattern;
                 scope.spawn(move || {
                     let mut found = Vec::new();
-                    for path in paths {
-                        // Parallel runs scan every discovered file before
-                        // configs are evaluated, ignored ones included, so a
-                        // file that can't be read has no inline configuration
-                        // here: linting it (if configured) reports the error.
-                        // Decoded as Node's `readFileSync(path, "utf8")` does.
-                        let Ok(bytes) = std::fs::read(path) else {
-                            continue;
+                    for target in targets {
+                        let owned;
+                        let (path, raw_text): (&Path, &str) = match target {
+                            Target::Path(path) => {
+                                // Parallel runs scan every discovered file before
+                                // configs are evaluated, ignored ones included, so a
+                                // file that can't be read has no inline configuration
+                                // here: linting it (if configured) reports the error.
+                                // Decoded as Node's `readFileSync(path, "utf8")` does.
+                                let Ok(bytes) = std::fs::read(path) else {
+                                    continue;
+                                };
+                                owned = String::from_utf8_lossy(&bytes).into_owned();
+                                (path.as_path(), &owned)
+                            }
+                            Target::Override { file_path, text } => {
+                                (file_path.as_path(), text.as_str())
+                            }
                         };
-                        let text = String::from_utf8_lossy(&bytes);
-                        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                        let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
                         // A file that does not parse has no inline configuration.
                         if pattern.is_match(text)
                             && let Some(comments) = comments_json(path, text)?
@@ -938,7 +959,8 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
     }
     attach_native_binding(&mut command);
     #[cfg(unix)]
-    let _protocol = route_protocol_fd(&mut command).context("routing the worker protocol")?;
+    let _protocol = route_protocol_fd(&mut command, "LINTRS_WORKER_PROTOCOL_FD")
+        .context("routing the worker protocol")?;
     let status = command
         .stdin(Stdio::inherit())
         .status()
@@ -949,13 +971,55 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
     }
 }
 
-/// Gives the worker protocol its own descriptor: this process's stdout
-/// becomes the host's fd 3 (`LINTRS_WORKER_PROTOCOL_FD`), and the host's
-/// fd 1 goes to stderr, so child processes, native code or `fs.writeSync(1)`
-/// cannot interleave with responses. The returned descriptor must outlive
+/// Startup flags for `--lsp`.
+pub struct LspOptions<'a> {
+    pub config: Option<&'a Path>,
+    pub quiet: bool,
+    pub require_native: bool,
+    pub cache_dir: Option<&'a Path>,
+}
+
+/// `--lsp`: run as a Language Server Protocol (LSP) server over stdio.
+pub fn run_lsp(options: &LspOptions<'_>) -> anyhow::Result<bool> {
+    let LspOptions {
+        config,
+        quiet,
+        require_native,
+        cache_dir,
+    } = *options;
+    let mut command = host_command(config, cache_dir)?;
+    command.arg("--lsp");
+    if quiet {
+        command.arg("--quiet");
+    }
+    if require_native {
+        command.arg("--require-native");
+    }
+    attach_native_binding(&mut command);
+    #[cfg(unix)]
+    let _protocol = route_protocol_fd(&mut command, "LINTRS_LSP_PROTOCOL_FD")
+        .context("routing the LSP protocol")?;
+    let status = command
+        .stdin(Stdio::inherit())
+        .status()
+        .context("starting JavaScript rule runtime")?;
+    match status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => bail!("ESLint-compatible rule host failed: {status}"),
+    }
+}
+
+/// Gives a stdio protocol its own descriptor: this process's stdout becomes
+/// the host's fd 3 (advertised via `env_name`), and the host's fd 1 goes to
+/// stderr, so child processes, native code or `fs.writeSync(1)` cannot
+/// interleave with protocol frames. The returned descriptor must outlive
 /// the spawn.
 #[cfg(unix)]
-fn route_protocol_fd(command: &mut Command) -> std::io::Result<std::os::fd::OwnedFd> {
+fn route_protocol_fd(
+    command: &mut Command,
+    env_name: &str,
+) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::process::CommandExt;
 
@@ -972,7 +1036,7 @@ fn route_protocol_fd(command: &mut Command) -> std::io::Result<std::os::fd::Owne
     let raw = protocol.as_raw_fd();
     command
         .stdout(Stdio::from(stderr))
-        .env("LINTRS_WORKER_PROTOCOL_FD", PROTOCOL_FD.to_string());
+        .env(env_name, PROTOCOL_FD.to_string());
     // SAFETY: the hook only makes async-signal-safe calls on descriptors this
     // process owns until exec.
     unsafe {
@@ -1182,6 +1246,20 @@ mod tests {
         let found: Vec<serde_json::Value> = serde_json::from_str(&output).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["filePath"], jsx.to_str().unwrap());
+
+        let unsaved = dir.path().join("unsaved.ts");
+        let override_output = super::inline_comments_json(
+            &serde_json::json!([{
+                "filePath": unsaved,
+                "text": "/* eslint no-console: \"off\" */\nconsole.log(1);\n",
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let override_found: Vec<serde_json::Value> =
+            serde_json::from_str(&override_output).unwrap();
+        assert_eq!(override_found.len(), 1);
+        assert_eq!(override_found[0]["filePath"], unsaved.to_str().unwrap());
     }
 
     #[test]

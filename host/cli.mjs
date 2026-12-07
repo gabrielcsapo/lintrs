@@ -83,6 +83,7 @@ export async function runCli(options) {
     cacheDir,
     worker = false,
     persistentWorker = false,
+    lsp = false,
     workerMaxRss,
     paths = [],
   } = options;
@@ -100,6 +101,21 @@ export async function runCli(options) {
   const workerMode = worker || persistentWorker;
   if (worker && persistentWorker)
     throw new Error("--worker and --persistent_worker cannot be used together");
+  if (lsp && workerMode)
+    throw new Error(
+      "--lsp cannot be used with --worker or --persistent_worker",
+    );
+  if (
+    lsp &&
+    (paths.length > 0 ||
+      filesReport !== undefined ||
+      outputFile !== undefined ||
+      printConfig !== undefined ||
+      warmCache)
+  )
+    throw new Error(
+      "--lsp cannot be combined with file paths, --files-report, --output-file, --print-config, or --warm-cache",
+    );
   if (
     workerMode &&
     (paths.length > 0 ||
@@ -123,7 +139,7 @@ export async function runCli(options) {
       );
   }
   if (
-    (!workerMode && config === undefined) ||
+    (!workerMode && !lsp && config === undefined) ||
     process.env.LINTRS_BINARY === undefined
   ) {
     throw new Error(
@@ -131,6 +147,17 @@ export async function runCli(options) {
     );
   }
   const cache = configureCompileCache(cacheDir);
+
+  if (lsp) {
+    const { runLspServer } = await import("./lsp.mjs");
+    const exitCode = await runLspServer({
+      config,
+      quiet,
+      requireNative,
+    });
+    process.exitCode = exitCode;
+    return;
+  }
 
   if (workerMode) {
     const { runPersistentWorker } = await import("./persistent-worker.mjs");
@@ -334,6 +361,7 @@ export function hostOptions(argv) {
       "cache-dir": { type: "string" },
       worker: { type: "boolean", default: false },
       persistent_worker: { type: "boolean", default: false },
+      lsp: { type: "boolean", default: false },
       "worker-max-rss": { type: "string" },
     },
   });
@@ -351,6 +379,7 @@ export function hostOptions(argv) {
     cacheDir: values["cache-dir"],
     worker: values.worker,
     persistentWorker: values.persistent_worker,
+    lsp: values.lsp,
     workerMaxRss: values["worker-max-rss"],
     paths: positionals,
   };

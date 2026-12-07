@@ -327,10 +327,19 @@ function reportsEarlyErrors(config) {
 
 // ESLint's result for a file its parser rejects: the fatal parsing error and
 // nothing else, since no rule or directive applies.
-function parseFailure(filePath, config, rules, message, location = {}) {
+function parseFailure(
+  filePath,
+  config,
+  rules,
+  message,
+  location = {},
+  textOverride = undefined,
+) {
+  const raw =
+    textOverride !== undefined ? textOverride : readFileSync(filePath, "utf8");
   return {
     filePath,
-    text: readFileSync(filePath, "utf8").replace(/^\uFEFF/u, ""),
+    text: raw.replace(/^\uFEFF/u, ""),
     messages: [
       {
         ruleId: null,
@@ -350,7 +359,7 @@ function parseFailure(filePath, config, rules, message, location = {}) {
   };
 }
 
-export function discoverFiles(paths, configs) {
+export function discoverFiles(paths, configs, textOverrides) {
   const files = new Set();
   const visit = (path, stat = lstatSync(path)) => {
     if (stat.isSymbolicLink())
@@ -370,12 +379,23 @@ export function discoverFiles(paths, configs) {
       files.add(path);
     }
   };
-  for (const path of paths) visit(resolve(path));
+  for (const path of paths) {
+    const resolved = resolve(path);
+    if (textOverrides?.has(resolved)) {
+      if (/\.(?:[cm]?[jt]sx?|graphql)$/u.test(resolved)) files.add(resolved);
+      continue;
+    }
+    visit(resolved);
+  }
   return [...files].sort();
 }
 
-export function selectFiles(paths, configs, { allowEmpty = false } = {}) {
-  const files = discoverFiles(paths, configs).filter(
+export function selectFiles(
+  paths,
+  configs,
+  { allowEmpty = false, textOverrides } = {},
+) {
+  const files = discoverFiles(paths, configs, textOverrides).filter(
     file => configs.getConfig(file) !== undefined,
   );
   if (!allowEmpty && files.length === 0)
@@ -428,7 +448,15 @@ export async function runHost({
   sharedProjects,
   resolvedNativeLibraries,
   allowMultipleRegistrations = false,
+  textOverrides,
+  allowEmpty = false,
 }) {
+  const readSource = filePath => {
+    const raw = textOverrides?.has(filePath)
+      ? textOverrides.get(filePath)
+      : readFileSync(filePath, "utf8");
+    return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  };
   const profile = profiler();
   const loaded = loadedConfig ?? (await loadConfig(configPath));
   const {
@@ -468,8 +496,27 @@ export async function runHost({
     }
   } else {
     files =
-      profile?.phase("File configuration", () => selectFiles(paths, configs)) ??
-      selectFiles(paths, configs);
+      profile?.phase("File configuration", () =>
+        selectFiles(paths, configs, { allowEmpty, textOverrides }),
+      ) ?? selectFiles(paths, configs, { allowEmpty, textOverrides });
+    if (files.length === 0 && allowEmpty) {
+      if (finalizer !== undefined) {
+        return {
+          finalized: true,
+          hasIllFormedFix: false,
+          count: 0,
+          selectedCount: 0,
+          knownRules,
+          root,
+        };
+      }
+      return {
+        files: [],
+        selectedCount: 0,
+        knownRules,
+        root,
+      };
+    }
     resolveRules(
       loaded,
       files.map(file => configs.getConfig(file)),
@@ -477,9 +524,9 @@ export async function runHost({
     const overrides =
       inlineOverrides ??
       profile?.phase("Inline configuration", () =>
-        inlineConfigs(files, configs, rules),
+        inlineConfigs(files, configs, rules, undefined, textOverrides),
       ) ??
-      inlineConfigs(files, configs, rules);
+      inlineConfigs(files, configs, rules, undefined, textOverrides);
     if (overrides.size > 0)
       configs = {
         getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
@@ -1056,8 +1103,20 @@ export async function runHost({
 
       services ??= await (profile?.phaseAsync(
         "Type service initialization",
-        () => createTypeServices({ configs, files: scriptFiles, root }),
-      ) ?? createTypeServices({ configs, files: scriptFiles, root }));
+        () =>
+          createTypeServices({
+            configs,
+            files: scriptFiles,
+            root,
+            textOverrides,
+          }),
+      ) ??
+        createTypeServices({
+          configs,
+          files: scriptFiles,
+          root,
+          textOverrides,
+        }));
       // Files the project service cannot find get ESLint's fatal parsing error
       // and no rules, as typescript-eslint's parser fails on them.
       const unparsed = new Set();
@@ -1066,7 +1125,16 @@ export async function runHost({
         if (message === undefined) continue;
         unparsed.add(filePath);
         // No line or column, as in ESLint.
-        emit(parseFailure(filePath, fileConfigs.get(filePath), rules, message));
+        emit(
+          parseFailure(
+            filePath,
+            fileConfigs.get(filePath),
+            rules,
+            message,
+            {},
+            textOverrides?.get(filePath),
+          ),
+        );
       }
       if (unparsed.size > 0) {
         jsFiles = jsFiles.filter(file => !unparsed.has(file));
@@ -1151,6 +1219,7 @@ export async function runHost({
         rules,
         `Parsing error: ${message}`,
         { line, column },
+        textOverrides?.get(filePath),
       );
       lastFileBytes = failure.text.length;
       emit(failure);
@@ -1185,7 +1254,11 @@ export async function runHost({
       }
     }
     // The text the runtime decoded for the file's rules, if any ran.
-    const rawText = current.text ?? readFileSync(filePath, "utf8");
+    const rawText =
+      current.text ??
+      (textOverrides?.has(filePath)
+        ? textOverrides.get(filePath)
+        : readFileSync(filePath, "utf8"));
     const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
     lastFileBytes = text.length;
     const position = lazyPositions(text);
@@ -1306,7 +1379,7 @@ export async function runHost({
   const lintNativeOnly = filePath => {
     const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
     const cached = finalizeConfigFor(config);
-    const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
+    const text = readSource(filePath);
     const messages = nativeMessagesFor(
       filePath,
       config,
@@ -1411,7 +1484,16 @@ export async function runHost({
         for (const [file, config] of batchJs) {
           const message = services.projectServiceError?.(file, config);
           if (message !== undefined) {
-            emit(parseFailure(file, config, rules, message));
+            emit(
+              parseFailure(
+                file,
+                config,
+                rules,
+                message,
+                {},
+                textOverrides?.get(file),
+              ),
+            );
             fileConfigs.delete(file);
             // Counted in its project's files left, so release it here too.
             services?.finish?.(file);
@@ -1421,6 +1503,9 @@ export async function runHost({
           if (cached.hasJsRules) {
             parseJobs.push({
               path: file,
+              ...(textOverrides?.has(file)
+                ? { text: textOverrides.get(file) }
+                : {}),
               sourceType: cached.sourceType,
               earlyErrors: cached.earlyErrors,
             });
@@ -1544,6 +1629,9 @@ export async function runHost({
             );
             return {
               path,
+              ...(textOverrides?.has(path)
+                ? { text: textOverrides.get(path) }
+                : {}),
               sourceType: cached.sourceType,
               earlyErrors: cached.earlyErrors,
             };
@@ -1605,7 +1693,7 @@ export async function runHost({
     for (let start = 0; start < graphqlFiles.length; start += 32) {
       const batch = graphqlFiles.slice(start, start + 32).map(filePath => ({
         filePath,
-        text: readFileSync(filePath, "utf8").replace(/^\uFEFF/u, ""),
+        text: readSource(filePath),
       }));
       lintGraphQL.prepare(batch);
       for (const { filePath, text } of batch) {
@@ -1631,7 +1719,7 @@ export async function runHost({
     throw new Error(
       `Incomplete host run: ${lintedCount} of ${selectedCount} files`,
     );
-  if (!dynamic && lintedCount === 0)
+  if (!dynamic && !allowEmpty && lintedCount === 0)
     throw new Error("The compatibility host did not lint any configured files");
   if (finalizer !== undefined) {
     flushFinalizer();

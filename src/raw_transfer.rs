@@ -131,6 +131,9 @@ pub(crate) enum ModuleType {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Job {
     pub path: PathBuf,
+    /// Optional in-memory source text; when `None`, `path` is read from disk.
+    #[serde(default)]
+    pub text: Option<String>,
     /// `None` when the config sets none: oxc decides from the extension
     /// and the file's own `import`/`export`s.
     pub source_type: Option<ModuleType>,
@@ -300,7 +303,7 @@ impl Driver {
             // pools hold an allocator for every permit; on Windows the pool
             // may hold fewer, and `get` waits for one.
             let guard = pool.get();
-            let (index, path, module_type, early_errors) = {
+            let (index, path, text_override, module_type, early_errors) = {
                 let mut queue = lock(&self.queue);
                 if queue.closed || queue.next >= queue.jobs.len() {
                     let done = queue.closed || queue.input_closed;
@@ -315,8 +318,14 @@ impl Driver {
                 }
                 let index = queue.next;
                 queue.next += 1;
-                let job = &queue.jobs[index];
-                (index, job.path.clone(), job.source_type, job.early_errors)
+                let job = &mut queue.jobs[index];
+                (
+                    index,
+                    job.path.clone(),
+                    job.text.take(),
+                    job.source_type,
+                    job.early_errors,
+                )
             };
             // Tests: a panic outside `parse_into`, which nothing catches.
             #[cfg(test)]
@@ -326,7 +335,13 @@ impl Driver {
             );
             // A panic must still leave a result, or JS would wait on it forever.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                parse_into(&guard, &path, module_type, early_errors)
+                parse_into(
+                    &guard,
+                    &path,
+                    text_override.as_deref(),
+                    module_type,
+                    early_errors,
+                )
             }))
             .unwrap_or_else(|_| {
                 Err(Failure::Read(format!(
@@ -460,23 +475,31 @@ fn syntax_error(text: &str, diagnostics: &[OxcDiagnostic]) -> SyntaxError {
     }
 }
 
-/// Parses `path` into `allocator` and writes the raw-transfer metadata the
-/// runtime reads (offset of `Program`, tokens, TS/JSX/BOM flags).
+/// Parses `path` (or `text_override` when supplied) into `allocator` and
+/// writes the raw-transfer metadata the runtime reads (offset of `Program`,
+/// tokens, TS/JSX/BOM flags).
 fn parse_into(
     allocator: &Allocator,
     path: &Path,
+    text_override: Option<&str>,
     module_type: Option<ModuleType>,
     early_errors: bool,
 ) -> Result<(), Failure> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?;
+    let owned;
+    let text: &str = match text_override {
+        Some(text) => text,
+        None => {
+            owned = std::fs::read_to_string(path)
+                .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?;
+            &owned
+        }
+    };
     // ESLint parses the text without its BOM (`sourceCode.hasBOM` says
     // whether there was one), so a hashbang after a BOM still parses.
     let has_bom = text.starts_with(BOM);
     // The source text goes in first: the runtime expects it after every
     // other string in the buffer, and the allocator bumps downwards.
     let source_text: &str = allocator.alloc_str(&text[if has_bom { BOM.len() } else { 0 }..]);
-    drop(text);
     let mut source_type = SourceType::from_path(path)
         .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?;
     // As oxlint's loader: JS files parse with JSX enabled.
@@ -663,10 +686,34 @@ mod tests {
         std::fs::write(&path, source).unwrap();
         let pool = AllocatorPool::new_fixed_size(1);
         let allocator = pool.get();
-        match parse_into(&allocator, &path, module_type, early_errors) {
+        match parse_into(&allocator, &path, None, module_type, early_errors) {
             Ok(()) => None,
             Err(Failure::Syntax(error)) => Some(error),
             Err(Failure::Read(message)) => panic!("{message}"),
+        }
+    }
+
+    #[test]
+    fn parse_into_accepts_in_memory_text_without_reading_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let nonexistent = dir.path().join("unsaved.ts");
+        let pool = AllocatorPool::new_fixed_size(1);
+        let allocator = pool.get();
+        assert!(
+            parse_into(
+                &allocator,
+                &nonexistent,
+                Some("export const x = 1;\n"),
+                None,
+                false
+            )
+            .is_ok()
+        );
+        let err =
+            parse_into(&allocator, &nonexistent, Some("const = ;\n"), None, false).unwrap_err();
+        match err {
+            Failure::Syntax(syntax) => assert_eq!(syntax.line, 1),
+            Failure::Read(message) => panic!("unexpected read failure: {message}"),
         }
     }
 
@@ -738,6 +785,7 @@ mod tests {
             1,
             Job {
                 path: panicking,
+                text: None,
                 source_type: None,
                 early_errors: false,
             },
@@ -772,6 +820,7 @@ mod tests {
                 std::fs::write(&path, source).unwrap();
                 Job {
                     path,
+                    text: None,
                     source_type: None,
                     early_errors: false,
                 }
@@ -809,6 +858,7 @@ mod tests {
             3,
             Job {
                 path: dir.path().join("missing.ts"),
+                text: None,
                 source_type: None,
                 early_errors: false,
             },

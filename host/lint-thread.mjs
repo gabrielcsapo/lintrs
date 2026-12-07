@@ -255,6 +255,28 @@ async function lintRequest(request) {
   return results.some(item => item.errorCount > 0) ? 1 : 0;
 }
 
+async function lspLintRequest(request) {
+  const textOverrides =
+    request.textOverrides === undefined
+      ? undefined
+      : new Map(Object.entries(request.textOverrides));
+  let results = await lint({
+    configPath: request.config,
+    basePath: request.cwd,
+    paths: request.paths,
+    quiet: request.quiet ?? false,
+    requireNative: request.requireNative ?? false,
+    concurrency: "off",
+    directOutput: undefined,
+    keepSource: false,
+    allowMultipleRegistrations: true,
+    textOverrides,
+    allowEmpty: true,
+  });
+  if (request.quiet) results = results.filter(item => item.errorCount > 0);
+  return results;
+}
+
 function captureInto(chunks) {
   return function write(chunk, encoding, callback) {
     if (typeof encoding === "function") {
@@ -292,19 +314,28 @@ parentPort.on("message", async request => {
   process.stdout.write = captureInto(stdout);
   process.stderr.write = captureInto(stderr);
   let exitCode;
+  let results;
+  let errorMessage;
   try {
     resetProfiler();
-    exitCode = await lintRequest(request);
+    if (request.kind === "lspLint") {
+      results = await lspLintRequest(request);
+      exitCode = 0;
+    } else {
+      exitCode = await lintRequest(request);
+    }
   } catch (error) {
     // Ordinary request errors (no files selected, a missing path) keep the
     // thread; a config load failure has marked it broken.
-    process.stderr.write(`lintrs: ${formatErrorDetails(error)}\n`);
+    errorMessage = formatErrorDetails(error);
+    process.stderr.write(`lintrs: ${errorMessage}\n`);
     exitCode = 2;
   } finally {
     // One more turn, so rejections the request left unhandled count for it.
     await new Promise(resolveTurn => setImmediate(resolveTurn));
     if (state.failure !== undefined) {
-      process.stderr.write(`lintrs: ${formatErrorDetails(state.failure)}\n`);
+      errorMessage = formatErrorDetails(state.failure);
+      process.stderr.write(`lintrs: ${errorMessage}\n`);
       exitCode = 2;
       state.broken = true;
     }
@@ -317,6 +348,7 @@ parentPort.on("message", async request => {
     exitCode,
     stdout: stdout.join(""),
     stderr: stderr.join(""),
+    ...(request.kind === "lspLint" ? { results, error: errorMessage } : {}),
     retire: state.broken || registeredRuleSlots() > RULE_SLOT_LIMIT,
     inputs: inputs.splice(0),
   });

@@ -118,6 +118,15 @@ const CASES = [
   ["--persistent_worker", "-o", "report.json"],
   ["--worker-max-rss", "512"],
   ["--worker", "--worker-max-rss", "0"],
+  // LSP mode rejects incompatible flags and positional paths.
+  ["--lsp", "src"],
+  ["--lsp", "--worker"],
+  ["--lsp", "--persistent_worker"],
+  ["--lsp", "--print-config", "a.js"],
+  ["--lsp", "--warm-cache"],
+  ["--lsp", "--files-report", "report.json"],
+  ["--lsp", "--output-file", "report.json"],
+  ["--lsp", "--worker-max-rss", "512"],
   ["--help"],
   ["-h"],
   ["--version"],
@@ -286,6 +295,16 @@ process.stdout.write(JSON.stringify(hostOptions(process.argv.slice(2))));
           workerMaxRss: "512",
           concurrency: "2",
           maxConcurrency: "3",
+        },
+      ],
+      [["--lsp"], { lsp: true, worker: false, persistentWorker: false }],
+      [
+        ["--lsp", "-c", "custom.mjs", "--quiet", "--require-native"],
+        {
+          lsp: true,
+          config: "custom.mjs",
+          quiet: true,
+          requireNative: true,
         },
       ],
     ]) {

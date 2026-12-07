@@ -154,6 +154,7 @@ export async function createTypeServices({
   root,
   dynamic = false,
   sharedProjects,
+  textOverrides,
 }) {
   const projects = new Map();
   // Work-stealing threads: each project's count of files left in the whole
@@ -356,6 +357,14 @@ export async function createTypeServices({
             options: { projectReferences: parsed.projectReferences },
           },
         ],
+        ...(textOverrides !== undefined && textOverrides.size > 0
+          ? {
+              fileSystem: {
+                kind: "layer",
+                files: Object.fromEntries(textOverrides),
+              },
+            }
+          : {}),
       });
       projectTimings.push({
         path: projectName(projectPath),

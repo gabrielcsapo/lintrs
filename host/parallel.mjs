@@ -327,6 +327,8 @@ async function lintFiles(options) {
         loadedConfig: options.loadedConfig,
         inlineOverrides: options.inlineOverrides,
         allowMultipleRegistrations: options.allowMultipleRegistrations,
+        textOverrides: options.textOverrides,
+        allowEmpty: options.allowEmpty,
       }),
     );
   }
@@ -341,6 +343,8 @@ async function lintFiles(options) {
       finalizer,
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
+      textOverrides: options.textOverrides,
+      allowEmpty: options.allowEmpty,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -582,6 +586,8 @@ export async function lint({
   directOutput,
   keepSource: keepSourceOption,
   allowMultipleRegistrations = false,
+  textOverrides,
+  allowEmpty = false,
   onConfig,
 }) {
   const profile = profiler();
@@ -641,9 +647,13 @@ export async function lint({
     const { configs } = loadedConfig;
     warmRuntime(configs);
     const files =
-      profile?.phase("File discovery", () => discoverFiles(paths, configs)) ??
-      discoverFiles(paths, configs);
-    if (files.length === 0) throw new Error("No configured files selected");
+      profile?.phase("File discovery", () =>
+        discoverFiles(paths, configs, textOverrides),
+      ) ?? discoverFiles(paths, configs, textOverrides);
+    if (files.length === 0) {
+      if (allowEmpty) return [];
+      throw new Error("No configured files selected");
+    }
     const workers = workerCount(
       files.length,
       concurrency,
@@ -664,6 +674,8 @@ export async function lint({
         directOutput,
         keepSource: keepSourceOption,
         allowMultipleRegistrations,
+        textOverrides,
+        allowEmpty,
         loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
           scopeConfig(loadedConfig, files),
         ) ?? scopeConfig(loadedConfig, files)),
