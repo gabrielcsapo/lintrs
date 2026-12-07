@@ -37,6 +37,7 @@
   },
   "exports": {
     ".": "./host/cli.mjs",
+    "./config": "./host/deferred.mjs",
     "./native": "./host/native/index.mjs"
   },
   "homepage": "https://gabrielcsapo.github.io/lintrs/",

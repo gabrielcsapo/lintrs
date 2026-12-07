@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
 import { nativeBinding } from "./native/home.mjs";
-import { loadConfig } from "./config.mjs";
+import { loadConfig, materializeConfig } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { createNativeRulePreparer } from "./native/config.mjs";
 import { createNativeLibraryResolver } from "./native/resolve.mjs";
@@ -21,6 +21,7 @@ import {
   inlineConfigFromSource,
   inlineConfigs,
   inlineGlobalsForConfig,
+  scanInlineComments,
 } from "./inline-config.mjs";
 import { profiler } from "./profile.mjs";
 import { encodeIllFormedFixes } from "./results.mjs";
@@ -414,6 +415,41 @@ export async function runHost({
   resolvedNativeLibraries,
 }) {
   const profile = profiler();
+  const dynamic = nextBatch !== undefined;
+  let resolvedLoaded =
+    loadedConfig ??
+    (await loadConfig(configPath, undefined, { defer: !dynamic }));
+  if (resolvedLoaded.hasDeferred) {
+    if (dynamic) {
+      resolvedLoaded = await materializeConfig(resolvedLoaded);
+    } else {
+      const discovered = discoverFiles(paths, resolvedLoaded.configs);
+      resolvedLoaded = await materializeConfig(resolvedLoaded, discovered);
+      if (
+        resolvedLoaded.unloadedInScopeNamespaces?.size > 0 &&
+        inlineOverrides === undefined
+      ) {
+        const candidates = discovered.filter(file => {
+          const config = resolvedLoaded.configs.getConfig(file);
+          return config !== undefined && !config.linterOptions?.noInlineConfig;
+        });
+        const sources =
+          candidates.length > 0 ? scanInlineComments(candidates) : [];
+        const needed = [];
+        for (const id of collectInlineRuleIds(sources)) {
+          const slash = id.lastIndexOf("/");
+          if (slash === -1) continue;
+          const ns = id.slice(0, slash);
+          if (resolvedLoaded.unloadedInScopeNamespaces.has(ns)) needed.push(ns);
+        }
+        if (needed.length > 0) {
+          resolvedLoaded = await materializeConfig(resolvedLoaded, discovered, {
+            extraPluginNamespaces: [...new Set(needed)],
+          });
+        }
+      }
+    }
+  }
   const {
     configs: baseConfigs,
     ruleFilter,
@@ -421,13 +457,12 @@ export async function runHost({
     knownRules,
     root,
     lookupRule,
-  } = loadedConfig ?? (await loadConfig(configPath));
+  } = resolvedLoaded;
   // The rules this run owns: --quiet and the config's ruleFilter, applied
   // after inline configuration. Skipped rules are off in every config the
   // run sees, so nothing below checks --quiet for rule selection.
   const selectRule = ruleFilterFor({ quiet, ruleFilter });
   const filter = createConfigFilter(rules, selectRule);
-  const dynamic = nextBatch !== undefined;
   let configs = baseConfigs;
   let files = [];
   let inlineSourcesMap;

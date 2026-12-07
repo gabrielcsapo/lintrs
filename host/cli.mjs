@@ -57,19 +57,16 @@ async function main() {
     // ESLint's --print-config: the file's calculated config, serialized by
     // ESLint's own Config#toJSON; `undefined` for an ignored or unmatched file.
     const { loadConfig } = await import("./config.mjs");
+    const targetFile = resolve(values["print-config"]);
     // ESLint's CLI always adds an override config with `rules: {}`
     // (shared/translate-cli-options.js), so every printed config has `rules`.
     const { configs } = await loadConfig(values.config, undefined, {
       overrideConfig: [{ rules: {} }],
       basePath: process.cwd(),
+      files: [targetFile],
+      printConfig: true,
     });
-    console.log(
-      JSON.stringify(
-        configs.getConfig(resolve(values["print-config"])),
-        null,
-        "  ",
-      ),
-    );
+    console.log(JSON.stringify(configs.getConfig(targetFile), null, "  "));
     return;
   }
   const profile = profiler();

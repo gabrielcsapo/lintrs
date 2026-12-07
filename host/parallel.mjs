@@ -20,7 +20,7 @@ import {
   workerData,
 } from "node:worker_threads";
 
-import { loadConfig } from "./config.mjs";
+import { loadConfig, materializeConfig } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { checkRequireNative, discoverFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
@@ -51,6 +51,7 @@ function warmRuntime(configs) {
   }
 }
 import {
+  collectInlineRuleIds,
   inlineConfigFromSource,
   scanInlineComments,
 } from "./inline-config.mjs";
@@ -581,15 +582,45 @@ export async function lint({
       }
     }
 
-    const loadedConfig = await (profile?.phaseAsync("Configuration load", () =>
-      loadConfig(configPath, undefined, { basePath }),
-    ) ?? loadConfig(configPath, undefined, { basePath }));
-    const { configs } = loadedConfig;
-    warmRuntime(configs);
+    let loadedConfig = await (profile?.phaseAsync("Configuration load", () =>
+      loadConfig(configPath, undefined, { basePath, defer: true }),
+    ) ?? loadConfig(configPath, undefined, { basePath, defer: true }));
+    if (!loadedConfig.hasDeferred) warmRuntime(loadedConfig.configs);
     const files =
-      profile?.phase("File discovery", () => discoverFiles(paths, configs)) ??
-      discoverFiles(paths, configs);
+      profile?.phase("File discovery", () =>
+        discoverFiles(paths, loadedConfig.configs),
+      ) ?? discoverFiles(paths, loadedConfig.configs);
     if (files.length === 0) throw new Error("No configured files selected");
+    let extraPluginNamespaces;
+    if (loadedConfig.hasDeferred) {
+      loadedConfig = await (profile?.phaseAsync("Configuration load", () =>
+        materializeConfig(loadedConfig, files),
+      ) ?? materializeConfig(loadedConfig, files));
+      if (loadedConfig.unloadedInScopeNamespaces?.size > 0) {
+        const candidates = files.filter(file => {
+          const config = loadedConfig.configs.getConfig(file);
+          return config !== undefined && !config.linterOptions?.noInlineConfig;
+        });
+        const sources =
+          candidates.length > 0 ? scanInlineComments(candidates) : [];
+        const needed = [];
+        for (const id of collectInlineRuleIds(sources)) {
+          const slash = id.lastIndexOf("/");
+          if (slash === -1) continue;
+          const ns = id.slice(0, slash);
+          if (loadedConfig.unloadedInScopeNamespaces.has(ns)) needed.push(ns);
+        }
+        if (needed.length > 0) {
+          extraPluginNamespaces = [...new Set(needed)];
+          loadedConfig = await (profile?.phaseAsync("Configuration load", () =>
+            materializeConfig(loadedConfig, files, { extraPluginNamespaces }),
+          ) ??
+            materializeConfig(loadedConfig, files, { extraPluginNamespaces }));
+        }
+      }
+      warmRuntime(loadedConfig.configs);
+    }
+    const { configs } = loadedConfig;
     const workers = workerCount(files.length, concurrency);
     if (workers === 1) {
       // A cancelled worker's failure is its own: it must not stop the run.
@@ -743,6 +774,7 @@ export async function lint({
       sharedProjects,
       keepSource,
       resolvedNativeLibraries,
+      extraPluginNamespaces,
     };
     for (const item of running) item.worker.postMessage(work);
 
@@ -823,21 +855,34 @@ if (!isMainThread) {
     const workPromise = new Promise(resolve =>
       parentPort.once("message", resolve),
     );
-    const loaded = await (profile?.phaseAsync("Configuration load", () =>
+    let loaded = await (profile?.phaseAsync("Configuration load", () =>
       loadConfig(workerData.configPath, undefined, {
         basePath: workerData.basePath,
+        defer: true,
       }),
     ) ??
       loadConfig(workerData.configPath, undefined, {
         basePath: workerData.basePath,
+        defer: true,
       }));
-    warmRuntime(loaded.configs);
+    if (!loaded.hasDeferred) warmRuntime(loaded.configs);
     const work = await workPromise;
     claimsWork = work.mode !== "cancel";
     if (work.mode === "cancel") {
       parentPort.postMessage({ outcome: { cancelled: true } });
     } else {
       const { files, sizes, inlineSources, workers } = work;
+      if (loaded.hasDeferred) {
+        loaded = await (profile?.phaseAsync("Configuration load", () =>
+          materializeConfig(loaded, files, {
+            extraPluginNamespaces: work.extraPluginNamespaces,
+          }),
+        ) ??
+          materializeConfig(loaded, files, {
+            extraPluginNamespaces: work.extraPluginNamespaces,
+          }));
+        warmRuntime(loaded.configs);
+      }
       const scopedConfig = await (profile?.phaseAsync(
         "Configuration scoping",
         () => scopeConfig(loaded, files),

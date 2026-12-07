@@ -132,6 +132,7 @@ writeFileSync(
       homepage: "https://gabrielcsapo.github.io/lintrs/",
       bin: { lintrs: "bin/lintrs.js" },
       exports: {
+        "./config": "./host/deferred.mjs",
         "./native": "./host/native/index.mjs",
         "./package.json": "./package.json",
       },
