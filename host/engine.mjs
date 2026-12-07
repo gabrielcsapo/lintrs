@@ -23,15 +23,17 @@ import {
   inlineConfigFromSource,
   inlineConfigs,
   inlineGlobalsForConfig,
+  mayHaveInlineConfig,
+  scanInlineComments,
 } from "./inline-config.mjs";
 import { profiler } from "./profile.mjs";
 import { buildLintResult, createFixPredicate, runAutofixLoop } from "./fix.mjs";
 import { encodeIllFormedFixes, finalizeHost } from "./results.mjs";
-import { hostCommand } from "./host-command.mjs";
+import { hostCommand, useEngineBinding } from "./host-command.mjs";
 import { tracer } from "./trace.mjs";
 import { createTypeServices, isTypedConfig } from "./type-services.mjs";
 
-const FIX_BUFFER_ID_OFFSET = 64;
+// An autofix pass whose rules failed: the failure is already recorded.
 const PASS_FAILED = Symbol("lintrs autofix pass failed");
 
 const NativeWeakMap = WeakMap;
@@ -304,7 +306,9 @@ async function loadJsRuntime() {
       `${path} cannot parse for JavaScript rules; rebuild it with npm run build:native`,
     );
   const runtime = await import("../vendor/oxlint-runtime/runtime.js");
-  const { oxc, constants } = JSON.parse(binding.rawTransferLayout());
+  const { oxc, constants, parserBuffers } = JSON.parse(
+    binding.rawTransferLayout(),
+  );
   const mismatched = Object.entries(constants)
     .filter(([name, value]) => runtime[name] !== value)
     .map(([name, value]) => `${name} ${value} != ${runtime[name]}`);
@@ -313,7 +317,10 @@ async function loadJsRuntime() {
       `${path} (oxc ${oxc}) lays out ASTs differently than the vendored ` +
         `oxlint runtime reads them: ${mismatched.join(", ")}`,
     );
-  jsRuntime = { binding, runtime };
+  // Helper modes (finalizing, inline comments) then run in this process
+  // too: forking once a parser holds raw-transfer buffers fails on Linux.
+  useEngineBinding(binding);
+  jsRuntime = { binding, runtime, parserBuffers };
   return jsRuntime;
 }
 
@@ -329,12 +336,16 @@ function reportsEarlyErrors(config) {
   );
 }
 
+function withoutBOM(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 // ESLint's result for a file its parser rejects: the fatal parsing error and
-// nothing else, since no rule or directive applies.
-function parseFailure(filePath, config, rules, message, location = {}) {
+// nothing else, since no rule or directive applies. `text` is the file's.
+function parseFailure(filePath, text, config, rules, message, location = {}) {
   return {
     filePath,
-    text: readFileSync(filePath, "utf8").replace(/^\uFEFF/u, ""),
+    text: withoutBOM(text),
     messages: [
       {
         ruleId: null,
@@ -354,7 +365,9 @@ function parseFailure(filePath, config, rules, message, location = {}) {
   };
 }
 
-export function discoverFiles(paths, configs) {
+/** The lintable files under `paths`. A path `textOverrides` has text for is
+ * linted from that text, so it need not exist on disk (an unsaved buffer). */
+export function discoverFiles(paths, configs, textOverrides) {
   const files = new Set();
   const visit = (path, stat = lstatSync(path)) => {
     if (stat.isSymbolicLink())
@@ -374,12 +387,21 @@ export function discoverFiles(paths, configs) {
       files.add(path);
     }
   };
-  for (const path of paths) visit(resolve(path));
+  for (const path of paths) {
+    const resolved = resolve(path);
+    if (textOverrides?.has(resolved)) {
+      if (/\.(?:[cm]?[jt]sx?|graphql)$/u.test(resolved)) files.add(resolved);
+    } else visit(resolved);
+  }
   return [...files].sort();
 }
 
-export function selectFiles(paths, configs, { allowEmpty = false } = {}) {
-  const files = discoverFiles(paths, configs).filter(
+export function selectFiles(
+  paths,
+  configs,
+  { allowEmpty = false, textOverrides } = {},
+) {
+  const files = discoverFiles(paths, configs, textOverrides).filter(
     file => configs.getConfig(file) !== undefined,
   );
   if (!allowEmpty && files.length === 0)
@@ -435,8 +457,19 @@ export async function runHost({
   sharedProjects,
   resolvedNativeLibraries,
   allowMultipleRegistrations = false,
+  textOverrides,
+  allowEmpty = false,
 }) {
   const isFixing = Boolean(fix || fixDryRun);
+  // The text of every file the caller holds in memory (an editor's unsaved
+  // buffer), by absolute path: it is linted instead of the file on disk, by
+  // the parser, inline configuration, type information and every other
+  // reader of the file. An autofix pass sets its file's text here too.
+  const sources =
+    isFixing || textOverrides?.size > 0 ? new Map(textOverrides) : undefined;
+  // A file's text as linted, with any BOM.
+  const readSource = filePath =>
+    sources?.get(filePath) ?? readFileSync(filePath, "utf8");
   const profile = profiler();
   const loaded = loadedConfig ?? (await loadConfig(configPath));
   const {
@@ -475,9 +508,21 @@ export async function runHost({
       }
     }
   } else {
-    files =
-      profile?.phase("File configuration", () => selectFiles(paths, configs)) ??
-      selectFiles(paths, configs);
+    const select = () =>
+      selectFiles(paths, configs, { allowEmpty, textOverrides: sources });
+    files = profile?.phase("File configuration", select) ?? select();
+    // `allowEmpty`: an ignored file (an editor's) lints to no results.
+    if (files.length === 0)
+      return finalizer === undefined
+        ? { files: [], selectedCount: 0, knownRules, root }
+        : {
+            finalized: true,
+            hasIllFormedFix: false,
+            count: 0,
+            selectedCount: 0,
+            knownRules,
+            root,
+          };
     resolveRules(
       loaded,
       files.map(file => configs.getConfig(file)),
@@ -485,9 +530,9 @@ export async function runHost({
     const overrides =
       inlineOverrides ??
       profile?.phase("Inline configuration", () =>
-        inlineConfigs(files, configs, rules),
+        inlineConfigs(files, configs, rules, undefined, sources),
       ) ??
-      inlineConfigs(files, configs, rules);
+      inlineConfigs(files, configs, rules, undefined, sources);
     if (overrides.size > 0)
       configs = {
         getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
@@ -562,48 +607,39 @@ export async function runHost({
         getRule: id => rules.get(id) ?? lookupRule?.(id),
       })
     : false;
-  const finalizeSingleEntry = (config, entry, textWithoutBom) => {
-    if (entry.parseFailed) {
-      return buildLintResult({
-        filePath: entry.filePath,
-        text: textWithoutBom,
-        messages: entry.messages,
-        usedDeprecatedRules: entry.usedDeprecatedRules,
-        keepSource,
-      });
-    }
-    const isGraphQL = entry.filePath.endsWith(".graphql");
-    const prefixes = isGraphQL ? [] : (entry.directivePrefixes ?? []);
+  // A file's result as finalizing it in Rust gives, for an autofix pass:
+  // directives applied, messages in ESLint's order. Without directive
+  // comments it is built here, sorted as `finalize_file` sorts.
+  const finalizeOne = (config, entry) => {
+    if (entry.messages.length > 1) entry.messages.sort(compareMessages);
+    const prefixes = entry.filePath.endsWith(".graphql")
+      ? []
+      : (entry.directivePrefixes ?? []);
     if (
+      entry.parseFailed ||
       entry.skipComments === true ||
-      !textMayHaveDirectives(textWithoutBom, prefixes)
+      !textMayHaveDirectives(entry.text, prefixes)
     ) {
-      const hasSuppressed = entry.messages.some(
+      const suppressedMessages = entry.messages.filter(
         message => message.suppressions !== undefined,
       );
-      const messages = hasSuppressed
-        ? entry.messages.filter(message => message.suppressions === undefined)
-        : entry.messages;
-      const suppressedMessages = hasSuppressed
-        ? entry.messages.filter(message => message.suppressions !== undefined)
-        : [];
       return buildLintResult({
         filePath: entry.filePath,
-        text: textWithoutBom,
-        messages,
+        text: entry.text,
+        messages:
+          suppressedMessages.length === 0
+            ? entry.messages
+            : entry.messages.filter(
+                message => message.suppressions === undefined,
+              ),
         suppressedMessages,
         usedDeprecatedRules: entry.usedDeprecatedRules,
         keepSource,
       });
     }
-    const fullEntry = { ...entry, text: textWithoutBom };
-    directiveRulesFor(fullEntry, config);
-    const [finalized] = finalizeHost({
-      files: [fullEntry],
-      knownRules,
-      root,
-    });
-    return finalized;
+    directiveRulesFor(entry, config);
+    // In process (see loadJsRuntime): a parser may hold its buffers.
+    return finalizeHost({ files: [entry], knownRules, root })[0];
   };
   const emitFor = (config, entry) => {
     directiveRulesFor(entry, config);
@@ -1096,6 +1132,7 @@ export async function runHost({
           root,
         });
       }
+      if (isFixing && jsRuleSlots.length > 0) await initJsRuntime();
     } else {
       // Files whose enabled rules are all native skip the JS plugin runtime
       // entirely; they are linted through the native session after it.
@@ -1113,10 +1150,17 @@ export async function runHost({
       if (nativeRules.size > 0)
         for (const file of scriptFiles) nativeSpecsFor(fileConfigs.get(file));
 
+      const typeServices = () =>
+        createTypeServices({
+          configs,
+          files: scriptFiles,
+          root,
+          textOverrides,
+        });
       services ??= await (profile?.phaseAsync(
         "Type service initialization",
-        () => createTypeServices({ configs, files: scriptFiles, root }),
-      ) ?? createTypeServices({ configs, files: scriptFiles, root }));
+        typeServices,
+      ) ?? typeServices());
       // Files the project service cannot find get ESLint's fatal parsing error
       // and no rules, as typescript-eslint's parser fails on them.
       const unparsed = new Set();
@@ -1126,21 +1170,27 @@ export async function runHost({
         unparsed.add(filePath);
         // No line or column, as in ESLint.
         const fileConfig = fileConfigs.get(filePath);
-        const failure = parseFailure(filePath, fileConfig, rules, message);
-        emit(
-          isFixing
-            ? finalizeSingleEntry(fileConfig, failure, failure.text)
-            : failure,
+        const failure = parseFailure(
+          filePath,
+          readSource(filePath),
+          fileConfig,
+          rules,
+          message,
         );
+        emit(isFixing ? finalizeOne(fileConfig, failure) : failure);
       }
       if (unparsed.size > 0) {
         jsFiles = jsFiles.filter(file => !unparsed.has(file));
         nativeOnlyFiles = nativeOnlyFiles.filter(file => !unparsed.has(file));
       }
       // JavaScript rules run in oxlint's JS plugin runtime, on ASTs that lintrs's
-      // Rust parses into the runtime's raw-transfer buffers.
-      if (jsFiles.length > 0) await initJsRuntime();
+      // Rust parses into the runtime's raw-transfer buffers. An autofix pass
+      // may enable them (inline configuration) on any file.
+      if (jsFiles.length > 0 || (isFixing && jsRuleSlots.length > 0))
+        await initJsRuntime();
     }
+    // Autofix passes finalize as they go: through the binding, in process.
+    if (isFixing && !runtimeReady) await loadJsRuntime().catch(() => {});
   } catch (error) {
     closeServices();
     throw error;
@@ -1200,76 +1250,35 @@ export async function runHost({
     }
     return entry;
   };
-  let fixParser;
-  const parseInMemory = (filePath, text, cached) => {
-    const job = JSON.stringify([
-      {
-        path: filePath,
-        text,
-        sourceType: cached.sourceType,
-        earlyErrors: cached.earlyErrors,
-      },
-    ]);
-    if (fixParser === undefined && typeof binding.rawParseStream === "function")
-      fixParser = binding.rawParseStream();
-    if (fixParser !== undefined) {
-      fixParser.push(job);
-      return fixParser.next();
-    }
-    const oneShot = binding.rawParse(job);
-    try {
-      return oneShot.next();
-    } finally {
-      oneShot.close();
-    }
-  };
-  const lintJsPass = (
-    filePath,
-    config,
-    cached,
-    parsed,
-    bufferIdOffset = 0,
-    textOverride = undefined,
-  ) => {
+  // Whether the text `lintJsPass` last linted started with a BOM.
+  let lastHasBOM = false;
+  // Lints one parsed file with its JavaScript (and native) rules; returns
+  // its entry for finalizing, with the whole text, or `undefined` after
+  // recording a rule failure. `parsed` is `[bufferId, buffer]`, or the
+  // file's parsing error as JSON; `bufferIdOffset` keeps the autofix
+  // parser's buffers apart from the pipeline's in the runtime's cache.
+  const lintJsPass = (filePath, config, parsed, bufferIdOffset = 0) => {
+    const cached = runtimeConfigFor(config);
     if (typeof parsed === "string") {
+      // ESLint reports a file its parser rejects and lints the rest.
       const { message, line, column } = JSON.parse(parsed);
-      const rawText = textOverride ?? readFileSync(filePath, "utf8");
-      const textWithoutBom =
-        rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
-      return {
-        failed: false,
+      const rawText = readSource(filePath);
+      lastHasBOM = rawText.charCodeAt(0) === 0xfeff;
+      return parseFailure(
+        filePath,
         rawText,
-        textWithoutBom,
-        entry: {
-          filePath,
-          text: textWithoutBom,
-          messages: [
-            {
-              ruleId: null,
-              severity: 2,
-              message: `Parsing error: ${message}`,
-              line,
-              column,
-              nodeType: null,
-              fatal: true,
-            },
-          ],
-          usedDeprecatedRules: cached.usedDeprecatedRules,
-          noInlineConfig: false,
-          reportUnusedDisableDirectives: 0,
-          reportUnusedInlineConfigs: 0,
-          skippedRules: [],
-          parseFailed: true,
-        },
-      };
+        config,
+        rules,
+        `Parsing error: ${message}`,
+        { line, column },
+      );
     }
-    const [rawBufferId, buffer] = parsed;
-    const bufferId = rawBufferId + bufferIdOffset;
+    const [bufferId, buffer] = parsed;
     current = { config, cached, filePath, reports: [] };
     try {
       const result = runtime.lintFile(
         filePath,
-        bufferId,
+        bufferId + bufferIdOffset,
         buffer,
         cached.enabled,
         cached.optionsIds,
@@ -1283,7 +1292,7 @@ export async function runHost({
         const response = JSON.parse(result);
         if (response.Failure !== undefined) {
           failures.push(new Error(`${filePath}: ${response.Failure.message}`));
-          return { failed: true };
+          return undefined;
         }
         const { diagnostics } = response.Success;
         if (diagnostics.length !== current.reports.length) {
@@ -1291,17 +1300,14 @@ export async function runHost({
         }
         current.diagnostics = diagnostics;
       }
-      // The text the runtime decoded for the file's rules, if any ran.
-      const rawText =
-        textOverride !== undefined
-          ? textOverride
-          : current.text !== undefined
-            ? current.hasBOM
-              ? `\uFEFF${current.text}`
-              : current.text
-            : readFileSync(filePath, "utf8");
-      const text =
-        rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+      // The text the runtime decoded for the file's rules (without its
+      // BOM), if any ran.
+      let text = current.text;
+      if (text === undefined) {
+        text = readSource(filePath);
+        lastHasBOM = text.charCodeAt(0) === 0xfeff;
+        if (lastHasBOM) text = text.slice(1);
+      } else lastHasBOM = current.hasBOM;
       const position = lazyPositions(text);
       const nativeMessages =
         nativeRules.size === 0
@@ -1360,31 +1366,196 @@ export async function runHost({
       if (nativeMessages !== undefined && nativeMessages.length > 0)
         messages.push(...nativeMessages);
       if (messages.length > 1) messages.sort(compareMessages);
-      const skipComments = current.hasDirectiveComments === false;
       return {
-        failed: false,
-        rawText,
-        textWithoutBom: text,
-        entry: {
-          filePath,
-          text: skipComments
-            ? keepSource && messages.length > 0
-              ? text
-              : ""
-            : finalizeText(text, messages, cached.prefixes, keepSource),
-          messages,
-          usedDeprecatedRules: cached.usedDeprecatedRules,
-          noInlineConfig: cached.noInlineConfig,
-          handledInlineGlobals: cached.handledInlineGlobals,
-          reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-          reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-          skippedRules: cached.skippedRules,
-          directivePrefixes: cached.prefixes,
-          ...(skipComments ? { skipComments: true } : {}),
-        },
+        filePath,
+        text,
+        messages,
+        usedDeprecatedRules: cached.usedDeprecatedRules,
+        noInlineConfig: cached.noInlineConfig,
+        handledInlineGlobals: cached.handledInlineGlobals,
+        reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+        reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+        skippedRules: cached.skippedRules,
+        directivePrefixes: cached.prefixes,
+        ...(current.hasDirectiveComments === false
+          ? { skipComments: true }
+          : {}),
       };
     } finally {
       current = undefined;
+    }
+  };
+  // Lints a file none of whose enabled rules needs the JavaScript runtime.
+  const nativeOnlyEntry = (filePath, config, text) => {
+    const cached = finalizeConfigFor(config);
+    const messages = nativeMessagesFor(
+      filePath,
+      config,
+      lazyPositions(text),
+      true,
+    );
+    if (messages.length > 1) messages.sort(compareMessages);
+    return {
+      filePath,
+      text,
+      messages,
+      usedDeprecatedRules: cached.usedDeprecatedRules,
+      noInlineConfig: cached.noInlineConfig,
+      handledInlineGlobals: cached.handledInlineGlobals,
+      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      skippedRules: cached.skippedRules,
+      directivePrefixes: cached.prefixes,
+    };
+  };
+  let graphQLHost;
+  const lintGraphQL = () => (graphQLHost ??= createGraphQLHost(root));
+  const graphQLEntry = (filePath, config, text) => {
+    if (config.processor !== undefined)
+      throw new Error(`GraphQL processors are unsupported: ${filePath}`);
+    const cached = reportConfigFor(config);
+    return {
+      filePath,
+      text,
+      messages: lintGraphQL()({ filePath, text, config, rules }),
+      usedDeprecatedRules: cached.usedDeprecatedRules,
+      noInlineConfig: cached.noInlineConfig,
+      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      skippedRules: cached.skippedRules,
+    };
+  };
+  // Sends a linted entry to finalizing with only the text finalizing reads
+  // (src/host.rs): its comments for directives, and `source` when kept.
+  const emitLinted = (config, entry) => {
+    entry.text = entry.skipComments
+      ? keepSource && entry.messages.length > 0
+        ? entry.text
+        : ""
+      : finalizeText(
+          entry.text,
+          entry.messages,
+          entry.directivePrefixes,
+          keepSource,
+        );
+    emitFor(config, entry);
+  };
+
+  // Autofix (--fix, --fix-dry-run). Each later pass parses its text with a
+  // parser of its own, so the pipeline's parser keeps the files it parsed
+  // ahead. That parser's buffer ids also start at 0; the runtime caches
+  // buffers by id, so its ids are offset past every id a pipeline parser's
+  // pool can hand out (src/raw_transfer.rs PARSER_BUFFERS).
+  let fixParser;
+  const parseSource = (filePath, cached) => {
+    const { parserBuffers } = jsRuntime;
+    if (!Number.isSafeInteger(parserBuffers) || parserBuffers < 1)
+      throw new Error(
+        "The native binding does not report its parser buffers; rebuild it with npm run build:native",
+      );
+    const job = JSON.stringify([
+      {
+        path: filePath,
+        text: readSource(filePath),
+        sourceType: cached.sourceType,
+        earlyErrors: cached.earlyErrors,
+      },
+    ]);
+    let parsed;
+    if (typeof binding.rawParseStream === "function") {
+      fixParser ??= binding.rawParseStream();
+      fixParser.push(job);
+      parsed = fixParser.next();
+    } else {
+      const oneShot = binding.rawParse(job);
+      try {
+        parsed = oneShot.next();
+      } finally {
+        oneShot.close();
+      }
+    }
+    if (typeof parsed !== "string" && parsed[0] >= parserBuffers)
+      throw new Error(`Parser buffer ${parsed[0]} is out of range`);
+    return { parsed, offset: parserBuffers };
+  };
+  // A file's config for text it holds now: its base config with the inline
+  // configuration this text has, as ESLint reads it again on every pass.
+  const configForText = (filePath, text) => {
+    const base = baseConfigs.getConfig(filePath);
+    let config = base;
+    if (!base.linterOptions?.noInlineConfig && mayHaveInlineConfig(text)) {
+      const [source] = scanInlineComments([filePath], sources);
+      if (source !== undefined)
+        config = inlineConfigFromSource(source, base, rules) ?? base;
+    }
+    return filter(config);
+  };
+  // Lints `filePath` again with `rawText` (BOM included) as its text, for
+  // an autofix pass after the first: everything that reads the file reads
+  // this text, and its result comes back finalized.
+  const lintAgain = (filePath, rawText) => {
+    sources.set(filePath, rawText);
+    const config = configForText(filePath, rawText);
+    if (filePath.endsWith(".graphql")) {
+      const text = withoutBOM(rawText);
+      lintGraphQL().prepare([{ filePath, text }]);
+      return finalizeOne(config, graphQLEntry(filePath, config, text));
+    }
+    if (config.processor !== undefined)
+      throw new Error(
+        `Processors are not implemented by the compatibility host: ${filePath}`,
+      );
+    services?.updateFile?.(filePath, rawText, config);
+    const cached = cachedConfig(config);
+    if (!cached.hasJsRules || !runtimeReady)
+      return finalizeOne(
+        config,
+        nativeOnlyEntry(filePath, config, withoutBOM(rawText)),
+      );
+    const { parsed, offset } = parseSource(filePath, cached);
+    const entry = lintJsPass(filePath, config, parsed, offset);
+    if (entry === undefined) throw PASS_FAILED;
+    return finalizeOne(config, entry);
+  };
+  // ESLint's verifyAndFix (lib/linter/linter.js) for one file whose first
+  // pass the pipeline linted from `rawText` (`first`, finalized): each later
+  // pass lints the previous pass's output as the file's text, until no fix
+  // applies, the text cycles, or ten passes ran. The result carries the
+  // fixed text as `output` when any fix applied.
+  const autofix = (filePath, rawText, first) => {
+    const saved = sources.get(filePath);
+    try {
+      return runAutofixLoop({
+        initialText: rawText,
+        shouldFix,
+        keepSource,
+        lintPass: (text, pass) =>
+          pass === 1 ? first : lintAgain(filePath, text),
+      });
+    } finally {
+      if (saved === undefined) sources.delete(filePath);
+      else sources.set(filePath, saved);
+    }
+  };
+  // Emits a file's result, after the autofix passes when fixing; returns
+  // false when a rule failed (and the failure is recorded).
+  const emitResult = (filePath, config, entry, hasBOM, plain) => {
+    if (!isFixing) {
+      plain(config, entry);
+      return true;
+    }
+    try {
+      emit(
+        autofix(
+          filePath,
+          hasBOM ? `\uFEFF${entry.text}` : entry.text,
+          finalizeOne(config, entry),
+        ),
+      );
+      return true;
+    } catch (error) {
+      if (error === PASS_FAILED) return false;
+      throw error;
     }
   };
   // `parsed` is `[bufferId, buffer]`, or the file's parsing error as JSON.
@@ -1394,78 +1565,17 @@ export async function runHost({
       throw new Error(
         `Processors are not implemented by the compatibility host: ${filePath}`,
       );
-    const cached = runtimeConfigFor(config);
-    if (!isFixing) {
-      if (typeof parsed === "string") {
-        // ESLint reports a file its parser rejects and lints the rest.
-        const { message, line, column } = JSON.parse(parsed);
-        const failure = parseFailure(
-          filePath,
-          config,
-          rules,
-          `Parsing error: ${message}`,
-          { line, column },
-        );
-        lastFileBytes = failure.text.length;
-        emit(failure);
-        services?.finish?.(filePath);
-        return;
-      }
-      const pass = lintJsPass(filePath, config, cached, parsed);
-      if (!pass.failed) {
-        lastFileBytes = pass.textWithoutBom.length;
-        emitFor(config, pass.entry);
-      }
-      services?.finish?.(filePath);
-      return;
-    }
     try {
-      const firstPass = lintJsPass(filePath, config, cached, parsed);
-      if (firstPass.failed) return;
-      lastFileBytes = firstPass.textWithoutBom.length;
-      if (firstPass.entry.parseFailed) {
-        emit(
-          finalizeSingleEntry(
-            config,
-            firstPass.entry,
-            firstPass.textWithoutBom,
-          ),
-        );
-        return;
-      }
-      const finalResult = runAutofixLoop({
-        initialText: firstPass.rawText,
-        shouldFix,
-        keepSource,
-        lintPass: (passText, passNumber) => {
-          if (passNumber === 1) {
-            return finalizeSingleEntry(
-              config,
-              firstPass.entry,
-              firstPass.textWithoutBom,
-            );
-          }
-          services?.updateFile?.(filePath, passText, config);
-          const reparsed = parseInMemory(filePath, passText, cached);
-          const nextPass = lintJsPass(
-            filePath,
-            config,
-            cached,
-            reparsed,
-            FIX_BUFFER_ID_OFFSET,
-            passText,
-          );
-          if (nextPass.failed) throw PASS_FAILED;
-          return finalizeSingleEntry(
-            config,
-            nextPass.entry,
-            nextPass.textWithoutBom,
-          );
-        },
-      });
-      emit(finalResult);
-    } catch (error) {
-      if (error !== PASS_FAILED) throw error;
+      const entry = lintJsPass(filePath, config, parsed);
+      if (entry === undefined) return;
+      lastFileBytes = entry.text.length;
+      emitResult(
+        filePath,
+        config,
+        entry,
+        lastHasBOM,
+        entry.parseFailed === true ? (_, failure) => emit(failure) : emitLinted,
+      );
     } finally {
       services?.finish?.(filePath);
     }
@@ -1511,71 +1621,16 @@ export async function runHost({
   let aborted = false;
   const lintNativeOnly = filePath => {
     const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
-    const cached = finalizeConfigFor(config);
-    if (!isFixing) {
-      const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
-      const messages = nativeMessagesFor(
+    try {
+      const rawText = readSource(filePath);
+      const hasBOM = rawText.charCodeAt(0) === 0xfeff;
+      emitResult(
         filePath,
         config,
-        lazyPositions(text),
-        true,
+        nativeOnlyEntry(filePath, config, hasBOM ? rawText.slice(1) : rawText),
+        hasBOM,
+        emitLinted,
       );
-      messages.sort((a, b) => a.line - b.line || a.column - b.column);
-      emitFor(config, {
-        filePath,
-        text: finalizeText(text, messages, cached.prefixes, keepSource),
-        messages,
-        usedDeprecatedRules: cached.usedDeprecatedRules,
-        noInlineConfig: cached.noInlineConfig,
-        handledInlineGlobals: cached.handledInlineGlobals,
-        reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-        reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-        skippedRules: cached.skippedRules,
-        directivePrefixes: cached.prefixes,
-      });
-      services?.finish?.(filePath);
-      if (dynamic) fileConfigs.delete(filePath);
-      return;
-    }
-    try {
-      const initialText = readFileSync(filePath, "utf8");
-      const finalResult = runAutofixLoop({
-        initialText,
-        shouldFix,
-        keepSource,
-        lintPass: (passText, passNumber) => {
-          if (passNumber > 1) {
-            services?.updateFile?.(filePath, passText, config);
-          }
-          const textWithoutBom =
-            passText.charCodeAt(0) === 0xfeff ? passText.slice(1) : passText;
-          const messages = nativeMessagesFor(
-            filePath,
-            config,
-            lazyPositions(textWithoutBom),
-            true,
-          );
-          if (messages.length > 1) messages.sort(compareMessages);
-          return finalizeSingleEntry(
-            config,
-            {
-              filePath,
-              text: textWithoutBom,
-              messages,
-              usedDeprecatedRules: cached.usedDeprecatedRules,
-              noInlineConfig: cached.noInlineConfig,
-              handledInlineGlobals: cached.handledInlineGlobals,
-              reportUnusedDisableDirectives:
-                cached.reportUnusedDisableDirectives,
-              reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-              skippedRules: cached.skippedRules,
-              directivePrefixes: cached.prefixes,
-            },
-            textWithoutBom,
-          );
-        },
-      });
-      emit(finalResult);
     } finally {
       services?.finish?.(filePath);
       if (dynamic) fileConfigs.delete(filePath);
@@ -1586,22 +1641,18 @@ export async function runHost({
       const ensureTypedServices = async () => {
         if (typedServicesReady) return;
         typedServicesReady = true;
-        services = await (profile?.phaseAsync(
-          "Type service initialization",
-          () =>
-            createTypeServices({
-              configs: baseConfigs,
-              root,
-              dynamic: true,
-              sharedProjects,
-            }),
-        ) ??
+        const typeServices = () =>
           createTypeServices({
             configs: baseConfigs,
             root,
             dynamic: true,
             sharedProjects,
-          }));
+            textOverrides,
+          });
+        services = await (profile?.phaseAsync(
+          "Type service initialization",
+          typeServices,
+        ) ?? typeServices());
       };
       // Decide before the first file is parsed: creating type services can
       // fork (emitting the tsrs SDK, or a type server without the in-process
@@ -1663,12 +1714,14 @@ export async function runHost({
         for (const [file, config] of batchJs) {
           const message = services.projectServiceError?.(file, config);
           if (message !== undefined) {
-            const failure = parseFailure(file, config, rules, message);
-            emit(
-              isFixing
-                ? finalizeSingleEntry(config, failure, failure.text)
-                : failure,
+            const failure = parseFailure(
+              file,
+              readSource(file),
+              config,
+              rules,
+              message,
             );
+            emit(isFixing ? finalizeOne(config, failure) : failure);
             fileConfigs.delete(file);
             // Counted in its project's files left, so release it here too.
             services?.finish?.(file);
@@ -1676,8 +1729,10 @@ export async function runHost({
           }
           const cached = cachedConfig(config);
           if (cached.hasJsRules) {
+            const text = sources?.get(file);
             parseJobs.push({
               path: file,
+              ...(text === undefined ? {} : { text }),
               sourceType: cached.sourceType,
               earlyErrors: cached.earlyErrors,
             });
@@ -1799,8 +1854,10 @@ export async function runHost({
             const cached = cachedConfig(
               fileConfigs.get(path) ?? configs.getConfig(path),
             );
+            const text = sources?.get(path);
             return {
               path,
+              ...(text === undefined ? {} : { text }),
               sourceType: cached.sourceType,
               earlyErrors: cached.earlyErrors,
             };
@@ -1830,6 +1887,7 @@ export async function runHost({
     // told otherwise.
     parser?.close();
     fixParser?.close();
+    fixParser = undefined;
     if (runtime !== undefined) runtime.buffers.length = 0;
   }
   if (failures.length > 0) {
@@ -1851,87 +1909,54 @@ export async function runHost({
       root,
     };
   }
+  // An autofix pass of a native-only file may turn JavaScript rules on.
+  if (isFixing) activeRules = slotWrappedRules;
   try {
     for (const filePath of nativeOnlyFiles) {
       lintNativeOnly(filePath);
     }
   } finally {
     closeServices();
+    if (isFixing) {
+      activeRules = undefined;
+      fixParser?.close();
+      if (runtime !== undefined) runtime.buffers.length = 0;
+    }
   }
   if (graphqlFiles.length > 0) {
-    const lintGraphQL = createGraphQLHost(root);
     for (let start = 0; start < graphqlFiles.length; start += 32) {
       const batch = graphqlFiles.slice(start, start + 32).map(filePath => {
-        const rawText = readFileSync(filePath, "utf8");
+        const rawText = readSource(filePath);
+        const hasBOM = rawText.charCodeAt(0) === 0xfeff;
         return {
           filePath,
-          rawText,
-          text: rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText,
+          hasBOM,
+          text: hasBOM ? rawText.slice(1) : rawText,
         };
       });
-      lintGraphQL.prepare(batch);
-      for (const { filePath, rawText, text } of batch) {
+      lintGraphQL().prepare(batch);
+      for (const { filePath, hasBOM, text } of batch) {
         const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
-        if (config.processor !== undefined)
-          throw new Error(`GraphQL processors are unsupported: ${filePath}`);
-        const cached = reportConfigFor(config);
-        if (!isFixing) {
-          emitFor(config, {
-            filePath,
-            text,
-            messages: lintGraphQL({ filePath, text, config, rules }),
-            usedDeprecatedRules: cached.usedDeprecatedRules,
-            noInlineConfig: cached.noInlineConfig,
-            reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-            reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-            skippedRules: cached.skippedRules,
-          });
-        } else {
-          const finalResult = runAutofixLoop({
-            initialText: rawText,
-            shouldFix,
-            keepSource,
-            lintPass: (passText, passNumber) => {
-              const textWithoutBom =
-                passText.charCodeAt(0) === 0xfeff
-                  ? passText.slice(1)
-                  : passText;
-              if (passNumber > 1) {
-                lintGraphQL.prepare([{ filePath, text: textWithoutBom }]);
-              }
-              return finalizeSingleEntry(
-                config,
-                {
-                  filePath,
-                  text: textWithoutBom,
-                  messages: lintGraphQL({
-                    filePath,
-                    text: textWithoutBom,
-                    config,
-                    rules,
-                  }),
-                  usedDeprecatedRules: cached.usedDeprecatedRules,
-                  noInlineConfig: cached.noInlineConfig,
-                  reportUnusedDisableDirectives:
-                    cached.reportUnusedDisableDirectives,
-                  reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
-                  skippedRules: cached.skippedRules,
-                },
-                textWithoutBom,
-              );
-            },
-          });
-          emit(finalResult);
-        }
+        emitResult(
+          filePath,
+          config,
+          graphQLEntry(filePath, config, text),
+          hasBOM,
+          emitFor,
+        );
         if (dynamic) fileConfigs.delete(filePath);
       }
     }
   }
+  if (failures.length > 0)
+    throw new AggregateError(failures, "Compatibility host failed", {
+      cause: failures[0],
+    });
   if (lintedCount !== selectedCount)
     throw new Error(
       `Incomplete host run: ${lintedCount} of ${selectedCount} files`,
     );
-  if (!dynamic && lintedCount === 0)
+  if (!dynamic && !allowEmpty && lintedCount === 0)
     throw new Error("The compatibility host did not lint any configured files");
   if (finalizer !== undefined) {
     flushFinalizer();

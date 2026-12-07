@@ -64,6 +64,9 @@ const BOM: &str = "\u{feff}";
 /// buffers took 3.6 s more CPU than oxlint's loop, while 1 and 2 matched it.
 const MAX_THREADS: usize = 1;
 const SPARE_BUFFERS: usize = 1;
+/// The most buffers one parser's pool holds; their ids are `0..PARSER_BUFFERS`.
+/// The host gives a second parser's buffers ids past these (see host/engine.mjs).
+pub(crate) const PARSER_BUFFERS: usize = MAX_THREADS + SPARE_BUFFERS;
 
 /// The layout this build writes, under the names of the runtime's constants
 /// (src-js/generated/constants.ts and plugins/tokens.ts). The host compares
@@ -131,6 +134,10 @@ pub(crate) enum ModuleType {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Job {
     pub path: PathBuf,
+    /// The file's text when the caller has it in memory (an editor buffer, or
+    /// an autofix pass's output); `None` reads `path` from disk.
+    #[serde(default)]
+    pub text: Option<String>,
     /// `None` when the config sets none: oxc decides from the extension
     /// and the file's own `import`/`export`s.
     pub source_type: Option<ModuleType>,
@@ -138,10 +145,6 @@ pub(crate) struct Job {
     /// parsing errors, as ESLint's default parser does. Parsers that, like
     /// typescript-eslint's, leave them to rules get `false`.
     pub early_errors: bool,
-    /// Optional in-memory source text (used for autofix re-lint passes);
-    /// when `None`, the file is read from `path` on disk.
-    #[serde(default)]
-    pub text: Option<String>,
 }
 
 pub(crate) type Parsed = Result<AllocatorGuard<'static>, Failure>;
@@ -219,6 +222,7 @@ impl Driver {
         input_closed: bool,
     ) -> Result<Arc<Self>, String> {
         let buffers = threads + SPARE_BUFFERS;
+        debug_assert!(buffers <= PARSER_BUFFERS);
         let pool = Box::new(AllocatorPool::new_fixed_size(buffers));
         // SAFETY: the pool is boxed and only freed by `close` (or dropped
         // after `queue`) once every thread exited and every guard dropped.
@@ -304,7 +308,7 @@ impl Driver {
             // pools hold an allocator for every permit; on Windows the pool
             // may hold fewer, and `get` waits for one.
             let guard = pool.get();
-            let (index, path, source_override, module_type, early_errors) = {
+            let (index, path, text, module_type, early_errors) = {
                 let mut queue = lock(&self.queue);
                 if queue.closed || queue.next >= queue.jobs.len() {
                     let done = queue.closed || queue.input_closed;
@@ -336,7 +340,7 @@ impl Driver {
             );
             // A panic must still leave a result, or JS would wait on it forever.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                parse_into(&guard, &path, source_override, module_type, early_errors)
+                parse_into(&guard, &path, text.as_deref(), module_type, early_errors)
             }))
             .unwrap_or_else(|_| {
                 Err(Failure::Read(format!(
@@ -470,28 +474,37 @@ fn syntax_error(text: &str, diagnostics: &[OxcDiagnostic]) -> SyntaxError {
     }
 }
 
-/// Parses `path` (or `source_override` when given) into `allocator` and writes
-/// the raw-transfer metadata the runtime reads (offset of `Program`, tokens,
-/// TS/JSX/BOM flags).
+/// Copies `text` into `allocator` without its BOM, returning the copy and
+/// whether there was one. ESLint parses the text without its BOM
+/// (`sourceCode.hasBOM` says whether there was one), so a hashbang after a
+/// BOM still parses. The source text goes in first: the runtime expects it
+/// after every other string in the buffer, and the allocator bumps downwards.
+fn copy_source<'a>(allocator: &'a Allocator, text: &str) -> (&'a str, bool) {
+    let has_bom = text.starts_with(BOM);
+    let source = allocator.alloc_str(&text[if has_bom { BOM.len() } else { 0 }..]);
+    (source, has_bom)
+}
+
+/// Parses `text` (or, without one, `path` read from disk) into `allocator`
+/// and writes the raw-transfer metadata the runtime reads (offset of
+/// `Program`, tokens, TS/JSX/BOM flags).
 fn parse_into(
     allocator: &Allocator,
     path: &Path,
-    source_override: Option<String>,
+    text: Option<&str>,
     module_type: Option<ModuleType>,
     early_errors: bool,
 ) -> Result<(), Failure> {
-    let text = match source_override {
-        Some(text) => text,
-        None => std::fs::read_to_string(path)
-            .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?,
+    let (source_text, has_bom) = match text {
+        Some(text) => copy_source(allocator, text),
+        None => {
+            // Read into a temporary freed as soon as it is copied in, so a
+            // parser thread never holds a file twice.
+            let read = std::fs::read_to_string(path)
+                .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?;
+            copy_source(allocator, &read)
+        }
     };
-    // ESLint parses the text without its BOM (`sourceCode.hasBOM` says
-    // whether there was one), so a hashbang after a BOM still parses.
-    let has_bom = text.starts_with(BOM);
-    // The source text goes in first: the runtime expects it after every
-    // other string in the buffer, and the allocator bumps downwards.
-    let source_text: &str = allocator.alloc_str(&text[if has_bom { BOM.len() } else { 0 }..]);
-    drop(text);
     let mut source_type = SourceType::from_path(path)
         .map_err(|error| Failure::Read(format!("{}: {error}", path.display())))?;
     // As oxlint's loader: JS files parse with JSX enabled.
@@ -683,6 +696,34 @@ mod tests {
             Err(Failure::Syntax(error)) => Some(error),
             Err(Failure::Read(message)) => panic!("{message}"),
         }
+    }
+
+    #[test]
+    fn parse_into_accepts_in_memory_text_without_reading_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let unsaved = dir.path().join("unsaved.ts");
+        let pool = AllocatorPool::new_fixed_size(1);
+        let allocator = pool.get();
+        assert!(
+            parse_into(
+                &allocator,
+                &unsaved,
+                Some("export const x = 1;\n"),
+                None,
+                false
+            )
+            .is_ok()
+        );
+        match parse_into(&allocator, &unsaved, Some("const = ;\n"), None, false) {
+            Err(Failure::Syntax(syntax)) => assert_eq!(syntax.line, 1),
+            Err(Failure::Read(message)) => panic!("unexpected read failure: {message}"),
+            Ok(()) => panic!("expected a syntax error"),
+        }
+        // Without text, a missing file is a read failure.
+        assert!(matches!(
+            parse_into(&allocator, &unsaved, None, None, false),
+            Err(Failure::Read(_))
+        ));
     }
 
     #[test]

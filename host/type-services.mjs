@@ -154,6 +154,7 @@ export async function createTypeServices({
   root,
   dynamic = false,
   sharedProjects,
+  textOverrides,
 }) {
   const projects = new Map();
   // Work-stealing threads: each project's count of files left in the whole
@@ -506,9 +507,49 @@ export async function createTypeServices({
       program === undefined ? undefined : snapshot.getProject(program.id);
     if (project === undefined)
       throw new Error(`tsrs did not open ${projectName(projectPath)}`);
-    const entry = buildEntry(projectPath, parsed, snapshot, project);
+    const overridden = withOverrides(projectPath, snapshot, project);
+    const entry =
+      overridden === undefined
+        ? buildEntry(projectPath, parsed, snapshot, project)
+        : buildEntry(
+            projectPath,
+            parsed,
+            overridden.snapshot,
+            overridden.project,
+          );
+    // The snapshot built from disk, which the overridden one was built on.
+    if (overridden !== undefined) entry.base = snapshot;
     snapshots.set(projectPath, entry);
     return entry;
+  };
+  // Files the caller holds in memory (`textOverrides`) replace their disk
+  // text in every program that has them: one update layered on the snapshot
+  // built from disk (shared by every thread), so each file sees the others'
+  // in-memory text. Undefined when no override is in the project.
+  const withOverrides = (projectPath, snapshot, project) => {
+    if (textOverrides === undefined || textOverrides.size === 0) return;
+    const names = new Set(project.program.getSourceFileNames());
+    const files = {};
+    let any = false;
+    for (const [file, text] of textOverrides)
+      if (names.has(file)) {
+        files[file] = text;
+        any = true;
+      }
+    if (!any) return;
+    const updated = snapshot.update({
+      ensurePrograms: [project.id],
+      fileSystem: { kind: "layer", files },
+    });
+    const updatedProject = updated.getProject(project.id);
+    if (updatedProject === undefined) {
+      updated.dispose();
+      snapshot.dispose();
+      throw new Error(
+        `tsrs did not apply in-memory text to ${projectName(projectPath)}`,
+      );
+    }
+    return { snapshot: updated, project: updatedProject };
   };
   const disposeOverlay = file => {
     const overlay = fileOverlays.get(file);
@@ -533,11 +574,12 @@ export async function createTypeServices({
       : undefined;
     if (symbols !== undefined)
       symbolStats.push({ path: projectName(project), ...symbols });
-    const snapshot = entry.snapshot;
-    if (snapshot !== undefined) {
-      if (profile === undefined) snapshot.dispose();
-      else profile.phase("Project release", () => snapshot.dispose());
-    }
+    const dispose = () => {
+      entry.snapshot?.dispose();
+      entry.base?.dispose();
+    };
+    if (profile === undefined) dispose();
+    else profile.phase("Project release", dispose);
     snapshots.delete(project);
   };
   const services = (file, sourceCode, config) => {

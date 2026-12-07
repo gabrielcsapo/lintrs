@@ -331,8 +331,12 @@ async function lintFiles(options) {
       inlineOverrides: options.inlineOverrides,
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
+      textOverrides: options.textOverrides,
+      allowEmpty: options.allowEmpty,
     });
-    return result.alreadyFinalized ? result.files : finalizeHost(result);
+    return result.alreadyFinalized || result.files.length === 0
+      ? result.files
+      : finalizeHost(result);
   }
   try {
     const result = await runHost({
@@ -345,6 +349,8 @@ async function lintFiles(options) {
       finalizer,
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
+      textOverrides: options.textOverrides,
+      allowEmpty: options.allowEmpty,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -388,6 +394,7 @@ async function lintIntoShared({
   sharedProjects,
   resolvedNativeLibraries,
   allowMultipleRegistrations,
+  textOverrides,
 }) {
   const { runHost } = await import("./engine.mjs");
   if (nextBatch === undefined && files.length === 0) {
@@ -411,6 +418,7 @@ async function lintIntoShared({
     sharedProjects,
     resolvedNativeLibraries,
     allowMultipleRegistrations,
+    textOverrides,
   });
   const claimed = nextBatch?.claimed;
   const aborted = result.aborted === true;
@@ -599,6 +607,8 @@ export async function lint({
   directOutput,
   keepSource: keepSourceOption,
   allowMultipleRegistrations = false,
+  textOverrides,
+  allowEmpty = false,
   onConfig,
 }) {
   const isFixing = Boolean(fix || fixDryRun);
@@ -643,6 +653,7 @@ export async function lint({
                 fix,
                 fixDryRun,
                 fixType,
+                textOverrides,
                 cursorBuffer,
               },
               workerEnv,
@@ -661,10 +672,12 @@ export async function lint({
     onConfig?.(loadedConfig);
     const { configs } = loadedConfig;
     warmRuntime(configs);
-    const files =
-      profile?.phase("File discovery", () => discoverFiles(paths, configs)) ??
-      discoverFiles(paths, configs);
-    if (files.length === 0) throw new Error("No configured files selected");
+    const discover = () => discoverFiles(paths, configs, textOverrides);
+    const files = profile?.phase("File discovery", discover) ?? discover();
+    if (files.length === 0) {
+      if (allowEmpty) return [];
+      throw new Error("No configured files selected");
+    }
     const workers = workerCount(
       files.length,
       concurrency,
@@ -688,6 +701,8 @@ export async function lint({
         directOutput,
         keepSource: keepSourceOption,
         allowMultipleRegistrations,
+        textOverrides,
+        allowEmpty,
         loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
           scopeConfig(loadedConfig, files),
         ) ?? scopeConfig(loadedConfig, files)),
@@ -747,6 +762,7 @@ export async function lint({
               fix,
               fixDryRun,
               fixType,
+              textOverrides,
               cursorBuffer,
             },
             workerEnv,
@@ -781,8 +797,8 @@ export async function lint({
     const { files: orderedFiles, sizes } = orderBySizeDescending(files);
     const inlineSources =
       profile?.phase("Inline configuration", () =>
-        scanInlineComments(orderedFiles),
-      ) ?? scanInlineComments(orderedFiles);
+        scanInlineComments(orderedFiles, textOverrides),
+      ) ?? scanInlineComments(orderedFiles, textOverrides);
 
     // Workers scope their configs while this thread decides what may run
     // natively; they start linting on the second message.
@@ -865,6 +881,7 @@ export async function lint({
           sharedProjects,
           resolvedNativeLibraries,
           allowMultipleRegistrations,
+          textOverrides,
         }),
       );
     } catch (error) {
@@ -877,7 +894,8 @@ export async function lint({
     );
     const allOutcomes = [ownOutcome, ...workerOutcomes];
     const totalSelected = checkStolenOutcomes(allOutcomes, orderedFiles.length);
-    if (totalSelected === 0) throw new Error("No configured files selected");
+    if (totalSelected === 0 && !allowEmpty)
+      throw new Error("No configured files selected");
     if (finalizer !== undefined) {
       const anyIllFormedFix = allOutcomes.some(item => item.hasIllFormedFix);
       return finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix);
@@ -973,6 +991,7 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         isAborted: () => Atomics.load(workerCursor, 1) !== 0,
         sharedProjects,
         resolvedNativeLibraries,
+        textOverrides: workerData.textOverrides,
       });
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     }

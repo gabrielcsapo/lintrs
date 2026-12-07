@@ -66,12 +66,28 @@ function getCommentParser() {
   return (commentParser ??= new ConfigCommentParser());
 }
 
+// What `inline_comments_json` (src/host.rs) looks for before parsing a file.
+const INLINE_CONFIG = /(?:\/\*|#)\s*(?:eslint|globals?)\s/u;
+
+/** Whether `text` may have an inline configuration comment. */
+export function mayHaveInlineConfig(text) {
+  return INLINE_CONFIG.test(text);
+}
+
 /** Scans `files` in Rust across all cores and returns only those containing
- * inline configuration comments (`[{ filePath, comments }, ...]`). */
-export function scanInlineComments(files) {
+ * inline configuration comments (`[{ filePath, comments }, ...]`). A file
+ * `textOverrides` has text for is scanned from that text, not from disk. */
+export function scanInlineComments(files, textOverrides) {
   if (files.length === 0) return [];
+  const targets =
+    textOverrides === undefined || textOverrides.size === 0
+      ? files
+      : files.map(filePath => {
+          const text = textOverrides.get(filePath);
+          return text === undefined ? filePath : { filePath, text };
+        });
   return JSON.parse(
-    hostCommand("inline-comments", JSON.stringify(files), 64 * 1024 * 1024),
+    hostCommand("inline-comments", JSON.stringify(targets), 64 * 1024 * 1024),
   );
 }
 
@@ -137,7 +153,13 @@ export function inlineConfigFromSource(source, base, rules) {
   return normalized;
 }
 
-export function inlineConfigs(files, configs, rules, preScanned) {
+export function inlineConfigs(
+  files,
+  configs,
+  rules,
+  preScanned,
+  textOverrides,
+) {
   const overrides = new Map();
   let sources;
   if (preScanned !== undefined) {
@@ -158,7 +180,7 @@ export function inlineConfigs(files, configs, rules, preScanned) {
     if (candidates.length === 0) return overrides;
     // Rust reads the files on all cores and returns comments only for those
     // with an inline configuration comment, usually a few.
-    sources = scanInlineComments(candidates);
+    sources = scanInlineComments(candidates, textOverrides);
   }
   if (sources.length === 0) return overrides;
   for (const source of sources) {

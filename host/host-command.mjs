@@ -32,10 +32,19 @@ export function inProcessBinding() {
   return resolvedBinding ?? undefined;
 }
 
+// The binding the rule engine loaded (host/engine.mjs), found without
+// LINTRS_IN_PROCESS_BINDING too: once it is loaded, a parser may hold
+// raw-transfer buffers, so helper modes must not fork from then on.
+let engineBinding;
+export function useEngineBinding(binding) {
+  engineBinding ??= binding;
+}
+
 function inProcess() {
   const binding = inProcessBinding();
-  return typeof binding?.hostCommand === "function"
-    ? binding.hostCommand
+  if (typeof binding?.hostCommand === "function") return binding.hostCommand;
+  return typeof engineBinding?.hostCommand === "function"
+    ? engineBinding.hostCommand
     : undefined;
 }
 

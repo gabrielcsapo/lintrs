@@ -12,7 +12,9 @@ use super::{
     CallbackInfo, Env, TypeTag, Value, arguments, boundary, checked, js_string, method, string,
     undefined,
 };
-use crate::raw_transfer::{BLOCK_ALIGN, BUFFER_SIZE, Driver, Failure, Job, OXC_VERSION, layout};
+use crate::raw_transfer::{
+    BLOCK_ALIGN, BUFFER_SIZE, Driver, Failure, Job, OXC_VERSION, PARSER_BUFFERS, layout,
+};
 
 unsafe extern "C" {
     fn napi_create_external_arraybuffer(
@@ -54,7 +56,11 @@ pub(super) unsafe extern "C" fn layout_json(env: Env, info: CallbackInfo) -> Val
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value.into()))
             .collect();
-        let value = serde_json::json!({ "oxc": OXC_VERSION, "constants": constants });
+        let value = serde_json::json!({
+            "oxc": OXC_VERSION,
+            "constants": constants,
+            "parserBuffers": PARSER_BUFFERS,
+        });
         js_string(env, &value.to_string())
     })
 }

@@ -1513,6 +1513,27 @@ test("--worker supports --fix, --fix-dry-run, --fix-type, and flag negations", a
     () => parseRequestArgs(["--fix-type", "problem", "a.js"]),
     /requires either --fix or --fix-dry-run/u,
   );
+  // A request turning fixing off drops the startup fix types with it.
+  const unfixed = parseRequestArgs(["--no-fix", "a.js"], {
+    fix: true,
+    fixType: ["layout"],
+  });
+  assert.equal(unfixed.fix, false);
+  assert.equal(unfixed.fixDryRun, false);
+  assert.equal(unfixed.fixType, undefined);
+  // So does a request that only prints a config, as in ESLint.
+  assert.equal(
+    parseRequestArgs(["--print-config", "a.js"], {
+      fix: true,
+      fixType: ["layout"],
+    }).printConfig,
+    "a.js",
+  );
+  assert.equal(
+    parseRequestArgs(["--print-config", "a.js", "--fix", "--fix-dry-run"])
+      .printConfig,
+    "a.js",
+  );
 
   const dir = makeTempDir(t, ".fixture-worker-fix-");
   writeFileSync(

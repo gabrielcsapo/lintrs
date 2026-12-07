@@ -224,6 +224,11 @@ export function runAutofixLoop({
 
   if (lastFixResult.fixed) {
     lastResult = lintPass(currentText, passNumber + 1);
+  } else if (lastFixResult.messages !== lastResult.messages) {
+    // As ESLint's verifyAndFix: the last pass's messages as applying fixes
+    // left them, so fixes `shouldFix` declined follow the other messages at
+    // their location, in fix order.
+    lastResult = { ...lastResult, messages: lastFixResult.messages };
   }
 
   if (fixed) {

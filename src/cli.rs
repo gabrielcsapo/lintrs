@@ -205,9 +205,6 @@ pub const FIX_AND_FIX_DRY_RUN: &str =
 /// ESLint's message (lib/cli.js) when `--fix-type` is used without `--fix` or `--fix-dry-run`.
 pub const FIX_TYPE_REQUIRES_FIX: &str =
     "The --fix-type option requires either --fix or --fix-dry-run.";
-/// Error message when `--fix`, `--fix-dry-run`, or `--fix-type` is combined with `--print-config`.
-pub const PRINT_CONFIG_WITH_FIX: &str =
-    "The --print-config option cannot be used with --fix, --fix-dry-run, or --fix-type.";
 /// Error message when `--fix`, `--fix-dry-run`, or `--fix-type` is combined with `--warm-cache`.
 pub const WARM_CACHE_WITH_FIX: &str =
     "The --warm-cache option cannot be used with --fix, --fix-dry-run, or --fix-type.";
@@ -273,13 +270,14 @@ impl Cli {
     /// Cross-flag validation that emits ESLint-compatible error messages
     /// (exit code 2).
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.print_config.is_some() && !self.paths.is_empty() {
-            return Err(PRINT_CONFIG_WITH_PATHS);
-        }
-        if self.print_config.is_some()
-            && (self.fix || self.fix_dry_run || !self.fix_type.is_empty())
-        {
-            return Err(PRINT_CONFIG_WITH_FIX);
+        if self.print_config.is_some() {
+            // ESLint (lib/cli.js) prints the config before it looks at the
+            // fix options, so they are ignored rather than rejected.
+            return if self.paths.is_empty() {
+                Ok(())
+            } else {
+                Err(PRINT_CONFIG_WITH_PATHS)
+            };
         }
         if self.warm_cache && (self.fix || self.fix_dry_run || !self.fix_type.is_empty()) {
             return Err(WARM_CACHE_WITH_FIX);
@@ -529,9 +527,6 @@ mod tests {
             &["--fix", "--fix-type", "invalid"],
             &["--fix", "--fix-type", ""],
             &["--fix", "--fix-type", "problem,"],
-            &["--fix", "--print-config", "a.js"],
-            &["--fix-dry-run", "--print-config", "a.js"],
-            &["--fix", "--fix-type", "layout", "--print-config", "a.js"],
             &["--fix", "--warm-cache"],
             &["--worker", "--fix", "--fix-dry-run"],
             &["--worker", "--fix-type", "problem"],
@@ -541,6 +536,20 @@ mod tests {
             assert_eq!(err["exitCode"], 2, "expected exit code 2 for `{args:?}`");
             assert_eq!(err["stream"], "stderr");
         }
+
+        // As ESLint: --print-config wins, and the fix options are ignored.
+        for args in [
+            &["--fix", "--print-config", "a.js"][..],
+            &["--fix-dry-run", "--print-config", "a.js"],
+            &["--fix", "--fix-dry-run", "--print-config", "a.js"],
+            &["--fix-type", "layout", "--print-config", "a.js"],
+        ] {
+            assert_eq!(parsed(args)["mode"], "printConfig", "`{args:?}`");
+        }
+        assert_eq!(
+            parsed(&["--fix", "--print-config", "a.js", "b.js"])["message"],
+            format!("{}\n", super::PRINT_CONFIG_WITH_PATHS)
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { ESLint } from "eslint";
 
@@ -218,7 +219,6 @@ test("CLI rejects invalid --fix / --fix-dry-run / --fix-type combinations with e
     ["--fix", "--fix-type", "invalid"],
     ["--fix", "--fix-type", "problem,bogus"],
     ["--fix", "--fix-type", ""],
-    ["--fix", "--print-config", f.file],
     ["--fix", "--warm-cache"],
   ]) {
     const res = spawnSync(binary, ["-c", f.config, ...args, f.file], {
@@ -228,6 +228,176 @@ test("CLI rejects invalid --fix / --fix-dry-run / --fix-type combinations with e
     assert.equal(res.status, 2, `${args.join(" ")}: ${res.stdout}`);
     assert.ok(res.stderr.length > 0, `expected stderr for ${args.join(" ")}`);
   }
+});
+
+test("--print-config ignores the fix options, as ESLint does", t => {
+  const f = fixture(t, {
+    rules: { "no-var": "error" },
+    source: "export var x = 1;\n",
+  });
+  for (const args of [
+    ["--fix"],
+    ["--fix-dry-run", "--fix-type", "layout"],
+    ["--fix", "--fix-dry-run"],
+    ["--fix-type", "problem"],
+  ]) {
+    const res = spawnSync(
+      binary,
+      ["-c", f.config, ...args, "--print-config", f.file],
+      { cwd: f.dir, encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, `${args.join(" ")}: ${res.stderr}`);
+    assert.deepEqual(JSON.parse(res.stdout).rules["no-var"], [2]);
+  }
+  assert.equal(readFileSync(f.file, "utf8"), "export var x = 1;\n");
+});
+
+test("GraphQL autofix results list messages in ESLint's order", async t => {
+  // Validation rules report a whole document at once, rule by rule, so
+  // their messages arrive out of line order.
+  const f = fixture(t, {
+    graphql: true,
+    rules: {
+      "@graphql-eslint/naming-convention": [
+        "error",
+        { types: "PascalCase", FieldDefinition: "camelCase" },
+      ],
+      "@graphql-eslint/known-type-names": "error",
+      "@graphql-eslint/alphabetize": [
+        "warn",
+        { fields: ["ObjectTypeDefinition"] },
+      ],
+      "@graphql-eslint/require-description": [
+        "warn",
+        { types: true, FieldDefinition: true },
+      ],
+    },
+    source: `type bad_name {
+  zebra: Missing
+  Bad_field: Other
+  apple: String
+}
+`,
+  });
+  const expected = await eslintParity(f, { fix: true });
+  const res = run(f, ["--fix-dry-run"]);
+  assert.equal(res.status, 1, res.stderr);
+  const [actual] = JSON.parse(res.stdout);
+  assert.deepEqual(normalizeLintResult(actual), normalizeLintResult(expected));
+  const lines = actual.messages.map(message => [message.line, message.column]);
+  assert.deepEqual(
+    lines,
+    [...lines].sort((a, b) => a[0] - b[0] || a[1] - b[1]),
+  );
+});
+
+test("fixes --fix-type declines keep ESLint's message order", async t => {
+  // yoda reports the comparison before quotes reports its operand, at the
+  // same location; ESLint lists declined fixes by their ranges.
+  const f = fixture(t, {
+    rules: { yoda: "error", quotes: ["error", "double"] },
+    source: "declare const a: string;\nexport const b = 'red' === a;\n",
+  });
+  const expected = await eslintParity(f, { fix: true, fixTypes: ["problem"] });
+  const res = run(f, ["--fix-dry-run", "--fix-type", "problem"]);
+  assert.equal(res.status, 1, res.stderr);
+  const [actual] = JSON.parse(res.stdout);
+  assert.deepEqual(normalizeLintResult(actual), normalizeLintResult(expected));
+  assert.deepEqual(
+    actual.messages.map(message => message.ruleId),
+    ["quotes", "yoda"],
+  );
+});
+
+test("autofix passes read inline configuration again from the fixed text", async t => {
+  // local/flip rewrites the config comments; ESLint lints each pass with
+  // the inline configuration of that pass's text.
+  const f = fixture(t, {
+    rules: { "no-undef": "error" },
+    source:
+      "/* eslint no-debugger: off */\n/* global foo */\ndebugger;\nfoo;\nbar;\n",
+    extraConfig: `{
+  files: ['**/*.ts'],
+  plugins: { local: { rules: { flip: {
+    meta: { type: 'problem', fixable: 'code', schema: [] },
+    create(context) {
+      return { Program() {
+        for (const comment of context.sourceCode.getAllComments()) {
+          const value = comment.value.trim();
+          if (value === 'eslint no-debugger: off')
+            context.report({ loc: comment.loc, message: 'flip debugger',
+              fix: fixer => fixer.replaceText(comment, '/* eslint no-debugger: error */') });
+          else if (value === 'global foo')
+            context.report({ loc: comment.loc, message: 'flip global',
+              fix: fixer => fixer.replaceText(comment, '/* global bar */') });
+        }
+      } };
+    },
+  } } } },
+  rules: { 'local/flip': 'error' },
+}`,
+  });
+  const expected = await eslintParity(f, { fix: true });
+  const res = run(f, ["--fix-dry-run"]);
+  assert.equal(res.status, 1, res.stderr);
+  const [actual] = JSON.parse(res.stdout);
+  assert.deepEqual(normalizeLintResult(actual), normalizeLintResult(expected));
+  assert.equal(
+    actual.output,
+    "/* eslint no-debugger: error */\n/* global bar */\ndebugger;\nfoo;\nbar;\n",
+  );
+  assert.deepEqual(
+    actual.messages.map(message => message.ruleId),
+    ["no-debugger", "no-undef"],
+  );
+  assert.match(actual.messages[1].message, /'foo'/u);
+});
+
+test("autofix finalizes in process, never forking the binary mid-lint", t => {
+  // Without LINTRS_IN_PROCESS_BINDING the engine still loads the binding to
+  // parse; every helper call after that must run through it, since forking
+  // once a parser holds raw-transfer buffers fails on Linux (ENOMEM).
+  const f = fixture(t, {
+    rules: { "no-var": "error", "prefer-const": "error", semi: "error" },
+    source:
+      "// eslint-disable-next-line no-var\nvar kept = 1\nvar x = 1\nexport { kept, x }\n",
+  });
+  const log = join(f.dir, "spawns.log");
+  const wrapper = join(f.dir, "lintrs-wrapper.sh");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(binary)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  const script = join(f.dir, "fix.mjs");
+  writeFileSync(
+    script,
+    `const { lint } = await import(${JSON.stringify(pathToFileURL(join(hostDir, "parallel.mjs")).href)});
+const results = await lint({
+  configPath: ${JSON.stringify(f.config)},
+  paths: [${JSON.stringify(f.file)}],
+  fixDryRun: true,
+  concurrency: "off",
+  keepSource: false,
+});
+process.stdout.write(JSON.stringify(results));\n`,
+  );
+  const env = { ...process.env, LINTRS_BINARY: wrapper };
+  delete env.LINTRS_IN_PROCESS_BINDING;
+  delete env.LINTRS_TYPED_NATIVE;
+  const res = spawnSync(process.execPath, [script], {
+    cwd: f.dir,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const [result] = JSON.parse(res.stdout);
+  assert.equal(
+    result.output,
+    "// eslint-disable-next-line no-var\nvar kept = 1;\nconst x = 1;\nexport { kept, x };\n",
+  );
+  const spawned = existsSync(log) ? readFileSync(log, "utf8") : "";
+  assert.doesNotMatch(spawned, /--finalize-host/u);
 });
 
 test("--fix writes fixed files to disk and returns exit 0 when all errors are fixed", async t => {

@@ -143,8 +143,12 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
       collectedFixTypes.length > 0
         ? parseFixTypeArgs(collectedFixTypes)
         : undefined;
-  } else {
+  } else if (fix || fixDryRun) {
     fixType = parseFixTypeArgs(fixType);
+  } else {
+    // Startup fix types apply only to requests that fix: one turning fixing
+    // off (`--no-fix`) drops them instead of failing validation.
+    fixType = undefined;
   }
   validateFixOptions({
     fix,

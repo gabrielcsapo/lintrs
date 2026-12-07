@@ -118,6 +118,8 @@ const CASES = [
   ["--fix", "--fix-type", ""],
   ["--fix", "--fix-type", "problem,"],
   ["--print-config", "a.js", "--fix"],
+  ["--print-config", "a.js", "--fix", "--fix-dry-run"],
+  ["--print-config", "a.js", "--fix-type", "layout"],
   ["--warm-cache", "--fix"],
   // Worker modes reject what only one-shot runs take.
   ["--worker", "src"],

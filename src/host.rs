@@ -534,28 +534,49 @@ pub fn inline_comments() -> anyhow::Result<()> {
 
 /// The `--inline-comments` transform as a function, for the in-process binding.
 pub fn inline_comments_json(input: &str) -> anyhow::Result<String> {
-    let paths: Vec<PathBuf> = serde_json::from_str(input)?;
+    /// A file to scan: a path read from disk, or `{ filePath, text }` with
+    /// the text the caller holds in memory (an editor buffer, an autofix
+    /// pass's output).
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Target {
+        Path(PathBuf),
+        #[serde(rename_all = "camelCase")]
+        Text {
+            file_path: PathBuf,
+            text: String,
+        },
+    }
+    let targets: Vec<Target> = serde_json::from_str(input)?;
     let pattern = regex::Regex::new(r"(?:/\*|#)\s*(?:eslint|globals?)\s")?;
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let chunk = paths.len().div_ceil(threads).max(1);
+    let chunk = targets.len().div_ceil(threads).max(1);
     let found = std::thread::scope(|scope| {
-        let workers: Vec<_> = paths
+        let workers: Vec<_> = targets
             .chunks(chunk)
-            .map(|paths| {
+            .map(|targets| {
                 let pattern = &pattern;
                 scope.spawn(move || {
                     let mut found = Vec::new();
-                    for path in paths {
-                        // Parallel runs scan every discovered file before
-                        // configs are evaluated, ignored ones included, so a
-                        // file that can't be read has no inline configuration
-                        // here: linting it (if configured) reports the error.
-                        // Decoded as Node's `readFileSync(path, "utf8")` does.
-                        let Ok(bytes) = std::fs::read(path) else {
-                            continue;
+                    for target in targets {
+                        let read;
+                        let (path, text) = match target {
+                            Target::Path(path) => {
+                                // Parallel runs scan every discovered file
+                                // before configs are evaluated, ignored ones
+                                // included, so a file that can't be read has
+                                // no inline configuration here: linting it
+                                // (if configured) reports the error. Decoded
+                                // as Node's `readFileSync(path, "utf8")` does.
+                                let Ok(bytes) = std::fs::read(path) else {
+                                    continue;
+                                };
+                                read = String::from_utf8_lossy(&bytes).into_owned();
+                                (path, read.as_str())
+                            }
+                            Target::Text { file_path, text } => (file_path, text.as_str()),
                         };
-                        let text = String::from_utf8_lossy(&bytes);
-                        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
                         // A file that does not parse has no inline configuration.
                         if pattern.is_match(text)
                             && let Some(comments) = comments_json(path, text)?
@@ -1209,6 +1230,32 @@ mod tests {
         let found: Vec<serde_json::Value> = serde_json::from_str(&output).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["filePath"], jsx.to_str().unwrap());
+    }
+
+    #[test]
+    fn inline_comments_scan_in_memory_text_instead_of_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("saved.ts");
+        // On disk without inline configuration; in memory with it.
+        fs::write(&saved, "console.log(1);\n").unwrap();
+        let unsaved = dir.path().join("unsaved.ts");
+        let input = serde_json::json!([
+            { "filePath": saved, "text": "/* eslint no-console: off */\nconsole.log(1);\n" },
+            { "filePath": unsaved, "text": "\u{feff}/* global answer */\nanswer;\n" },
+        ]);
+        let output = super::inline_comments_json(&input.to_string()).unwrap();
+        let found: Vec<serde_json::Value> = serde_json::from_str(&output).unwrap();
+        let paths: Vec<_> = found
+            .iter()
+            .map(|entry| entry["filePath"].clone())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                serde_json::json!(saved.to_str().unwrap()),
+                serde_json::json!(unsaved.to_str().unwrap())
+            ]
+        );
     }
 
     #[test]

@@ -260,6 +260,50 @@ async function lintRequest(request) {
   return results.some(item => item.errorCount > 0) ? 1 : 0;
 }
 
+/**
+ * A `kind: "results"` request: lints `paths` (absolute, or relative to
+ * `cwd`) as a lint request does, but answers with the results instead of a
+ * report, for editor integrations such as a language server. Files in
+ * `textOverrides` (`{ [absolute path]: text }`, e.g. unsaved buffers) are
+ * linted from that text instead of disk, everywhere: parsing, inline
+ * configuration, and type information, which other files see too. With
+ * `fixDryRun` (or `fix`) and optionally `fixType`, the autofix passes run
+ * on that text and each fixed result carries the fixed text as `output`;
+ * nothing is written to disk. An ignored path lints to `[]`. The response
+ * carries `results` and exit code 0, or exit code 2 and the error on
+ * stderr.
+ */
+async function resultsRequest(request) {
+  const cwd = request.cwd ?? process.cwd();
+  const textOverrides =
+    request.textOverrides === undefined
+      ? undefined
+      : new Map(
+          (request.textOverrides instanceof Map
+            ? [...request.textOverrides]
+            : Object.entries(request.textOverrides)
+          ).map(([path, text]) => [resolve(cwd, path), text]),
+        );
+  let results = await lint({
+    configPath: request.config,
+    basePath: cwd,
+    paths: request.paths.map(path => resolve(cwd, path)),
+    quiet: request.quiet ?? false,
+    requireNative: request.requireNative ?? false,
+    fixDryRun: Boolean(request.fix || request.fixDryRun),
+    fixType: request.fixType,
+    concurrency: request.concurrency ?? "off",
+    maxConcurrency: request.maxConcurrency,
+    directOutput: undefined,
+    keepSource: false,
+    allowMultipleRegistrations: true,
+    textOverrides,
+    allowEmpty: true,
+  });
+  if (request.quiet) results = results.filter(item => item.errorCount > 0);
+  return results;
+}
+
 function captureInto(chunks) {
   return function write(chunk, encoding, callback) {
     if (typeof encoding === "function") {
@@ -297,20 +341,26 @@ parentPort.on("message", async request => {
   process.stdout.write = captureInto(stdout);
   process.stderr.write = captureInto(stderr);
   let exitCode;
+  let results;
   try {
     resetProfiler();
-    exitCode = await lintRequest(request);
+    if (request.kind === "results") {
+      results = await resultsRequest(request);
+      exitCode = 0;
+    } else exitCode = await lintRequest(request);
   } catch (error) {
     // Ordinary request errors (no files selected, a missing path) keep the
     // thread; a config load failure has marked it broken.
     process.stderr.write(`lintrs: ${formatErrorDetails(error)}\n`);
     exitCode = 2;
+    results = undefined;
   } finally {
     // One more turn, so rejections the request left unhandled count for it.
     await new Promise(resolveTurn => setImmediate(resolveTurn));
     if (state.failure !== undefined) {
       process.stderr.write(`lintrs: ${formatErrorDetails(state.failure)}\n`);
       exitCode = 2;
+      results = undefined;
       state.broken = true;
     }
     resetProfiler();
@@ -322,6 +372,7 @@ parentPort.on("message", async request => {
     exitCode,
     stdout: stdout.join(""),
     stderr: stderr.join(""),
+    ...(request.kind === "results" ? { results } : {}),
     retire: state.broken || registeredRuleSlots() > RULE_SLOT_LIMIT,
     inputs: inputs.splice(0),
   });

@@ -59,12 +59,10 @@ export function validateFixOptions({
   printConfig,
   warmCache = false,
 }) {
+  // ESLint (lib/cli.js) prints the config before it looks at the fix
+  // options, so --print-config ignores them.
+  if (printConfig !== undefined) return;
   const hasFixType = Array.isArray(fixType) && fixType.length > 0;
-  if (printConfig !== undefined && (fix || fixDryRun || hasFixType)) {
-    throw new Error(
-      "The --print-config option cannot be used with --fix, --fix-dry-run, or --fix-type.",
-    );
-  }
   if (warmCache && (fix || fixDryRun || hasFixType)) {
     throw new Error(
       "The --warm-cache option cannot be used with --fix, --fix-dry-run, or --fix-type.",
