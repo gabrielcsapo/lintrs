@@ -270,8 +270,10 @@ async function lintRequest(request) {
  * `fixDryRun` (or `fix`) and optionally `fixType`, the autofix passes run
  * on that text and each fixed result carries the fixed text as `output`;
  * nothing is written to disk. An ignored path lints to `[]`. The response
- * carries `results` and exit code 0, or exit code 2 and the error on
- * stderr.
+ * carries `results`, `rulesMeta` (the `meta` of each rule the results name,
+ * as ESLint's formatter context has it, limited to `type`, `fixable`,
+ * `hasSuggestions` and `docs.url`/`docs.description`) and exit code 0, or
+ * exit code 2 and the error on stderr.
  */
 async function resultsRequest(request) {
   const cwd = request.cwd ?? process.cwd();
@@ -284,6 +286,7 @@ async function resultsRequest(request) {
             : Object.entries(request.textOverrides)
           ).map(([path, text]) => [resolve(cwd, path), text]),
         );
+  let loadedConfig;
   let results = await lint({
     configPath: request.config,
     basePath: cwd,
@@ -299,9 +302,39 @@ async function resultsRequest(request) {
     allowMultipleRegistrations: true,
     textOverrides,
     allowEmpty: true,
+    onConfig: loaded => {
+      loadedConfig = loaded;
+    },
   });
   if (request.quiet) results = results.filter(item => item.errorCount > 0);
-  return results;
+  return { results, rulesMeta: resultsRulesMeta(results, loadedConfig) };
+}
+
+const string = value => (typeof value === "string" ? value : undefined);
+
+/** The cloneable part of each named rule's `meta` that editors use. */
+function resultsRulesMeta(results, loadedConfig) {
+  const rulesMeta = {};
+  if (loadedConfig === undefined) return rulesMeta;
+  for (const result of results)
+    for (const { ruleId } of result.messages) {
+      if (!ruleId || Object.hasOwn(rulesMeta, ruleId)) continue;
+      let meta;
+      try {
+        meta = loadedConfig.lookupRule(ruleId)?.meta;
+      } catch {
+        // A plugin whose `rules` getter throws has no metadata to offer.
+      }
+      if (meta === null || typeof meta !== "object") continue;
+      const docs = meta.docs ?? {};
+      rulesMeta[ruleId] = {
+        type: string(meta.type),
+        fixable: string(meta.fixable),
+        hasSuggestions: meta.hasSuggestions === true,
+        docs: { url: string(docs.url), description: string(docs.description) },
+      };
+    }
+  return rulesMeta;
 }
 
 function captureInto(chunks) {
@@ -342,10 +375,11 @@ parentPort.on("message", async request => {
   process.stderr.write = captureInto(stderr);
   let exitCode;
   let results;
+  let rulesMeta;
   try {
     resetProfiler();
     if (request.kind === "results") {
-      results = await resultsRequest(request);
+      ({ results, rulesMeta } = await resultsRequest(request));
       exitCode = 0;
     } else exitCode = await lintRequest(request);
   } catch (error) {
@@ -372,7 +406,9 @@ parentPort.on("message", async request => {
     exitCode,
     stdout: stdout.join(""),
     stderr: stderr.join(""),
-    ...(request.kind === "results" ? { results } : {}),
+    ...(request.kind === "results"
+      ? { results, rulesMeta: results === undefined ? undefined : rulesMeta }
+      : {}),
     retire: state.broken || registeredRuleSlots() > RULE_SLOT_LIMIT,
     inputs: inputs.splice(0),
   });

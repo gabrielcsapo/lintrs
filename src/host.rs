@@ -974,7 +974,8 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
     }
     attach_native_binding(&mut command);
     #[cfg(unix)]
-    let _protocol = route_protocol_fd(&mut command).context("routing the worker protocol")?;
+    let _protocol = route_protocol_fd(&mut command, "LINTRS_WORKER_PROTOCOL_FD")
+        .context("routing the worker protocol")?;
     let status = command
         .stdin(Stdio::inherit())
         .status()
@@ -985,13 +986,57 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
     }
 }
 
-/// Gives the worker protocol its own descriptor: this process's stdout
-/// becomes the host's fd 3 (`LINTRS_WORKER_PROTOCOL_FD`), and the host's
-/// fd 1 goes to stderr, so child processes, native code or `fs.writeSync(1)`
-/// cannot interleave with responses. The returned descriptor must outlive
-/// the spawn.
+/// Startup flags for `--lsp`.
+pub struct LspOptions<'a> {
+    pub config: Option<&'a Path>,
+    pub quiet: bool,
+    pub require_native: bool,
+    pub cache_dir: Option<&'a Path>,
+}
+
+/// `--lsp`: run as a Language Server Protocol server over stdio. The server
+/// exits 0 after `shutdown` and `exit`, and 1 when the client exits it (or
+/// closes stdin) without `shutdown`, as the LSP specification asks.
+pub fn run_lsp(options: &LspOptions<'_>) -> anyhow::Result<bool> {
+    let LspOptions {
+        config,
+        quiet,
+        require_native,
+        cache_dir,
+    } = *options;
+    let mut command = host_command(config, cache_dir)?;
+    command.arg("--lsp");
+    if quiet {
+        command.arg("--quiet");
+    }
+    if require_native {
+        command.arg("--require-native");
+    }
+    attach_native_binding(&mut command);
+    #[cfg(unix)]
+    let _protocol = route_protocol_fd(&mut command, "LINTRS_LSP_PROTOCOL_FD")
+        .context("routing the LSP protocol")?;
+    let status = command
+        .stdin(Stdio::inherit())
+        .status()
+        .context("starting JavaScript rule runtime")?;
+    match status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => bail!("ESLint-compatible rule host failed: {status}"),
+    }
+}
+
+/// Gives a stdio protocol (a worker's or the language server's) its own
+/// descriptor: this process's stdout becomes the host's fd 3 (advertised in
+/// `env_name`), and the host's fd 1 goes to stderr, so child processes,
+/// native code or `fs.writeSync(1)` cannot interleave with protocol frames.
+/// The returned descriptor must outlive the spawn.
 #[cfg(unix)]
-fn route_protocol_fd(command: &mut Command) -> std::io::Result<std::os::fd::OwnedFd> {
+fn route_protocol_fd(
+    command: &mut Command,
+    env_name: &str,
+) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::process::CommandExt;
 
@@ -1008,7 +1053,7 @@ fn route_protocol_fd(command: &mut Command) -> std::io::Result<std::os::fd::Owne
     let raw = protocol.as_raw_fd();
     command
         .stdout(Stdio::from(stderr))
-        .env("LINTRS_WORKER_PROTOCOL_FD", PROTOCOL_FD.to_string());
+        .env(env_name, PROTOCOL_FD.to_string());
     // SAFETY: the hook only makes async-signal-safe calls on descriptors this
     // process owns until exec.
     unsafe {

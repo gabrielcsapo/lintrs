@@ -22,6 +22,7 @@ import {
   hasInlineGlobals,
   inlineConfigFromSource,
   inlineConfigs,
+  inlineProblemsForConfig,
   inlineGlobalsForConfig,
   mayHaveInlineConfig,
   scanInlineComments,
@@ -56,6 +57,12 @@ let nextRuleIdentity = 0;
 let activeRules;
 
 export class HostWorkerRecycleRequired extends Error {}
+
+// A file's inline configuration problems are its messages, as in ESLint.
+function addInlineProblems(config, messages) {
+  for (const problem of inlineProblemsForConfig(config))
+    messages.push({ ...problem });
+}
 
 /** Rule slots registered with this thread's runtime so far. */
 export function registeredRuleSlots() {
@@ -1365,6 +1372,7 @@ export async function runHost({
       });
       if (nativeMessages !== undefined && nativeMessages.length > 0)
         messages.push(...nativeMessages);
+      addInlineProblems(config, messages);
       if (messages.length > 1) messages.sort(compareMessages);
       return {
         filePath,
@@ -1394,6 +1402,7 @@ export async function runHost({
       lazyPositions(text),
       true,
     );
+    addInlineProblems(config, messages);
     if (messages.length > 1) messages.sort(compareMessages);
     return {
       filePath,
@@ -1480,6 +1489,9 @@ export async function runHost({
   };
   // A file's config for text it holds now: its base config with the inline
   // configuration this text has, as ESLint reads it again on every pass.
+  // TODO: rule slots are registered once, at the start of the run, so a
+  // rule only this text's inline configuration enables does not run (ESLint
+  // runs it); see the skipped test in inline-config-problems.test.mjs.
   const configForText = (filePath, text) => {
     const base = baseConfigs.getConfig(filePath);
     let config = base;

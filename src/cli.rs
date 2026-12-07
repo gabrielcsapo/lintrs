@@ -14,6 +14,7 @@ use serde::{Serialize, Serializer};
 #[derive(Parser, Serialize)]
 #[command(name = "lintrs", version)]
 #[command(group(ArgGroup::new("worker_mode").args(["worker", "persistent_worker"])))]
+#[command(group(ArgGroup::new("daemon_mode").args(["worker", "persistent_worker", "lsp"])))]
 #[serde(rename_all = "camelCase")]
 pub struct Cli {
     /// Flat-config module. Defaults to `eslint.config.mjs`.
@@ -27,7 +28,7 @@ pub struct Cli {
     #[arg(short, long, value_name = "format", default_value = "unix")]
     pub format: String,
     /// Specify file to write report to.
-    #[arg(short = 'o', long, value_name = "file", conflicts_with = "worker_mode")]
+    #[arg(short = 'o', long, value_name = "file", conflicts_with = "daemon_mode")]
     pub output_file: Option<PathBuf>,
     /// Run only error-level rules and report only errors.
     #[arg(long)]
@@ -46,7 +47,7 @@ pub struct Cli {
     #[arg(long)]
     pub require_native: bool,
     /// Write the paths of all linted files as JSON, including clean files in quiet mode.
-    #[arg(long, conflicts_with = "worker_mode")]
+    #[arg(long, conflicts_with = "daemon_mode")]
     pub files_report: Option<PathBuf>,
     /// Lint in parallel worker threads: a positive count, `auto`, or `off`.
     #[arg(long, value_name = "n|auto|off", default_value = "off", allow_hyphen_values = true, value_parser = parse_concurrency)]
@@ -56,26 +57,33 @@ pub struct Cli {
     #[arg(long, value_name = "n", allow_hyphen_values = true, value_parser = parse_positive_usize)]
     pub max_concurrency: Option<usize>,
     /// Print the configuration for the given file.
-    #[arg(long, value_name = "path", conflicts_with = "worker_mode")]
+    #[arg(long, value_name = "path", conflicts_with = "daemon_mode")]
     pub print_config: Option<PathBuf>,
     /// Populate the Node.js V8 compile cache for the host and configuration, then exit.
-    #[arg(long, conflicts_with = "worker_mode")]
+    #[arg(long, conflicts_with = "daemon_mode")]
     pub warm_cache: bool,
     /// Directory for the Node.js V8 compile cache.
     #[arg(long, value_name = "dir")]
     pub cache_dir: Option<PathBuf>,
     /// Run as a persistent NDJSON worker reading lint requests from stdin.
-    #[arg(long, conflicts_with = "persistent_worker")]
+    #[arg(long, conflicts_with_all = ["persistent_worker", "lsp"])]
     #[serde(skip)]
     pub worker: bool,
     /// Run as a Bazel persistent JSON worker reading WorkRequests from stdin.
     #[arg(
         long = "persistent_worker",
         alias = "persistent-worker",
-        conflicts_with = "worker"
+        conflicts_with_all = ["worker", "lsp"]
     )]
     #[serde(skip)]
     pub persistent_worker: bool,
+    /// Run as a Language Server Protocol (LSP) server over stdio, for editors.
+    #[arg(
+        long,
+        conflicts_with_all = ["worker_mode", "fix", "fix_dry_run", "fix_type"]
+    )]
+    #[serde(skip)]
+    pub lsp: bool,
     /// Exit cleanly after completing a worker request if RSS exceeds this limit (MiB).
     #[arg(long, value_name = "MB", value_parser = parse_positive_f64, requires = "worker_mode")]
     #[serde(skip)]
@@ -85,7 +93,7 @@ pub struct Cli {
     #[arg(long)]
     pub no_config_lookup: bool,
     /// Files or directories to lint. Default: `.`.
-    #[arg(conflicts_with = "worker_mode")]
+    #[arg(conflicts_with = "daemon_mode")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -328,7 +336,7 @@ fn cli_json(cli: &Cli) -> serde_json::Value {
             "message": format!("{message}\n"),
         });
     }
-    if cli.worker || cli.persistent_worker {
+    if cli.worker || cli.persistent_worker || cli.lsp {
         return serde_json::json!({ "mode": "delegate" });
     }
     let mode = if cli.warm_cache {
@@ -598,6 +606,41 @@ mod tests {
             "delegate"
         );
         assert_eq!(parsed(&["--worker", "src"])["mode"], "exit");
+        assert_eq!(parsed(&["--lsp"])["mode"], "delegate");
+        assert_eq!(parsed(&["--lsp", "-c", "x.mjs"])["mode"], "delegate");
+        assert_eq!(parsed(&["--lsp", "src"])["mode"], "exit");
+    }
+
+    #[test]
+    fn parses_lsp_flags_and_rejects_conflicts() {
+        let lsp = Cli::try_parse_from(["lintrs", "--lsp"]).unwrap();
+        assert!(lsp.lsp);
+        assert_eq!(lsp.config, None);
+
+        let with_config =
+            Cli::try_parse_from(["lintrs", "--lsp", "-c", "custom.mjs", "--quiet"]).unwrap();
+        assert!(with_config.lsp);
+        assert_eq!(with_config.config.as_deref(), Some("custom.mjs".as_ref()));
+        assert!(with_config.quiet);
+
+        for args in [
+            &["--lsp", "--worker"][..],
+            &["--lsp", "--persistent_worker"],
+            &["--lsp", "--print-config", "a.ts"],
+            &["--lsp", "--warm-cache"],
+            &["--lsp", "src"],
+            &["--lsp", "--files-report", "files.json"],
+            &["--lsp", "--output-file", "report.json"],
+            &["--lsp", "--worker-max-rss", "512"],
+            &["--lsp", "--fix"],
+            &["--lsp", "--fix-dry-run"],
+            &["--lsp", "--fix-type", "problem"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("lintrs").chain(args.iter().copied())).is_err(),
+                "expected `{args:?}` to be rejected"
+            );
+        }
     }
 
     #[test]

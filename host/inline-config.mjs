@@ -6,8 +6,20 @@ const require = createRequire(import.meta.url);
 const eslintRequire = createRequire(require.resolve("eslint"));
 const { ConfigCommentParser } = eslintRequire("@eslint/plugin-kit");
 const { Config } = eslintRequire("./config/config.js");
+const { assertIsRuleSeverity } = eslintRequire(
+  "./config/flat-config-schema.js",
+);
+const ruleReplacements = eslintRequire("../conf/replacements.json");
 const SourceCode = loadSourceCode(eslintRequire, require);
 const globalConfigs = new WeakMap();
+// The problems a file's inline configuration has (ESLint reports them as
+// lint messages), by the config built from it.
+const problemConfigs = new WeakMap();
+
+/** The messages for `config`'s inline configuration problems. */
+export function inlineProblemsForConfig(config) {
+  return problemConfigs.get(config) ?? [];
+}
 
 export function hasInlineGlobals(config) {
   return globalConfigs.has(config);
@@ -19,6 +31,8 @@ export function inlineGlobalsForConfig(config) {
 
 export function copyInlineGlobals(from, to) {
   if (globalConfigs.has(from)) globalConfigs.set(to, globalConfigs.get(from));
+  if (problemConfigs.has(from))
+    problemConfigs.set(to, problemConfigs.get(from));
   return to;
 }
 
@@ -31,9 +45,8 @@ export function applyInlineGlobals(sourceCode, config) {
     visitorKeys: sourceCode.visitorKeys,
   });
   scoped.applyLanguageOptions(config.languageOptions);
-  const { problems } = scoped.applyInlineConfig();
-  if (problems.length > 0)
-    throw new Error(problems.map(problem => problem.message).join("\n"));
+  // Its problems are the file's messages (`inlineConfigFromSource`).
+  scoped.applyInlineConfig();
   scoped.finalize();
 }
 
@@ -112,13 +125,40 @@ export function collectInlineRuleIds(sources) {
   return ids;
 }
 
+// A lint message for an inline configuration problem at `comment`, as
+// ESLint's `FileReport` creates it (ESLint columns are 1-based).
+function inlineProblem(comment, { ruleId = null, message, fatal = false }) {
+  const { start, end } = comment.loc;
+  return {
+    ruleId,
+    message,
+    line: start.line,
+    column: start.column + 1,
+    endLine: end.line,
+    endColumn: end.column + 1,
+    severity: 2,
+    nodeType: null,
+    ...(fatal ? { fatal: true } : {}),
+  };
+}
+
+const missingRuleMessage = ruleId =>
+  Object.hasOwn(ruleReplacements.rules, ruleId)
+    ? `Rule '${ruleId}' was removed and replaced by: ${ruleReplacements.rules[ruleId].join(", ")}`
+    : `Definition for rule '${ruleId}' was not found.`;
+
 /** Applies one pre-scanned inline comment record to `base` (updating `rules`
  * with any inline-enabled rules). Returns `undefined` if `noInlineConfig` is
- * set on `base`. */
+ * set on `base`. As ESLint's linter does, a comment that does not parse, an
+ * unknown rule, an invalid rule configuration or global, or a rule already
+ * configured by an earlier comment is reported as a message (see
+ * `inlineProblemsForConfig`) and the rest of the configuration applies. */
 export function inlineConfigFromSource(source, base, rules) {
   if (base.linterOptions?.noInlineConfig) return undefined;
   const parser = getCommentParser();
   const merged = { ...base.rules };
+  const inline = new Set();
+  const problems = [];
   let globals;
   for (const comment of source.comments) {
     if (comment.type !== "Block") continue;
@@ -127,29 +167,85 @@ export function inlineConfigFromSource(source, base, rules) {
       globals ??= Object.create(null);
       for (const [id, value] of Object.entries(
         parser.parseStringConfig(directive.value),
-      ))
-        globals[id] = normalizeGlobal(value);
+      )) {
+        try {
+          globals[id] = normalizeGlobal(value);
+        } catch (error) {
+          problems.push(
+            inlineProblem(comment, { message: error.message, fatal: true }),
+          );
+        }
+      }
       continue;
     }
     if (directive?.label !== "eslint") continue;
     const parsed = parser.parseJSONLikeConfig(directive.value);
-    if (!parsed.ok)
-      throw new Error(`${source.filePath}: ${parsed.error.message}`);
+    if (!parsed.ok) {
+      problems.push(
+        inlineProblem(comment, {
+          message: parsed.error.message,
+          fatal: true,
+        }),
+      );
+      continue;
+    }
     for (const [id, value] of Object.entries(parsed.config)) {
       const rule = base.getRuleDefinition(id);
-      if (rule === undefined)
-        throw new Error(`Inline configuration refers to unknown rule ${id}`);
-      rules.set(id, rule);
-      const setting = Array.isArray(value) ? [...value] : [value];
-      setting[0] =
-        typeof setting[0] === "number" ? setting[0] : levels[setting[0]];
-      if (setting.length === 1)
-        setting.push(...(base.rules[id]?.slice(1) ?? []));
-      merged[id] = setting;
+      if (rule === undefined) {
+        problems.push(
+          inlineProblem(comment, {
+            ruleId: id,
+            message: missingRuleMessage(id),
+          }),
+        );
+        continue;
+      }
+      if (inline.has(id)) {
+        problems.push(
+          inlineProblem(comment, {
+            message: `Rule "${id}" is already configured by another configuration comment in the preceding code. This configuration is ignored.`,
+          }),
+        );
+        continue;
+      }
+      try {
+        const setting = Array.isArray(value) ? [...value] : [value];
+        assertIsRuleSeverity(id, setting[0]);
+        setting[0] =
+          typeof setting[0] === "number" ? setting[0] : levels[setting[0]];
+        let validate = true;
+        if (setting.length === 1 && Object.hasOwn(base.rules ?? {}, id)) {
+          setting.push(...base.rules[id].slice(1));
+          // An enabled rule's options were validated with its config.
+          if (base.rules[id][0] > 0) validate = false;
+        }
+        if (validate) base.validateRulesConfig({ [id]: setting });
+        rules.set(id, rule);
+        merged[id] = setting;
+        inline.add(id);
+      } catch (error) {
+        // A rule whose own schema is invalid fails the run, as in ESLint.
+        if (error.code === "ESLINT_INVALID_RULE_OPTIONS_SCHEMA") throw error;
+        let message = error.message
+          .slice(
+            error.message.startsWith('Key "rules":')
+              ? error.message.indexOf(":", 12) + 1
+              : error.message.indexOf(":") + 1,
+          )
+          .trim();
+        if (error.messageTemplate) message += ` You passed "${value}".`;
+        problems.push(
+          inlineProblem(comment, {
+            ruleId: id,
+            message: `Inline configuration for rule "${id}" is invalid:\n\t${message}\n`,
+          }),
+        );
+      }
     }
   }
   const normalized = new Config({ ...base, language: "@/js", rules: merged });
   if (globals !== undefined) globalConfigs.set(normalized, globals);
+  if (problems.length > 0) problemConfigs.set(normalized, problems);
   return normalized;
 }
 
