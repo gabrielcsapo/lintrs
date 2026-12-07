@@ -141,12 +141,13 @@ export function nativeBinding() {
 export function pinNativeBinding() {
   const path = process.env.LINTRS_IN_PROCESS_BINDING;
   try {
-    createRequire(import.meta.url)(
+    return createRequire(import.meta.url)(
       path !== undefined && isAbsolute(path) ? path : nativeBinding(),
     );
   } catch {
     // Without a loadable binding no worker loads one either; the threads
     // that need it report why.
+    return undefined;
   }
 }
 

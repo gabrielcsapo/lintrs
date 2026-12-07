@@ -24,14 +24,16 @@ import {
   LSP_SERVER_NOT_INITIALIZED,
   LineIndex,
   LspMessageParser,
+  WATCHED_FILES,
   applyContentChanges,
+  canonicalizePath,
   computeCodeActions,
   createLspWriter,
   disableFileEdit,
   disableLineEdit,
   encodeLspMessage,
   findConfigFile,
-  isJsxChildLine,
+  jsxChildLines,
   messageToDiagnostic,
   minimalEdits,
   normalizeSettings,
@@ -674,41 +676,73 @@ test("disable comments follow indentation, shebangs, existing directives and JSX
   const jsx =
     "export const A = () => (\n  <div>\n    <span onClick={() => go()} />\n    {items}\n    <b />\n  </div>\n);\n";
   const options = { languageId: "javascriptreact", filePath: "/a.jsx" };
+  const disable = (text, line, ruleId, opts = options) =>
+    apply(
+      text,
+      disableLineEdit(text, line, ruleId, {
+        jsx: jsxChildLines(text, [line], opts).has(line),
+      }),
+    );
   assert.equal(
-    apply(jsx, disableLineEdit(jsx, 2, "r", options)),
+    disable(jsx, 2, "r"),
     jsx.replace(
       "    <span",
       "    {/* eslint-disable-next-line r */}\n    <span",
     ),
   );
   assert.equal(
-    apply(jsx, disableLineEdit(jsx, 4, "r", options)),
+    disable(jsx, 4, "r"),
     jsx.replace(
       "    <b />",
       "    {/* eslint-disable-next-line r */}\n    <b />",
     ),
   );
-  // The opening element itself, a type argument and a .ts file are code.
-  assert.equal(isJsxChildLine(jsx, jsx.indexOf("  <div>"), options), false);
+  // Children after expression containers, including one spanning lines.
+  const containers =
+    "const A = () => (\n  <ul>\n    {a}\n    {b.map(x => (\n      <li>{x}</li>\n    ))}\n    {c}\n  </ul>\n);\n";
+  assert.deepEqual(
+    [...jsxChildLines(containers, [0, 1, 2, 3, 4, 5, 6, 7], options)],
+    [2, 3, 6, 7],
+  );
+  assert.equal(
+    disable(containers, 3, "r"),
+    containers.replace(
+      "    {b.map",
+      "    {/* eslint-disable-next-line r */}\n    {b.map",
+    ),
+  );
+  // Code after a JSX expression is code, not children.
+  const ternary = "const v = cond ? <A />\n  : <B />;\n";
+  assert.equal(
+    disable(ternary, 1, "r"),
+    "const v = cond ? <A />\n  // eslint-disable-next-line r\n  : <B />;\n",
+  );
+  const statement = "const el = <div />\nfoo()\n";
+  assert.equal(
+    disable(statement, 1, "r"),
+    "const el = <div />\n// eslint-disable-next-line r\nfoo()\n",
+  );
+  // The opening element itself, a type argument, a .ts file and a buffer
+  // that does not parse are code.
+  assert.equal(jsxChildLines(jsx, [1], options).size, 0);
   const generic = "type A = Array<string>\nconst b = 1\n";
   assert.equal(
-    isJsxChildLine(generic, generic.indexOf("const"), {
+    jsxChildLines(generic, [1], {
       languageId: "typescriptreact",
       filePath: "/a.tsx",
-    }),
-    false,
+    }).size,
+    0,
   );
   assert.equal(
-    isJsxChildLine(jsx, jsx.indexOf("    <span"), {
-      languageId: "typescript",
-      filePath: "/a.ts",
-    }),
-    false,
+    jsxChildLines(jsx, [2], { languageId: "typescript", filePath: "/a.ts" })
+      .size,
+    0,
   );
+  assert.equal(jsxChildLines("<div>\n  <b>\n", [1], options).size, 0);
   const inJsx =
     "<div>\n  {/* eslint-disable-next-line a */}\n  <b />\n</div>\n";
   assert.equal(
-    apply(inJsx, disableLineEdit(inJsx, 2, "c", options)),
+    disable(inJsx, 2, "c"),
     "<div>\n  {/* eslint-disable-next-line a, c */}\n  <b />\n</div>\n",
   );
 
@@ -726,6 +760,26 @@ test("disable comments follow indentation, shebangs, existing directives and JSX
   assert.equal(
     apply("foo();\n", disableFileEdit("foo();\n", "r")),
     "/* eslint-disable r */\nfoo();\n",
+  );
+
+  // The document's own line ending.
+  const crlf = "#!/usr/bin/env node\r\nif (a) {\r\n  foo();\r\n}\r\n";
+  assert.equal(
+    apply(crlf, disableLineEdit(crlf, 2, "r")),
+    "#!/usr/bin/env node\r\nif (a) {\r\n  // eslint-disable-next-line r\r\n  foo();\r\n}\r\n",
+  );
+  assert.equal(
+    apply(crlf, disableFileEdit(crlf, "r")),
+    "#!/usr/bin/env node\r\n/* eslint-disable r */\r\nif (a) {\r\n  foo();\r\n}\r\n",
+  );
+  assert.equal(
+    apply("foo();\r\n", disableFileEdit("foo();\r\n", "r")),
+    "/* eslint-disable r */\r\nfoo();\r\n",
+  );
+  const jsxCrlf = "<div>\r\n  <b />\r\n</div>\r\n";
+  assert.equal(
+    disable(jsxCrlf, 1, "r"),
+    "<div>\r\n  {/* eslint-disable-next-line r */}\r\n  <b />\r\n</div>\r\n",
   );
 });
 
@@ -761,6 +815,35 @@ test("findConfigFile finds the nearest config in ESLint's order", t => {
     findConfigFile(join(dir, "other/a.js")),
     join(dir, "eslint.config.mjs"),
   );
+});
+
+test("canonicalizePath resolves directories but keeps a symlinked file's own name", t => {
+  const dir = makeTempDir(t);
+  write(join(dir, "common/shared.js"), "export {};\n");
+  mkdirSync(join(dir, "src"));
+  symlinkSync("../common/shared.js", join(dir, "src/shared.js"));
+  symlinkSync(join(dir, "src"), join(dir, "linked"));
+  assert.equal(
+    canonicalizePath(join(dir, "src/shared.js")),
+    join(dir, "src/shared.js"),
+  );
+  assert.equal(
+    canonicalizePath(join(dir, "linked/shared.js")),
+    join(dir, "src/shared.js"),
+  );
+  assert.equal(
+    canonicalizePath(join(dir, "linked/new/unsaved.js")),
+    join(dir, "src/new/unsaved.js"),
+  );
+  assert.equal(
+    canonicalizePath(join(dir, "common/shared.js")),
+    join(dir, "common/shared.js"),
+  );
+  if (existsSync(join(dir, "COMMON/SHARED.JS")))
+    assert.equal(
+      canonicalizePath(join(dir, "COMMON/SHARED.JS")),
+      join(dir, "common/shared.js"),
+    );
 });
 
 test("normalizeSettings reads the VS Code extension's settings shape", () => {
@@ -1325,6 +1408,64 @@ test("lintrs --lsp disable comments, JSX children and shebangs end to end", asyn
     [],
   );
 
+  // Children after expression containers take the JSX form; code after a
+  // JSX expression (a ternary branch, the next statement) takes `//`.
+  const listPath = join(dir, "list.jsx");
+  const list =
+    "export const List = ({ a, b }) => (\n  <ul>\n    {a}\n    {b.map(x => console.log(x))}\n  </ul>\n);\nexport const pick = c => c ? <i />\n  : console.log(2);\nexport const el = <div />\nconsole.log(3)\n";
+  const listUri = lsp.open(listPath, list);
+  const listDiags = (await lsp.waitForDiagnostics(listUri)).diagnostics;
+  assert.deepEqual(
+    listDiags.map(d => d.range.start.line),
+    [3, 7, 9],
+  );
+  const lineDisables = [];
+  for (const diagnostic of listDiags) {
+    const { result } = await lsp.codeActions(listUri, diagnostic.range, [
+      "quickfix",
+    ]);
+    lineDisables.push(
+      ...result.find(a => a.title === "Disable no-console for this line").edit
+        .changes[listUri],
+    );
+  }
+  const listDisabled = applyTextEdits(list, lineDisables);
+  assert.equal(
+    listDisabled,
+    "export const List = ({ a, b }) => (\n  <ul>\n    {a}\n    {/* eslint-disable-next-line no-console */}\n    {b.map(x => console.log(x))}\n  </ul>\n);\nexport const pick = c => c ? <i />\n  // eslint-disable-next-line no-console\n  : console.log(2);\nexport const el = <div />\n// eslint-disable-next-line no-console\nconsole.log(3)\n",
+  );
+  lsp.change(listUri, 2, listDisabled);
+  assert.deepEqual(
+    (await lsp.waitForDiagnostics(listUri, d => d.version === 2)).diagnostics,
+    [],
+  );
+
+  // A CRLF document gets CRLF comments.
+  const crlfPath = join(dir, "crlf.js");
+  const crlf = "if (a) {\r\n  debugger;\r\n}\r\n";
+  const crlfUri = lsp.open(crlfPath, crlf);
+  const [crlfDiag] = (await lsp.waitForDiagnostics(crlfUri)).diagnostics;
+  const crlfActions = (
+    await lsp.codeActions(crlfUri, crlfDiag.range, ["quickfix"])
+  ).result;
+  assert.equal(
+    applyTextEdits(
+      crlf,
+      crlfActions.find(a => a.title === "Disable no-debugger for this line")
+        .edit.changes[crlfUri],
+    ),
+    "if (a) {\r\n  // eslint-disable-next-line no-debugger\r\n  debugger;\r\n}\r\n",
+  );
+  assert.equal(
+    applyTextEdits(
+      crlf,
+      crlfActions.find(
+        a => a.title === "Disable no-debugger for the entire file",
+      ).edit.changes[crlfUri],
+    ),
+    "/* eslint-disable no-debugger */\r\nif (a) {\r\n  debugger;\r\n}\r\n",
+  );
+
   const scriptPath = join(dir, "tool.js");
   const script = "#!/usr/bin/env node\ndebugger;\nconsole.log(1);\n";
   const scriptUri = lsp.open(scriptPath, script);
@@ -1580,6 +1721,229 @@ test("lintrs --lsp reloads configuration on workspace/didChangeWatchedFiles", as
     d => d.diagnostics.length === 1,
   );
   assert.equal(reloaded.diagnostics[0].code, "no-debugger");
+  await lsp.stop();
+});
+
+test("lintrs --lsp fix-all fixes error-level problems with quiet, and problems mode lints on demand when linting on save", async t => {
+  const dir = makeTempDir(t);
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    pluginConfig({ "prefer-const": "error", semi: "warn" }),
+  );
+  let settings = { quiet: true };
+  const lsp = startLsp(t, dir, {
+    onRequest: {
+      "workspace/configuration": params => params.items.map(() => settings),
+    },
+  });
+  await lsp.initialize({
+    capabilities: { workspace: { configuration: true } },
+  });
+  const fixAll = async (uri, text) => {
+    const { result } = await lsp.codeActions(uri, WHOLE, [
+      "source.fixAll.lintrs",
+    ]);
+    assert.equal(result.length, 1, JSON.stringify(result));
+    return applyTextEdits(text, result[0].edit.changes[uri]);
+  };
+  const source = "let a = 1\nfoo(a)\n";
+  const uri = lsp.open(join(dir, "a.js"), source);
+  assert.deepEqual(
+    (await lsp.waitForDiagnostics(uri)).diagnostics.map(d => d.code),
+    ["prefer-const"],
+  );
+  // quiet: the error is fixed, not the warning, though no error remains.
+  assert.equal(await fixAll(uri, source), "const a = 1\nfoo(a)\n");
+
+  // Linting on save, the save's fixes are asked for before its didSave.
+  settings = { run: "onSave", codeActionsOnSave: { mode: "problems" } };
+  lsp.notify("workspace/didChangeConfiguration", { settings: null });
+  await lsp.waitForDiagnostics(uri, d => d.diagnostics.length === 3);
+  const edited = "let b = 2\nfoo(b)\n";
+  lsp.change(uri, 2, edited);
+  // One pass over its problems' fixes: `semi` on line 1 touches
+  // `prefer-const`'s fix and waits for a later pass.
+  assert.equal(await fixAll(uri, edited), "const b = 2\nfoo(b);\n");
+  await lsp.stop();
+});
+
+test("lintrs --lsp resets removed settings to their defaults", async t => {
+  const dir = makeTempDir(t);
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    pluginConfig({ "no-debugger": "error", "no-console": "warn" }),
+  );
+  const source = "debugger;\nconsole.log(1);\n";
+  const codes = d => d.diagnostics.map(diagnostic => diagnostic.code);
+
+  // Pulled through workspace/configuration.
+  let settings = { quiet: true };
+  const pulled = startLsp(t, dir, {
+    onRequest: {
+      "workspace/configuration": params => params.items.map(() => settings),
+    },
+  });
+  await pulled.initialize({
+    capabilities: { workspace: { configuration: true } },
+  });
+  const uri = pulled.open(join(dir, "a.js"), source);
+  assert.deepEqual(codes(await pulled.waitForDiagnostics(uri)), [
+    "no-debugger",
+  ]);
+  settings = {};
+  pulled.notify("workspace/didChangeConfiguration", { settings: null });
+  assert.deepEqual(
+    codes(await pulled.waitForDiagnostics(uri, d => d.diagnostics.length > 1)),
+    ["no-debugger", "no-console"],
+  );
+  await pulled.stop();
+
+  // Pushed with didChangeConfiguration.
+  const pushed = startLsp(t, dir);
+  await pushed.initialize();
+  pushed.notify("workspace/didChangeConfiguration", {
+    settings: { lintrs: { quiet: true } },
+  });
+  const pushedUri = pushed.open(join(dir, "a.js"), source);
+  assert.deepEqual(
+    codes(
+      await pushed.waitForDiagnostics(
+        pushedUri,
+        d => d.diagnostics.length === 1,
+      ),
+    ),
+    ["no-debugger"],
+  );
+  pushed.notify("workspace/didChangeConfiguration", {
+    settings: { lintrs: {} },
+  });
+  assert.deepEqual(
+    codes(
+      await pushed.waitForDiagnostics(pushedUri, d => d.diagnostics.length > 1),
+    ),
+    ["no-debugger", "no-console"],
+  );
+  await pushed.stop();
+});
+
+test("lintrs --lsp publishes a save's problems when the text changes during its lint", async t => {
+  const dir = makeTempDir(t);
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    pluginConfig({ "no-debugger": "error", "test/slow": "error" }),
+  );
+  const lsp = startLsp(t, dir, {
+    onRequest: {
+      "workspace/configuration": params =>
+        params.items.map(() => ({ run: "onSave" })),
+    },
+  });
+  await lsp.initialize({
+    capabilities: { workspace: { configuration: true } },
+  });
+  const uri = lsp.open(join(dir, "a.js"), "export {};\n");
+  assert.deepEqual((await lsp.waitForDiagnostics(uri)).diagnostics, []);
+  const saved = "debugger;\n// SLOW\n";
+  lsp.change(uri, 2, saved);
+  lsp.notify("textDocument/didSave", { textDocument: { uri }, text: saved });
+  // Typing while the save's lint (four seconds of `test/slow`) runs.
+  await new Promise(resolveDelay => setTimeout(resolveDelay, 1000));
+  lsp.change(uri, 3, "debugger;\n// SLOW\nfoo();\n");
+  const published = await lsp.waitForDiagnostics(uri, d => d.version === 2);
+  assert.deepEqual(
+    published.diagnostics.map(d => d.code),
+    ["no-debugger"],
+  );
+  await lsp.stop();
+});
+
+test("lintrs --lsp lints a symlinked file where it is opened", async t => {
+  const dir = makeTempDir(t);
+  write(join(dir, "common/shared.js"), "export {};\n");
+  write(
+    join(dir, "app/eslint.config.mjs"),
+    pluginConfig({ "no-debugger": "error" }),
+  );
+  mkdirSync(join(dir, "app/src"));
+  const link = join(dir, "app/src/shared.js");
+  symlinkSync("../../common/shared.js", link);
+  const lsp = startLsp(t, join(dir, "app"));
+  await lsp.initialize();
+  const uri = lsp.open(link, "debugger;\n");
+  const published = await lsp.waitForDiagnostics(uri);
+  assert.deepEqual(
+    published.diagnostics.map(d => d.code),
+    ["no-debugger"],
+  );
+  await lsp.stop();
+});
+
+test("lintrs --lsp registers file watchers and reloads only the config root a change affects", async t => {
+  const dir = makeTempDir(t);
+  const configA = join(dir, "a/eslint.config.mjs");
+  write(configA, pluginConfig({ "no-debugger": "off" }));
+  write(
+    join(dir, "b/eslint.config.mjs"),
+    pluginConfig({ "no-debugger": "off" }),
+  );
+  const lsp = startLsp(t, dir);
+  await lsp.initialize({
+    capabilities: {
+      workspace: { didChangeWatchedFiles: { dynamicRegistration: true } },
+    },
+  });
+  const registration = await lsp.waitFor(
+    message => message.method === "client/registerCapability",
+    "client/registerCapability",
+  );
+  assert.deepEqual(registration.params.registrations, [
+    {
+      id: "lintrs-watched-files",
+      method: "workspace/didChangeWatchedFiles",
+      registerOptions: { watchers: WATCHED_FILES },
+    },
+  ]);
+  assert.deepEqual(
+    WATCHED_FILES.map(watcher => watcher.globPattern),
+    [
+      "**/{eslint.config.js,eslint.config.mjs,eslint.config.cjs,eslint.config.ts,eslint.config.mts,eslint.config.cts}",
+      "**/package.json",
+      "**/tsconfig*.json",
+    ],
+  );
+  const uriA = lsp.open(join(dir, "a/x.js"), "debugger;\n");
+  const uriB = lsp.open(join(dir, "b/x.js"), "debugger;\n");
+  assert.deepEqual((await lsp.waitForDiagnostics(uriA)).diagnostics, []);
+  assert.deepEqual((await lsp.waitForDiagnostics(uriB)).diagnostics, []);
+
+  writeFileSync(configA, pluginConfig({ "no-debugger": "error" }));
+  const future = new Date(Date.now() + 5000);
+  utimesSync(configA, future, future);
+  lsp.notify("workspace/didChangeWatchedFiles", {
+    changes: [{ uri: pathToFileURL(configA).href, type: 2 }],
+  });
+  const reloaded = await lsp.waitForDiagnostics(
+    uriA,
+    d => d.diagnostics.length === 1,
+  );
+  assert.equal(reloaded.diagnostics[0].code, "no-debugger");
+  // b's lint, were one scheduled, finishes before its code actions.
+  await lsp.codeActions(uriB, WHOLE, ["quickfix"]);
+  assert.equal(lsp.published(uriB).length, 0);
+
+  // A config created under a folder applies to its open documents.
+  const nested = join(dir, "b/sub/eslint.config.mjs");
+  const uriNested = lsp.open(join(dir, "b/sub/y.js"), "debugger;\n");
+  assert.deepEqual((await lsp.waitForDiagnostics(uriNested)).diagnostics, []);
+  write(nested, pluginConfig({ "no-debugger": "warn" }));
+  lsp.notify("workspace/didChangeWatchedFiles", {
+    changes: [{ uri: pathToFileURL(nested).href, type: 1 }],
+  });
+  assert.equal(
+    (await lsp.waitForDiagnostics(uriNested, d => d.diagnostics.length === 1))
+      .diagnostics[0].severity,
+    2,
+  );
   await lsp.stop();
 });
 

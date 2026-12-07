@@ -522,8 +522,8 @@ fn comments_json(file_path: &Path, text: &str) -> anyhow::Result<Option<Vec<serd
 }
 
 /// `--inline-comments`: file paths on stdin; for each file whose text has an
-/// inline configuration comment (`/* eslint ... */`, `/* global ... */`, `#`
-/// in GraphQL), its path and comments, in input order. The files are read
+/// inline configuration comment (`/* eslint ... */`, `/* global ... */`,
+/// `/* exported ... */`, `#` in GraphQL), its path and comments, in input order. The files are read
 /// and checked on all cores, so the host never reads every file just to look
 /// for one.
 pub fn inline_comments() -> anyhow::Result<()> {
@@ -548,7 +548,7 @@ pub fn inline_comments_json(input: &str) -> anyhow::Result<String> {
         },
     }
     let targets: Vec<Target> = serde_json::from_str(input)?;
-    let pattern = regex::Regex::new(r"(?:/\*|#)\s*(?:eslint|globals?)\s")?;
+    let pattern = regex::Regex::new(r"(?:/\*|#)\s*(?:eslint|globals?|exported)\s")?;
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let chunk = targets.len().div_ceil(threads).max(1);
     let found = std::thread::scope(|scope| {
@@ -621,6 +621,135 @@ pub fn directive_rule_ids_json(input: &str) -> anyhow::Result<String> {
     Ok(serde_json::to_string(&directives::named_rule_ids(
         &comments,
     ))?)
+}
+
+/// `--jsx-child-lines`: `{ filePath, text, lines }` on stdin; for each
+/// 1-based line (lines end at `\n`, `\r\n` or `\r`, as editors count them),
+/// whether its first token sits among a JSX element's or fragment's
+/// children, where a comment must be a `{/* */}` expression rather than
+/// `//`, which would be text. A file that does not parse has none.
+pub fn jsx_child_lines() -> anyhow::Result<()> {
+    let input = std::io::read_to_string(std::io::stdin().lock())?;
+    print!("{}", jsx_child_lines_json(&input)?);
+    Ok(())
+}
+
+/// The `--jsx-child-lines` transform as a function, for the in-process binding.
+pub fn jsx_child_lines_json(input: &str) -> anyhow::Result<String> {
+    use oxc_ast::ast::{JSXChild, JSXElement, JSXFragment};
+    use oxc_ast_visit::{Visit, walk};
+    use oxc_span::GetSpan;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        file_path: PathBuf,
+        text: String,
+        lines: Vec<usize>,
+    }
+    /// Where children may start (after the opening tag, up to the closing
+    /// tag) and the children that are not text, inside which a position
+    /// belongs to that child instead.
+    struct Region {
+        start: u32,
+        end: u32,
+        nested: Vec<(u32, u32)>,
+    }
+    #[derive(Default)]
+    struct Regions(Vec<Region>);
+    impl Regions {
+        fn add(&mut self, start: u32, end: u32, children: &[JSXChild<'_>]) {
+            let nested = children
+                .iter()
+                .filter(|child| !matches!(child, JSXChild::Text(_)))
+                .map(|child| (child.span().start, child.span().end))
+                .collect();
+            self.0.push(Region { start, end, nested });
+        }
+    }
+    impl<'a> Visit<'a> for Regions {
+        fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
+            if let Some(closing) = &it.closing_element {
+                self.add(
+                    it.opening_element.span.end,
+                    closing.span.start,
+                    &it.children,
+                );
+            }
+            walk::walk_jsx_element(self, it);
+        }
+        fn visit_jsx_fragment(&mut self, it: &JSXFragment<'a>) {
+            self.add(
+                it.opening_fragment.span.end,
+                it.closing_fragment.span.start,
+                &it.children,
+            );
+            walk::walk_jsx_fragment(self, it);
+        }
+    }
+
+    let Input {
+        file_path,
+        text,
+        lines,
+    } = serde_json::from_str(input)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut source_type = SourceType::from_path(&file_path)?;
+    if source_type.is_javascript() {
+        source_type = source_type.with_jsx(true);
+    }
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, text, source_type)
+        .with_options(ParseOptions {
+            allow_return_outside_function: true,
+            ..ParseOptions::default()
+        })
+        .parse();
+    let mut regions = Regions::default();
+    if parsed.diagnostics.is_empty() && source_type.is_jsx() {
+        regions.visit_program(&parsed.program);
+    }
+    let bytes = text.as_bytes();
+    let mut starts = vec![0usize];
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
+                index += 1;
+                starts.push(index + 1);
+            }
+            b'\r' | b'\n' => starts.push(index + 1),
+            _ => {}
+        }
+        index += 1;
+    }
+    let found: Vec<bool> = lines
+        .iter()
+        .map(|&line| {
+            let Some(&start) = line.checked_sub(1).and_then(|line| starts.get(line)) else {
+                return false;
+            };
+            let mut first = start;
+            while first < bytes.len() && matches!(bytes[first], b' ' | b'\t') {
+                first += 1;
+            }
+            if first >= bytes.len() || matches!(bytes[first], b'\r' | b'\n') {
+                return false;
+            }
+            let Ok(first) = u32::try_from(first) else {
+                return false;
+            };
+            regions.0.iter().any(|region| {
+                region.start <= first
+                    && first <= region.end
+                    && !region
+                        .nested
+                        .iter()
+                        .any(|&(start, end)| start < first && first < end)
+            })
+        })
+        .collect();
+    Ok(serde_json::to_string(&found)?)
 }
 
 /// The `--finalize-host` transform as a function, for the in-process binding.
@@ -713,39 +842,42 @@ fn finalize_file(
                 Some("global" | "globals")
             )
     };
-    for comment in &comments {
-        let value = comment.value.trim();
-        if (is_global(comment) && (!file.handled_inline_globals || file.no_inline_config))
-            || (comment.kind == CommentKind::Block && value.starts_with("exported "))
-            || (file.no_inline_config
-                && (value.starts_with("eslint-")
-                    || directives::is_extra_directive(&comment.value, extra_prefixes)))
-        {
-            bail!(
-                "unsupported inline configuration in {} at byte {}; unused-inline severity {}",
-                file.file_path.display(),
-                comment.start,
-                file.report_unused_inline_configs
-            );
-        }
+    // `noInlineConfig` turns every inline configuration comment into a
+    // warning (`no_inline_config_warnings`). Otherwise the host applied rule
+    // configuration, globals and `exported` before the rules ran; a global
+    // it did not apply would change what rules report.
+    if !file.no_inline_config
+        && let Some(comment) = comments
+            .iter()
+            .find(|comment| is_global(comment) && !file.handled_inline_globals)
+    {
+        bail!(
+            "unsupported inline configuration in {} at byte {}; unused-inline severity {}",
+            file.file_path.display(),
+            comment.start,
+            file.report_unused_inline_configs
+        );
     }
     let index = LineIndex::with_js_line_terminators(&file.text, !is_graphql);
-    let disable_comments: Vec<_> = comments
-        .iter()
-        .filter(|comment| {
-            !(comment.value.trim().starts_with("eslint ")
-                || file.handled_inline_globals && is_global(comment))
-        })
-        .cloned()
-        .collect();
-    let directives = directives::collect(
-        &index,
-        &disable_comments,
-        if is_graphql { "GraphQL" } else { "TypeScript" },
-        extra_prefixes,
-        &|id| known_rules.contains(id) || file.known_rules.iter().any(|known| known == id),
-    );
+    let disable_comments: Vec<_> = if file.no_inline_config {
+        Vec::new()
+    } else {
+        comments
+            .iter()
+            .filter(|comment| {
+                !(comment.value.trim().starts_with("eslint ")
+                    || file.handled_inline_globals && is_global(comment))
+            })
+            .cloned()
+            .collect()
+    };
+    let directives = directives::collect(&index, &disable_comments, extra_prefixes, &|id| {
+        known_rules.contains(id) || file.known_rules.iter().any(|known| known == id)
+    });
     let mut all = directives.problems.clone();
+    if file.no_inline_config {
+        all.extend(directives::no_inline_config_warnings(&index, &comments));
+    }
     all.extend(file.messages);
     all.sort_by_key(|message| (message.line, message.column));
     let messages: Vec<_> = directives
@@ -1178,8 +1310,46 @@ mod tests {
                     super::finalize(serde_json::from_value(input.clone()).unwrap()).unwrap();
                 assert_eq!(results.len(), 1);
                 assert!(results[0].messages.is_empty());
+                // Under `noInlineConfig` ESLint warns instead.
                 input["files"][0]["noInlineConfig"] = serde_json::json!(true);
-                assert!(super::finalize(serde_json::from_value(input).unwrap()).is_err());
+                input["files"][0]["handledInlineGlobals"] = serde_json::json!(false);
+                let results = super::finalize(serde_json::from_value(input).unwrap()).unwrap();
+                assert_eq!(results[0].messages.len(), 1);
+                assert_eq!(results[0].messages[0].severity, 1);
+                assert_eq!(
+                    results[0].messages[0].message,
+                    format!(
+                        "'/* {label}{separator}value: readonly */' has no effect because you have 'noInlineConfig' setting in your config."
+                    )
+                );
+            }
+        }
+    }
+
+    /// `exported` (applied by the host) and `eslint-env` (ignored under flat
+    /// config) comments report nothing, as in ESLint.
+    #[test]
+    fn exported_and_eslint_env_comments_report_nothing() {
+        for text in [
+            "/* exported value */\nvar value;\n",
+            "/* eslint-env node */\nvalue;\n",
+        ] {
+            for path in ["sample.js", "sample.ts"] {
+                let input = serde_json::json!({
+                    "files": [{
+                        "filePath": path,
+                        "text": text,
+                        "messages": [],
+                        "usedDeprecatedRules": [],
+                        "skippedRules": [],
+                        "noInlineConfig": false,
+                        "reportUnusedDisableDirectives": 2,
+                        "reportUnusedInlineConfigs": 2,
+                    }],
+                    "knownRules": [],
+                });
+                let results = super::finalize(serde_json::from_value(input).unwrap()).unwrap();
+                assert!(results[0].messages.is_empty(), "{path}: {text}");
             }
         }
     }

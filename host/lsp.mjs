@@ -12,12 +12,19 @@
 // Messages are handled in arrival order, without waiting on lints: requests
 // that need a lint (code actions, commands) answer when it is done, so a slow
 // or crashed lint never holds up the messages behind it.
-import { existsSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  writeSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import { applyFixes } from "./fix.mjs";
+import { hostCommand, useEngineBinding } from "./host-command.mjs";
 import { pinNativeBinding } from "./native/home.mjs";
 import { formatErrorDetails, inputSignature } from "./persistent-worker.mjs";
 
@@ -64,6 +71,13 @@ const MESSAGE_TYPE_ERROR = 1;
 
 const QUICKFIX = "quickfix";
 const SOURCE_FIX_ALL = "source.fixAll";
+/** The files whose changes reload lint threads, as client watchers. */
+export const WATCHED_FILES = [
+  { globPattern: `**/{${CONFIG_FILENAMES.join(",")}}` },
+  { globPattern: "**/package.json" },
+  { globPattern: "**/tsconfig*.json" },
+];
+
 export const SOURCE_FIX_ALL_LINTRS = "source.fixAll.lintrs";
 export const COMMAND_APPLY_ALL_FIXES = "lintrs.applyAllFixes";
 export const COMMAND_SHOW_DOCUMENTATION = "lintrs.showDocumentation";
@@ -242,23 +256,43 @@ export function applyContentChanges(text, contentChanges) {
  * `/tmp` -> `/private/tmp`) and case differences on case-insensitive file
  * systems match between configs, documents and type services: in-memory
  * text is keyed by this path, which must be the one the engine discovers.
- * An unsaved file keeps its own name under its directory's real path.
+ * The file keeps its own name: a symlinked file is linted where it is
+ * opened (its directory's config, patterns and ignores), as ESLint lints
+ * the path it is given. An unsaved file keeps its own name under its
+ * directory's real path.
  */
 export function canonicalizePath(filePath) {
   const absolute = resolve(filePath);
-  const missingSegments = [];
-  let current = absolute;
-  for (;;) {
-    try {
+  const name = basename(absolute);
+  const parent = dirname(absolute);
+  if (parent === absolute) return absolute;
+  try {
+    if (!lstatSync(absolute).isSymbolicLink()) {
       // The native realpath also gives the case the file system stores, so
       // a document's path is the one the engine and type services see.
+      const real = realpathSync.native(absolute);
+      if (basename(real).toLowerCase() === name.toLowerCase())
+        return join(realDirectory(parent), basename(real));
+    }
+  } catch {
+    // Unsaved: keep the name.
+  }
+  return join(realDirectory(parent), name);
+}
+
+/** `directory`'s real path, its missing trailing segments kept as given. */
+function realDirectory(directory) {
+  const missingSegments = [];
+  let current = directory;
+  for (;;) {
+    try {
       const real = realpathSync.native(current);
       return missingSegments.length === 0
         ? real
         : join(real, ...missingSegments.reverse());
     } catch {
       const parent = dirname(current);
-      if (parent === current) return absolute;
+      if (parent === current) return directory;
       missingSegments.push(basename(current));
       current = parent;
     }
@@ -425,38 +459,51 @@ export function minimalEdits(before, after) {
   ];
 }
 
-const IDENTIFIER_CHAR = /[\w$]/u;
-const JSX_TAG = /^<(?:\/?[A-Za-z_$][\w$.:-]*(?:\s[^]*)?\/?|\/?)>$/u;
 const JSX_FILE = /\.(?:[cm]?jsx?|tsx)$/u;
-const JSX_LANGUAGES = new Set([
-  "javascript",
-  "javascriptreact",
-  "typescriptreact",
-]);
+const JSX_LANGUAGE_FILES = {
+  javascript: "file.jsx",
+  javascriptreact: "file.jsx",
+  typescriptreact: "file.tsx",
+};
 
 /**
- * Whether the line starting at `lineStart` sits among JSX children, where a
- * `//` comment would be text: the code before it ends a JSX tag, or ends an
- * expression container and the line starts another child.
+ * Which of the 0-based `lines` start among JSX children, where a `//`
+ * comment would be text, decided from the parsed source: an empty set for a
+ * language without JSX, or a buffer that does not parse.
  */
-export function isJsxChildLine(text, lineStart, { languageId, filePath } = {}) {
-  if (
-    !(languageId === undefined ? true : JSX_LANGUAGES.has(languageId)) ||
-    (filePath !== undefined && !JSX_FILE.test(filePath))
-  )
-    return false;
-  let end = lineStart - 1;
-  while (end >= 0 && /\s/u.test(text[end])) end--;
-  if (end < 0) return false;
-  if (text[end] === "}") {
-    return /^\s*</u.test(text.slice(lineStart));
+export function jsxChildLines(text, lines, { languageId, filePath } = {}) {
+  const found = new Set();
+  const path =
+    filePath !== undefined && JSX_FILE.test(filePath)
+      ? filePath
+      : filePath === undefined || !/\.[^./\\]+$/u.test(filePath)
+        ? JSX_LANGUAGE_FILES[languageId ?? "javascriptreact"]
+        : undefined;
+  const wanted = [...new Set(lines)];
+  if (path === undefined || wanted.length === 0) return found;
+  try {
+    const result = JSON.parse(
+      hostCommand(
+        "jsx-child-lines",
+        JSON.stringify({
+          filePath: path,
+          text,
+          lines: wanted.map(line => line + 1),
+        }),
+      ),
+    );
+    wanted.forEach((line, i) => {
+      if (result[i] === true) found.add(line);
+    });
+  } catch {
+    // Without the helper the comment is `//`, right everywhere but children.
   }
-  if (text[end] !== ">" || text[end - 1] === "=" || text[end - 1] === "-")
-    return false;
-  const open = text.lastIndexOf("<", end);
-  if (open === -1 || !JSX_TAG.test(text.slice(open, end + 1))) return false;
-  // `Array<string>` is a type argument, not a tag.
-  return open === 0 || !IDENTIFIER_CHAR.test(text[open - 1]);
+  return found;
+}
+
+/** The document's line ending: its first one, `\n` when it has none. */
+function lineEnding(text) {
+  return /\r\n?|\n/u.exec(text)?.[0] ?? "\n";
 }
 
 // `// eslint-disable-next-line a, b -- why` or the JSX `{/* … */}` form,
@@ -467,7 +514,8 @@ const NEXT_LINE_DIRECTIVE =
 /**
  * The edit for "Disable `ruleId` for this line": an
  * `// eslint-disable-next-line` comment above 0-based `line`, indented as
- * that line is, or `ruleId` added to one already there.
+ * that line is, or `ruleId` added to one already there. With `options.jsx`
+ * (the line starts among JSX children) the comment is wrapped in braces.
  */
 export function disableLineEdit(text, line, ruleId, options = {}) {
   const index = new LineIndex(text);
@@ -489,13 +537,13 @@ export function disableLineEdit(text, line, ruleId, options = {}) {
   const indentation = /^[ \t]*/u.exec(
     text.slice(lineStart, index.lineEnd(line)),
   )[0];
-  const comment = isJsxChildLine(text, lineStart, options)
+  const comment = options.jsx
     ? `{/* eslint-disable-next-line ${ruleId} */}`
     : `// eslint-disable-next-line ${ruleId}`;
   const position = index.positionAt(lineStart);
   return {
     range: { start: position, end: position },
-    newText: `${indentation}${comment}\n`,
+    newText: `${indentation}${comment}${lineEnding(text)}`,
   };
 }
 
@@ -507,22 +555,26 @@ export function disableFileEdit(text, ruleId) {
   const index = new LineIndex(text);
   const bom = bomLength(text);
   const comment = `/* eslint-disable ${ruleId} */`;
+  const eol = lineEnding(text);
   if (text.startsWith("#!", bom)) {
     if (index.starts.length > 1) {
       const position = { line: 1, character: 0 };
       return {
         range: { start: position, end: position },
-        newText: `${comment}\n`,
+        newText: `${comment}${eol}`,
       };
     }
     const position = index.positionAt(text.length);
     return {
       range: { start: position, end: position },
-      newText: `\n${comment}`,
+      newText: `${eol}${comment}`,
     };
   }
   const position = { line: 0, character: bom };
-  return { range: { start: position, end: position }, newText: `${comment}\n` };
+  return {
+    range: { start: position, end: position },
+    newText: `${comment}${eol}`,
+  };
 }
 
 /**
@@ -570,6 +622,17 @@ export function computeCodeActions({
   };
   const disables = [];
   const seen = new Set();
+  const jsxLines = jsxChildLines(
+    text,
+    messages.flatMap((message, i) =>
+      message.ruleId &&
+      diagnostics[i] !== undefined &&
+      rangesOverlap(diagnostics[i].range, range)
+        ? [Math.max(0, (message.line || 1) - 1)]
+        : [],
+    ),
+    { languageId, filePath },
+  );
   let fixable = false;
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i];
@@ -609,7 +672,7 @@ export function computeCodeActions({
         kind: QUICKFIX,
         diagnostics: [diagnostic],
         edit: edit([
-          disableLineEdit(text, line, ruleId, { languageId, filePath }),
+          disableLineEdit(text, line, ruleId, { jsx: jsxLines.has(line) }),
         ]),
       });
     }
@@ -690,8 +753,8 @@ export function normalizeSettings(raw, base) {
 }
 
 class LspLintThread {
-  constructor(env, writeStderr, generation) {
-    this.generation = generation;
+  constructor(env, writeStderr) {
+    this.outdated = false;
     this.inputs = new Map();
     this.exited = false;
     this.terminating = false;
@@ -818,8 +881,10 @@ export async function runLspServer({
   // Hold the native binding on this thread before any lint thread loads
   // it: on Linux, retiring a lint thread (a config change, a crash, the
   // thread cache's eviction) would otherwise unload it under the threads it
-  // started.
-  pinNativeBinding();
+  // started. Helper modes (the JSX parse for disable comments) then run in
+  // it rather than in a spawned binary.
+  const binding = pinNativeBinding();
+  if (binding !== undefined) useEngineBinding(binding);
 
   const writeStderr = process.stderr.write.bind(process.stderr);
   // Frames go through stdout's own writer, saved before anything else
@@ -933,7 +998,7 @@ export async function runLspServer({
         if (!Array.isArray(result)) return;
         const before = JSON.stringify([globalSettings, [...folderSettings]]);
         if (isObject(result[0]))
-          globalSettings = normalizeSettings(result[0], globalSettings);
+          globalSettings = normalizeSettings(result[0], baseSettings);
         const next = new Map();
         scoped.forEach((folder, i) => {
           if (isObject(result[i + 1]))
@@ -988,7 +1053,6 @@ export async function runLspServer({
 
   // Warm lint threads by config root, least recently used first.
   const threads = new Map();
-  let threadGeneration = 0;
   const retiring = new Set();
   const retire = key => {
     const thread = threads.get(key);
@@ -1006,19 +1070,13 @@ export async function runLspServer({
     let thread = threads.get(key);
     if (
       thread !== undefined &&
-      (thread.exited ||
-        thread.generation !== threadGeneration ||
-        thread.stale())
+      (thread.exited || thread.outdated || thread.stale())
     ) {
       retire(key);
       thread = undefined;
     }
     if (thread === undefined) {
-      thread = new LspLintThread(
-        { ...process.env },
-        writeStderr,
-        threadGeneration,
-      );
+      thread = new LspLintThread({ ...process.env }, writeStderr);
       while (threads.size >= MAX_THREADS) retire(threads.keys().next().value);
     } else threads.delete(key);
     threads.set(key, thread);
@@ -1155,9 +1213,11 @@ export async function runLspServer({
     const text = doc.text;
     const outcome = await exclusive(() => lintText(doc, text, settings));
     if (outcome.cancelled || documents.get(doc.uri) !== doc) return;
-    // A newer text is queued (or, linting on save, waits for its save).
-    if (doc.version !== version) return;
-    doc.lintedVersion = version;
+    // A newer text is queued; its lint publishes. Linting on save, edits
+    // made during the lint queue none, so this saved text's problems are
+    // the latest there are and still publish (with their version).
+    if (doc.version !== version && pending.has(doc.uri)) return;
+    if (doc.version === version) doc.lintedVersion = version;
     if (!outcome.ok) {
       // Keep what was published; offer no fixes for this text.
       doc.lint = {
@@ -1234,26 +1294,94 @@ export async function runLspServer({
     const version = doc.version;
     if (mode === "problems") {
       await waitForLint(doc, version, token);
-      if (doc.version !== version || doc.lint?.version !== version) return;
-      return problemFixEdits(doc.lint);
+      if (doc.version !== version) return;
+      if (doc.lint?.version === version) return problemFixEdits(doc.lint);
     }
     const settings = settingsFor(doc);
     if (!lintable(doc)) return [];
+    // No lint of this text to take the problems from (linting on save, the
+    // save's fixes are asked for before the save): lint it now.
+    const problems = mode === "problems";
     const text = doc.text;
     const outcome = await exclusive(() =>
-      lintText(doc, text, settings, { fixDryRun: true }),
+      lintText(doc, text, settings, problems ? {} : { fixDryRun: true }),
     );
     if (doc.version !== version) return;
     if (!outcome.ok) {
       if (outcome.error !== undefined) showError(outcome.key, outcome.error);
       return;
     }
+    if (problems)
+      return problemFixEdits({
+        text,
+        messages: outcome.result?.messages ?? [],
+      });
     const output = outcome.result?.output;
     return output === undefined ? [] : minimalEdits(text, output);
   };
 
   const documentChanges = () =>
     clientCapabilities.workspace?.workspaceEdit?.documentChanges === true;
+
+  // Configs, the package.json files plugins resolve through and tsconfigs
+  // are watched by the client when it registers watchers dynamically.
+  const registerWatchers = () => {
+    if (
+      clientCapabilities.workspace?.didChangeWatchedFiles
+        ?.dynamicRegistration !== true
+    )
+      return;
+    sendRequest("client/registerCapability", {
+      registrations: [
+        {
+          id: "lintrs-watched-files",
+          method: "workspace/didChangeWatchedFiles",
+          registerOptions: { watchers: WATCHED_FILES },
+        },
+      ],
+    }).catch(error =>
+      writeStderr(
+        `lintrs lsp: client/registerCapability failed: ${formatErrorDetails(error)}\n`,
+      ),
+    );
+  };
+
+  /**
+   * A watched file changed: lint threads whose config root contains it, or
+   * lies under its directory (a tsconfig or package.json above the root),
+   * start over on their next lint, and the documents linted in them or
+   * under its directory (a config there may now apply) lint again. Without
+   * paths every thread starts over.
+   */
+  const watchedFilesChanged = changes => {
+    const paths = Array.isArray(changes)
+      ? changes.map(change => uriToFilePath(change?.uri))
+      : [];
+    if (paths.length === 0 || paths.includes(undefined)) {
+      for (const thread of threads.values()) thread.outdated = true;
+      relintAll();
+      return;
+    }
+    const affects = (config, root) =>
+      paths.some(
+        path =>
+          path === config ||
+          isInside(root, path) ||
+          isInside(dirname(path), root),
+      );
+    for (const [key, thread] of threads) {
+      const [config, root] = key.split("\0");
+      if (affects(config, root)) thread.outdated = true;
+    }
+    for (const doc of documents.values()) {
+      const target = resolveTarget(doc, settingsFor(doc));
+      if (
+        (target !== undefined && affects(target.config, target.cwd)) ||
+        paths.some(path => isInside(dirname(path), doc.filePath))
+      )
+        schedule(doc.uri);
+    }
+  };
 
   const codeActions = async (params, token) => {
     const uri = params?.textDocument?.uri;
@@ -1485,6 +1613,7 @@ export async function runLspServer({
 
     switch (method) {
       case "initialized":
+        registerWatchers();
         pullSettings();
         relintAll();
         return;
@@ -1551,7 +1680,7 @@ export async function runLspServer({
       case "workspace/didChangeConfiguration": {
         const pushed = params?.settings?.lintrs;
         if (isObject(pushed))
-          globalSettings = normalizeSettings(pushed, globalSettings);
+          globalSettings = normalizeSettings(pushed, baseSettings);
         pullSettings();
         relintAll();
         return;
@@ -1573,9 +1702,7 @@ export async function runLspServer({
       }
 
       case "workspace/didChangeWatchedFiles":
-        // Configs, plugins, tsconfigs: start over in fresh threads.
-        threadGeneration++;
-        relintAll();
+        watchedFilesChanged(params?.changes);
         return;
 
       case "textDocument/codeAction":

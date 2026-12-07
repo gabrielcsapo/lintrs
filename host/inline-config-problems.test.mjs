@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { ESLint } from "eslint";
 
-import { comparable, fixture, oracle, run } from "./test-support/fixture.mjs";
+import {
+  binary,
+  comparable,
+  fixture,
+  oracle,
+  run,
+} from "./test-support/fixture.mjs";
 
 // ESLint reports what is wrong with an inline configuration comment as a
 // message on that comment and lints the rest; it does not fail the run.
@@ -83,3 +92,90 @@ test(
     );
   },
 );
+
+// `exported`, `eslint-env` and `noInlineConfig`, in JavaScript and
+// TypeScript files, compared with ESLint.
+const COMMENT_CASES = [
+  [
+    "`exported` in a script marks its variables used",
+    "a.js",
+    "/* exported foo, baz */\nfunction foo() {}\nfunction bar() {}\nvar baz = 1;\n",
+  ],
+  [
+    "`exported` in a module does nothing",
+    "a.mjs",
+    "/* exported foo */\nfunction foo() {}\n",
+  ],
+  [
+    "`exported` with globals",
+    "a.js",
+    "/* global qux */\n/* exported foo */\nfunction foo() { return qux; }\nfunction bar() {}\n",
+  ],
+  [
+    "`eslint-env` in a JavaScript file does nothing",
+    "a.js",
+    "/* eslint-env node */\nprocess.exit();\n",
+  ],
+  [
+    "`eslint-env` in a TypeScript file does nothing",
+    "a.ts",
+    "/* eslint-env node */\nprocess.exit();\nexport {};\n",
+  ],
+  [
+    "`noInlineConfig` warns about each inline configuration comment",
+    "off/a.js",
+    "/* global baz */\nbaz();\n/* exported foo */\nfunction foo() {}\n/* eslint-disable no-undef */\nqux();\n// eslint-disable-next-line no-undef\nquux();\n/* eslint no-undef: off */\n/* eslint-env node */\n// exported foo\n// eslint-disable no-undef\nbar(); // eslint-disable-line no-undef\n",
+  ],
+  [
+    "`noInlineConfig` in a TypeScript file",
+    "off/a.ts",
+    "/* eslint-disable no-undef */\n// eslint-disable-next-line no-undef\nqux();\nexport {};\n",
+  ],
+];
+
+const COMMENT_CONFIG = `import ts from "typescript-eslint";
+export default [
+  {
+    files: ["**/*.js", "**/*.mjs"],
+    languageOptions: { sourceType: "script" },
+  },
+  { files: ["**/*.mjs"], languageOptions: { sourceType: "module" } },
+  { files: ["**/*.ts"], languageOptions: { parser: ts.parser } },
+  {
+    linterOptions: { reportUnusedDisableDirectives: "error" },
+    rules: { "no-unused-vars": "error", "no-undef": "error" },
+  },
+  { files: ["off/**"], linterOptions: { noInlineConfig: true } },
+];
+`;
+
+for (const [name, path, source] of COMMENT_CASES) {
+  test(`${name}, as in ESLint`, async t => {
+    const dir = mkdtempSync(join(import.meta.dirname, ".fixture-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ type: "commonjs" }),
+    );
+    const config = join(dir, "eslint.config.mjs");
+    writeFileSync(config, COMMENT_CONFIG);
+    const file = join(dir, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, source);
+    const result = spawnSync(binary, ["-c", config, "-f", "json", file], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.notEqual(result.status, 2, result.stderr);
+    const [actual] = JSON.parse(result.stdout);
+    const eslint = new ESLint({ cwd: dir, overrideConfigFile: config });
+    const [expected] = await eslint.lintFiles([file]);
+    assert.ok(expected.messages.length > 0);
+    assert.deepEqual(
+      actual.messages.map(comparable),
+      expected.messages.map(comparable),
+    );
+    assert.equal(actual.errorCount, expected.errorCount);
+    assert.equal(actual.warningCount, expected.warningCount);
+  });
+}

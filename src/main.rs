@@ -70,6 +70,7 @@ fn helper(helper: Helper) -> ExitCode {
     let (name, result) = match helper {
         Helper::InlineComments => ("comment parser", lintrs::host::inline_comments()),
         Helper::DirectiveRuleIds => ("comment parser", lintrs::host::directive_rule_ids()),
+        Helper::JsxChildLines => ("JSX parser", lintrs::host::jsx_child_lines()),
         Helper::ParseGraphql => ("GraphQL parser", lintrs::languages::graphql::bridge::run()),
         Helper::Api => ("type API", lintrs::type_api::run()),
     };

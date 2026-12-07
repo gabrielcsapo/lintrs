@@ -17,6 +17,7 @@ const prefixes = {
   "finalize-host": "lintrs",
   "inline-comments": "lintrs comment parser",
   "directive-rule-ids": "lintrs comment parser",
+  "jsx-child-lines": "lintrs JSX parser",
   "parse-graphql": "lintrs GraphQL parser",
 };
 

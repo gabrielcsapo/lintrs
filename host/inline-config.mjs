@@ -80,7 +80,7 @@ function getCommentParser() {
 }
 
 // What `inline_comments_json` (src/host.rs) looks for before parsing a file.
-const INLINE_CONFIG = /(?:\/\*|#)\s*(?:eslint|globals?)\s/u;
+const INLINE_CONFIG = /(?:\/\*|#)\s*(?:eslint|globals?|exported)\s/u;
 
 /** Whether `text` may have an inline configuration comment. */
 export function mayHaveInlineConfig(text) {
@@ -163,6 +163,12 @@ export function inlineConfigFromSource(source, base, rules) {
   for (const comment of source.comments) {
     if (comment.type !== "Block") continue;
     const directive = parser.parseDirective(comment.value);
+    // `exported` marks variables used when ESLint's SourceCode applies the
+    // inline configuration, as it does for globals (`applyInlineGlobals`).
+    if (directive?.label === "exported") {
+      globals ??= Object.create(null);
+      continue;
+    }
     if (directive?.label === "global" || directive?.label === "globals") {
       globals ??= Object.create(null);
       for (const [id, value] of Object.entries(

@@ -177,7 +177,13 @@ document's workspace folder, as `lintrs -c` (and `eslint -c`) from that
 folder would. Configs load in warm threads, one per config (at most four,
 the least recently used is retired), refreshed as the
 [persistent workers](#persistent-workers)' are: before a lint once an input
-of the config load changed, and on `workspace/didChangeWatchedFiles`. A
+of the config load changed, and when a `workspace/didChangeWatchedFiles`
+event names a file in the config's directory (or a `tsconfig*.json` or
+`package.json` above it), which also lints that directory's open documents
+again. Clients that register watchers dynamically are asked to watch
+`eslint.config.*`, `package.json` and `tsconfig*.json`. A symlinked
+document is linted at the path it was opened by (its directory's config and
+patterns), as ESLint lints the path it is given. A
 config that fails to load (or a missing `eslint` package) is reported once
 per distinct error with `window/showMessage` and logged to stderr; the
 document keeps its last diagnostics.
@@ -186,16 +192,17 @@ document keeps its last diagnostics.
 `initializationOptions`, pulls the `lintrs` section with
 `workspace/configuration` (globally and for each workspace folder) when the
 client supports it, and again on `workspace/didChangeConfiguration` (whose
-`settings.lintrs`, when sent, also applies).
+`settings.lintrs`, when sent, also applies). Each read replaces the last: a
+setting no longer given is back to its default.
 
-| Setting                  | Default                   | Effect                                                                                                                                                 |
-| ------------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enable`                 | `true`                    | `false` lints nothing and clears published diagnostics.                                                                                                |
-| `run`                    | `"onType"`                | `"onSave"` lints when a document opens or is saved, not as it changes.                                                                                 |
-| `validate`               | JS, JSX, TS, TSX, GraphQL | Language ids (`javascript`, `javascriptreact`, `typescript`, `typescriptreact`, `graphql`) of the documents to lint.                                   |
-| `quiet`                  | `--quiet`                 | Report errors only, and fix only errors.                                                                                                               |
-| `config`                 | `--config`                | A config file for every document, absolute or relative to the workspace folder; `null` uses lookup.                                                    |
-| `codeActionsOnSave.mode` | `"all"`                   | What `source.fixAll.lintrs` fixes: `"all"` runs the fix passes of `--fix-dry-run`; `"problems"` applies the current problems' fixes once, as ESLint's. |
+| Setting                  | Default                   | Effect                                                                                                                                                                                                                           |
+| ------------------------ | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enable`                 | `true`                    | `false` lints nothing and clears published diagnostics.                                                                                                                                                                          |
+| `run`                    | `"onType"`                | `"onSave"` lints when a document opens or is saved, not as it changes; a save's problems publish even if you type during its lint.                                                                                               |
+| `validate`               | JS, JSX, TS, TSX, GraphQL | Language ids (`javascript`, `javascriptreact`, `typescript`, `typescriptreact`, `graphql`) of the documents to lint.                                                                                                             |
+| `quiet`                  | `--quiet`                 | Report errors only, and fix only errors.                                                                                                                                                                                         |
+| `config`                 | `--config`                | A config file for every document, absolute or relative to the workspace folder; `null` uses lookup.                                                                                                                              |
+| `codeActionsOnSave.mode` | `"all"`                   | What `source.fixAll.lintrs` fixes: `"all"` runs the fix passes of `--fix-dry-run`; `"problems"` applies the current problems' fixes once, as ESLint's (linting the text first when it has no lint yet, as with `run: "onSave"`). |
 
 **Capabilities.**
 
@@ -206,7 +213,8 @@ client supports it, and again on `workspace/didChangeConfiguration` (whose
   counts on the first line.
 - Quick fixes for each problem: its autofix (preferred), its suggestions,
   **Disable _rule_ for this line** (an `// eslint-disable-next-line`
-  comment, or `{/* … */}` among JSX children, added to one already there),
+  comment in the document's line ending, or `{/* … */}` among JSX
+  children as the parsed source places them, added to one already there),
   **Disable _rule_ for the entire file** (after a shebang), **Show
   documentation for _rule_** (`window/showDocument`), **Remove unused
   eslint-disable directive**, and **Fix all auto-fixable problems**.

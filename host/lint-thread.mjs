@@ -277,6 +277,7 @@ async function lintRequest(request) {
  */
 async function resultsRequest(request) {
   const cwd = request.cwd ?? process.cwd();
+  const fixing = Boolean(request.fix || request.fixDryRun);
   const textOverrides =
     request.textOverrides === undefined
       ? undefined
@@ -293,7 +294,7 @@ async function resultsRequest(request) {
     paths: request.paths.map(path => resolve(cwd, path)),
     quiet: request.quiet ?? false,
     requireNative: request.requireNative ?? false,
-    fixDryRun: Boolean(request.fix || request.fixDryRun),
+    fixDryRun: fixing,
     fixType: request.fixType,
     concurrency: request.concurrency ?? "off",
     maxConcurrency: request.maxConcurrency,
@@ -306,7 +307,10 @@ async function resultsRequest(request) {
       loadedConfig = loaded;
     },
   });
-  if (request.quiet) results = results.filter(item => item.errorCount > 0);
+  // Quiet runs only error-level rules (and fixes only their problems); a
+  // fixed result stays even when no error remains, for its `output`.
+  if (request.quiet && !fixing)
+    results = results.filter(item => item.errorCount > 0);
   return { results, rulesMeta: resultsRulesMeta(results, loadedConfig) };
 }
 

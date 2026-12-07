@@ -195,6 +195,7 @@ fn resolve_max_concurrency(
 pub enum Helper {
     InlineComments,
     DirectiveRuleIds,
+    JsxChildLines,
     ParseGraphql,
     Api,
 }
@@ -227,6 +228,7 @@ where
     for (flag, helper) in [
         ("--inline-comments", Helper::InlineComments),
         ("--directive-rule-ids", Helper::DirectiveRuleIds),
+        ("--jsx-child-lines", Helper::JsxChildLines),
         ("--parse-graphql", Helper::ParseGraphql),
         ("--api", Helper::Api),
     ] {
