@@ -148,9 +148,14 @@ syncBuiltinESMExports();
 const { loadConfig, scopeConfigLoads } = await import("./config.mjs");
 const { lint } = await import("./parallel.mjs");
 const { registeredRuleSlots } = await import("./engine.mjs");
+const {
+  assertOutputFilePath,
+  isBuiltinFormat,
+  loadFormatter,
+  writeFormattedOutput,
+} = await import("./format.mjs");
 const { formatTiming, merge, profiler, resetProfiler, summarize, timingLimit } =
   await import("./profile.mjs");
-const { formatUnix } = await import("./results.mjs");
 
 let current;
 scopeConfigLoads(async load => {
@@ -198,9 +203,26 @@ async function lintRequest(request) {
     );
     return 0;
   }
+  assertOutputFilePath(request.outputFile, request.cwd);
+  const builtinFormat = isBuiltinFormat(request.format);
+  let formatter;
+  if (!builtinFormat) {
+    try {
+      formatter = await configLoad.run(true, () =>
+        loadFormatter(request.format, {
+          cwd: request.cwd,
+          configPath: request.config,
+        }),
+      );
+    } catch (error) {
+      if (current !== undefined) current.broken = true;
+      throw error;
+    }
+  }
   const profile = profiler();
   const profiles = [];
   const started = performance.now();
+  let loadedConfig;
   let results = await lint({
     configPath: request.config,
     basePath: request.cwd,
@@ -211,8 +233,13 @@ async function lintRequest(request) {
     maxConcurrency: request.maxConcurrency,
     profiles,
     directOutput: undefined,
-    keepSource: request.format === "json",
+    keepSource: request.format !== "unix",
     allowMultipleRegistrations: true,
+    onConfig: builtinFormat
+      ? undefined
+      : loaded => {
+          loadedConfig = loaded;
+        },
   });
   profile?.addWall(performance.now() - started);
   if (request.filesReport !== undefined) {
@@ -222,11 +249,15 @@ async function lintRequest(request) {
     );
   }
   if (request.quiet) results = results.filter(item => item.errorCount > 0);
-  process.stdout.write(
-    request.format === "json"
-      ? `${JSON.stringify(results)}\n`
-      : formatUnix(results),
-  );
+  await writeFormattedOutput({
+    results,
+    format: request.format,
+    formatter,
+    outputFile: request.outputFile,
+    cwd: request.cwd,
+    configPath: request.config,
+    loadedConfig,
+  });
   if (profile !== undefined)
     reportTiming(merge([profile.snapshot(), ...profiles]));
   return results.some(item => item.errorCount > 0) ? 1 : 0;

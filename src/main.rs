@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use lintrs::cli::{Cli, Format, Helper, Invocation, PRINT_CONFIG_WITH_PATHS};
+use lintrs::cli::{Cli, Helper, Invocation, PRINT_CONFIG_WITH_PATHS};
 
 fn run(cli: &Cli) -> anyhow::Result<bool> {
     if cli.finalize_host {
@@ -21,7 +21,7 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
             max_rss_mb: cli.worker_max_rss,
             quiet: cli.quiet,
             require_native: cli.require_native,
-            json: matches!(cli.format, Format::Json),
+            format: &cli.format,
             concurrency: &concurrency,
             // A default for every request, which may set its own.
             max_concurrency: cli.max_concurrency()?,
@@ -43,7 +43,8 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         quiet: cli.quiet,
         require_native: cli.require_native,
         files_report: cli.files_report.as_deref(),
-        json: matches!(cli.format, Format::Json),
+        format: &cli.format,
+        output_file: cli.output_file.as_deref(),
         concurrency: &concurrency,
         max_concurrency,
         cache_dir: cli.cache_dir.as_deref(),
@@ -69,7 +70,7 @@ fn helper(helper: Helper) -> ExitCode {
 fn main() -> ExitCode {
     let cli = match lintrs::cli::parse(std::env::args_os()) {
         Ok(Invocation::Helper(mode)) => return helper(mode),
-        Ok(Invocation::Cli(cli)) => cli,
+        Ok(Invocation::Cli(cli)) => *cli,
         Err(error) => error.exit(),
     };
     if cli.print_config.is_some() && !cli.paths.is_empty() {

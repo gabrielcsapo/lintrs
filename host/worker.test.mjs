@@ -1347,3 +1347,120 @@ test("a request env's LINTRS_MAX_CONCURRENCY applies unless --max-concurrency is
     /LINTRS_MAX_CONCURRENCY: expected a positive integer, found `0`/u,
   );
 });
+
+test("worker requests parse -o/--output-file and custom -f/--format", () => {
+  const parsed = parseRequestArgs([
+    "-f",
+    "./tools/formatter.js",
+    "-o",
+    "out/report.txt",
+    "src/a.ts",
+  ]);
+  assert.equal(parsed.format, "./tools/formatter.js");
+  assert.equal(parsed.outputFile, "out/report.txt");
+  assert.deepEqual(parsed.paths, ["src/a.ts"]);
+
+  assert.equal(
+    parseRequestArgs(["--output-file=report.json"]).outputFile,
+    "report.json",
+  );
+  assert.throws(() => parseRequestArgs(["-f", ""]), /--format/u);
+  assert.throws(() => parseRequestArgs(["-o", ""]), /--output-file/u);
+});
+
+test("persistent worker supports -o/--output-file, custom formatters, and formatter hot reload", async t => {
+  const dir = makeTempDir(t, ".fixture-worker-fmt-");
+  const config = join(dir, "eslint.config.mjs");
+  writeFileSync(
+    config,
+    `export default [{ files: ['**/*.js'], rules: { 'no-debugger': 'error' } }];\n`,
+  );
+  writeFileSync(join(dir, "bad.js"), "debugger;\n");
+  const formatterPath = join(dir, "custom-fmt.mjs");
+  writeFileSync(
+    formatterPath,
+    `export default (results, data) => \`v1:\${results[0].errorCount}:\${typeof results[0].source}:\${data.rulesMeta['no-debugger']?.type}\`;\n`,
+  );
+
+  const worker = startWorker(t, dir);
+  const first = await worker.request({
+    id: 1,
+    cwd: dir,
+    args: [
+      "-c",
+      "eslint.config.mjs",
+      "-f",
+      "./custom-fmt.mjs",
+      "-o",
+      "nested/out.txt",
+      "bad.js",
+    ],
+  });
+  assert.equal(first.exitCode, 1, first.stderr);
+  assert.equal(first.stdout, "");
+  assert.equal(
+    readFileSync(join(dir, "nested", "out.txt"), "utf8"),
+    "v1:1:string:problem",
+  );
+
+  // Editing the custom formatter file on disk retires the lint thread so the
+  // next request picks up the updated formatter.
+  writeFileSync(
+    formatterPath,
+    `export default results => \`v2:\${results[0].errorCount}\`;\n`,
+  );
+  const future = new Date(Date.now() + 2000);
+  utimesSync(formatterPath, future, future);
+
+  const second = await worker.request({
+    id: 2,
+    cwd: dir,
+    args: ["-c", "eslint.config.mjs", "-f", "./custom-fmt.mjs", "bad.js"],
+  });
+  assert.equal(second.exitCode, 1, second.stderr);
+  assert.equal(second.stdout, "v2:1\n");
+
+  const { code } = await worker.close();
+  assert.equal(code, 0);
+});
+
+test("bazel --persistent_worker supports -f custom formatter and -o output file via @flagfile", t => {
+  const dir = makeTempDir(t, ".fixture-worker-bazel-fmt-");
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `export default [{ files: ['**/*.js'], rules: { 'no-debugger': 'error' } }];\n`,
+  );
+  writeFileSync(join(dir, "bad.js"), "debugger;\n");
+  writeFileSync(
+    join(dir, "fmt.cjs"),
+    `module.exports = results => "BAZEL:" + results[0].messages[0].ruleId;\n`,
+  );
+  writeFileSync(
+    join(dir, "flags.txt"),
+    [
+      "-c",
+      "eslint.config.mjs",
+      "-f",
+      "./fmt.cjs",
+      "-o",
+      "bazel-out/report.txt",
+      "bad.js",
+      "",
+    ].join("\n"),
+  );
+
+  const run = runWorkerBatch(
+    ["--persistent_worker"],
+    `${JSON.stringify({ requestId: 7, arguments: ["@flags.txt"], sandboxDir: dir })}\n`,
+    dir,
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const [response] = parseLines(run.stdout);
+  assert.equal(response.requestId, 7);
+  assert.equal(response.exitCode, 1);
+  assert.equal(response.output, "");
+  assert.equal(
+    readFileSync(join(dir, "bazel-out", "report.txt"), "utf8"),
+    "BAZEL:no-debugger",
+  );
+});

@@ -1,29 +1,30 @@
 # CLI
 
 ```txt
-lintrs [--config <file>] [--format unix|json] [--quiet] [--require-native]
-       [--files-report <file>] [--concurrency <n|auto|off>]
+lintrs [--config <file>] [--format <name|path>] [--output-file <file>] [--quiet]
+       [--require-native] [--files-report <file>] [--concurrency <n|auto|off>]
        [--max-concurrency <n>] [paths...]
 lintrs [--config <file>] --print-config <file>
 lintrs [--config <file>] --warm-cache [--cache-dir <dir>]
 lintrs --worker | --persistent_worker [--worker-max-rss <MB>] [startup flags]
 ```
 
-| Flag                           | Meaning                                                                                                                                                                                             |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-c`, `--config <file>`        | Flat-config module. Default: `eslint.config.mjs`.                                                                                                                                                   |
-| `-f`, `--format <fmt>`         | `unix` (ESLint's unix formatter, default) or `json` (`LintResult[]`).                                                                                                                               |
-| `--quiet`                      | Run only error-level rules; report only errors.                                                                                                                                                     |
-| `--require-native`             | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage).                                             |
-| `--files-report <file>`        | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                                                               |
-| `--concurrency <n\|auto\|off>` | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`. Default: `off`. |
-| `--max-concurrency <n>`        | At most this many worker threads, for any `--concurrency` value; it only ever lowers the count `--concurrency` gives. Overrides `LINTRS_MAX_CONCURRENCY`.                                           |
-| `--print-config <file>`        | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                               |
-| `--warm-cache`                 | Load the host and configuration (and the TypeScript SDK for typed configs) to fill Node's compile cache, then exit without linting. Exit `2` if no cache was written.                               |
-| `--cache-dir <dir>`            | Compile cache directory for this run, ahead of `NODE_COMPILE_CACHE`. See [Module compilation cache](/guide/configuration#module-compilation-cache).                                                 |
-| `--no-config-lookup`           | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories, so it changes nothing.                                              |
-| `--version`                    | Print the version.                                                                                                                                                                                  |
-| `paths...`                     | Files or directories. Default: `.`.                                                                                                                                                                 |
+| Flag                           | Meaning                                                                                                                                                                                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-c`, `--config <file>`        | Flat-config module. Default: `eslint.config.mjs`.                                                                                                                                                                                           |
+| `-f`, `--format <fmt>`         | Output formatter: `unix` (default), `json` (`LintResult[]`), any ESLint built-in formatter (such as `stylish`, `html`, `json-with-metadata`), an `eslint-formatter-*` npm package, or a path to a formatter module (e.g. `./formatter.js`). |
+| `-o`, `--output-file <file>`   | Write the formatted report to `<file>` instead of stdout, creating parent directories as needed. Matches ESLint's `--output-file`.                                                                                                          |
+| `--quiet`                      | Run only error-level rules; report only errors.                                                                                                                                                                                             |
+| `--require-native`             | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage).                                                                                     |
+| `--files-report <file>`        | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                                                                                                       |
+| `--concurrency <n\|auto\|off>` | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`. Default: `off`.                                         |
+| `--max-concurrency <n>`        | At most this many worker threads, for any `--concurrency` value; it only ever lowers the count `--concurrency` gives. Overrides `LINTRS_MAX_CONCURRENCY`.                                                                                   |
+| `--print-config <file>`        | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                                                                       |
+| `--warm-cache`                 | Load the host and configuration (and the TypeScript SDK for typed configs) to fill Node's compile cache, then exit without linting. Exit `2` if no cache was written.                                                                       |
+| `--cache-dir <dir>`            | Compile cache directory for this run, ahead of `NODE_COMPILE_CACHE`. See [Module compilation cache](/guide/configuration#module-compilation-cache).                                                                                         |
+| `--no-config-lookup`           | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories, so it changes nothing.                                                                                      |
+| `--version`                    | Print the version.                                                                                                                                                                                                                          |
+| `paths...`                     | Files or directories. Default: `.`.                                                                                                                                                                                                         |
 
 | Exit code | Meaning                                                                                                                     |
 | --------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -33,7 +34,8 @@ lintrs --worker | --persistent_worker [--worker-max-rss <MB>] [startup flags]
 
 ```sh
 lintrs --config eslint.config.mjs src/**/*.ts
-lintrs -c eslint.config.mjs -f json src/**/*.ts > eslint-output.json
+lintrs -c eslint.config.mjs -f json -o eslint-output.json src/**/*.ts
+lintrs -c eslint.config.mjs -f ./tools/custom-formatter.js -o reports/lint.txt src
 lintrs --quiet src
 lintrs --concurrency auto src
 lintrs --concurrency auto --max-concurrency 4 src   # automatic scaling, at most 4 threads
@@ -73,16 +75,17 @@ A `--worker` request is one line:
 
 and its response is one line: `{ "id": 1, "exitCode": 1, "stdout": "…", "stderr": "…" }`.
 `id`, `cwd` and `env` are optional; an `env` value of `null` unsets the
-variable. `args` takes `--config`, `--format`, `--quiet`, `--require-native`,
-`--files-report`, `--concurrency`, `--max-concurrency`, `--print-config` and
-paths. A Bazel request's `sandboxDir` is its working directory.
+variable. `args` takes `--config`, `--format`, `--output-file`, `--quiet`,
+`--require-native`, `--files-report`, `--concurrency`, `--max-concurrency`,
+`--print-config` and paths. A Bazel request's `sandboxDir` is its working
+directory.
 
 - Flags given at startup (`--config`, `--format`, `--quiet`,
   `--require-native`, `--concurrency`, `--max-concurrency`) are defaults for
   every request, which may override them; `--no-quiet` and
-  `--no-require-native` turn the booleans off. A relative `--config`
-  resolves from each request's working directory. Paths and
-  `--files-report` belong to requests only.
+  `--no-require-native` turn the booleans off. A relative `--config` or
+  `--format` path resolves from each request's working directory. Paths,
+  `--output-file` and `--files-report` belong to requests only.
 - A request `env` that sets `LINTRS_MAX_CONCURRENCY` applies as it would to
   a one-shot run under that environment.
 - Only responses reach stdout. Everything else the worker, its plugins or
