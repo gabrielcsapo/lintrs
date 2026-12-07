@@ -1,0 +1,412 @@
+//! The `lintrs` command line. The binary and the npm launcher's in-process
+//! path (`parseCli` in the Node binding) both parse with this definition, so
+//! clap stays the single source of truth for argument semantics.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
+use serde::{Serialize, Serializer};
+
+#[derive(Clone, Copy, ValueEnum, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// ESLint's `unix` formatter.
+    Unix,
+    /// ESLint's `LintResult[]` JSON.
+    Json,
+}
+
+/// Runs unchanged ESLint-compatible rules with Rust parsing and type services.
+// Serialized (camelCase) as the options of the in-process launcher's
+// `runCli`, so a new flag reaches the host without launcher changes.
+#[derive(Parser, Serialize)]
+#[command(name = "lintrs", version)]
+#[serde(rename_all = "camelCase")]
+pub struct Cli {
+    /// Flat-config module. Defaults to `eslint.config.mjs`.
+    #[arg(short, long)]
+    pub config: Option<PathBuf>,
+    /// Finalize JSON diagnostics emitted by the JavaScript rule host.
+    #[arg(long, hide = true)]
+    #[serde(skip)]
+    pub finalize_host: bool,
+    #[arg(short, long, value_enum, default_value = "unix")]
+    pub format: Format,
+    /// Run only error-level rules and report only errors.
+    #[arg(long)]
+    pub quiet: bool,
+    /// Fail if an enabled rule needs the JavaScript rule runtime.
+    #[arg(long)]
+    pub require_native: bool,
+    /// Write the paths of all linted files as JSON, including clean files in quiet mode.
+    #[arg(long)]
+    pub files_report: Option<PathBuf>,
+    /// Lint in parallel worker threads: a positive count, `auto`, or `off`.
+    #[arg(long, value_name = "n|auto|off", default_value = "off", allow_hyphen_values = true, value_parser = parse_concurrency)]
+    pub concurrency: Concurrency,
+    /// At most this many worker threads, whatever `--concurrency` asks for
+    /// (fallback: `LINTRS_MAX_CONCURRENCY`).
+    #[arg(long, value_name = "n", allow_hyphen_values = true, value_parser = parse_positive_usize)]
+    pub max_concurrency: Option<usize>,
+    /// Print the configuration for the given file.
+    #[arg(long, value_name = "path")]
+    pub print_config: Option<PathBuf>,
+    /// Populate the Node.js V8 compile cache for the host and configuration, then exit.
+    #[arg(long)]
+    pub warm_cache: bool,
+    /// Directory for the Node.js V8 compile cache.
+    #[arg(long, value_name = "dir")]
+    pub cache_dir: Option<PathBuf>,
+    /// Accepted for ESLint compatibility: lintrs never searches parent
+    /// directories for a configuration, so this changes nothing.
+    #[arg(long)]
+    pub no_config_lookup: bool,
+    /// Files or directories to lint. Default: `.`.
+    pub paths: Vec<PathBuf>,
+}
+
+/// ESLint's `--concurrency` values: `off`, `auto`, or a positive integer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Concurrency {
+    Off,
+    Auto,
+    Count(usize),
+}
+
+impl Concurrency {
+    pub fn as_host_arg(&self) -> String {
+        match self {
+            Self::Off => "off".to_owned(),
+            Self::Auto => "auto".to_owned(),
+            Self::Count(count) => count.to_string(),
+        }
+    }
+}
+
+impl Serialize for Concurrency {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_host_arg())
+    }
+}
+
+/// A positive integer the host (JavaScript) can represent exactly; like
+/// ESLint's option parsing, a leading `+` is accepted.
+fn parse_positive_usize(value: &str) -> Result<usize, String> {
+    const MAX_SAFE_INTEGER: usize = (1 << 53) - 1;
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|count| (1..=MAX_SAFE_INTEGER).contains(count))
+        .ok_or_else(|| format!("expected a positive integer, found `{value}`"))
+}
+
+fn parse_concurrency(value: &str) -> Result<Concurrency, String> {
+    match value {
+        "off" => Ok(Concurrency::Off),
+        "auto" => Ok(Concurrency::Auto),
+        _ => parse_positive_usize(value)
+            .map(Concurrency::Count)
+            .map_err(|_| format!("expected a positive integer, `auto`, or `off`, found `{value}`")),
+    }
+}
+
+fn resolve_max_concurrency(
+    cli_value: Option<usize>,
+    env_value: Result<String, std::env::VarError>,
+) -> anyhow::Result<Option<usize>> {
+    if cli_value.is_some() {
+        return Ok(cli_value);
+    }
+    match env_value {
+        Ok(value) if !value.is_empty() => parse_positive_usize(&value)
+            .map(Some)
+            .map_err(|message| anyhow::anyhow!("LINTRS_MAX_CONCURRENCY: {message}")),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("LINTRS_MAX_CONCURRENCY: expected a positive integer")
+        }
+    }
+}
+
+/// Helper modes the host starts the binary in; they bypass clap and are
+/// recognized anywhere in the arguments.
+#[derive(Clone, Copy)]
+pub enum Helper {
+    InlineComments,
+    ParseGraphql,
+    Api,
+}
+
+pub enum Invocation {
+    Helper(Helper),
+    Cli(Cli),
+}
+
+/// ESLint's message and exit status (lib/cli.js) for `--print-config` with paths.
+pub const PRINT_CONFIG_WITH_PATHS: &str =
+    "The --print-config option must be used with exactly one file name.";
+
+/// Parses `args` (including the program name) as the binary does.
+pub fn parse<I, T>(args: I) -> Result<Invocation, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    for (flag, helper) in [
+        ("--inline-comments", Helper::InlineComments),
+        ("--parse-graphql", Helper::ParseGraphql),
+        ("--api", Helper::Api),
+    ] {
+        if args.iter().skip(1).any(|argument| argument == flag) {
+            return Ok(Invocation::Helper(helper));
+        }
+    }
+    Cli::try_parse_from(args).map(Invocation::Cli)
+}
+
+impl Cli {
+    pub fn config_path(&self) -> PathBuf {
+        self.config
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("eslint.config.mjs"))
+    }
+
+    /// `--max-concurrency`, else `LINTRS_MAX_CONCURRENCY`; lint runs only.
+    pub fn max_concurrency(&self) -> anyhow::Result<Option<usize>> {
+        resolve_max_concurrency(
+            self.max_concurrency,
+            std::env::var("LINTRS_MAX_CONCURRENCY"),
+        )
+    }
+
+    /// The paths to lint: `.` when none are given.
+    pub fn lint_paths(&self) -> Vec<PathBuf> {
+        if self.paths.is_empty() {
+            vec![PathBuf::from(".")]
+        } else {
+            self.paths.clone()
+        }
+    }
+}
+
+/// `parse` as JSON for the npm launcher, which lints in-process for the modes
+/// it supports and hands everything else to the binary:
+/// `{"mode":"lint"|"printConfig"|"warmCache","options":{...}}` with the
+/// binary's defaults (and `LINTRS_MAX_CONCURRENCY`) applied and unset
+/// options omitted; `{"mode":"exit","exitCode","stream","message"}` for help,
+/// version, and usage errors (`message` is clap's uncolored rendering, or the
+/// binary's own message); or
+/// `{"mode":"delegate"}` for helper modes.
+pub fn parse_json(args: &[String]) -> String {
+    let arguments = std::iter::once("lintrs").chain(args.iter().map(String::as_str));
+    let value = match parse(arguments) {
+        Err(error) => serde_json::json!({
+            "mode": "exit",
+            "exitCode": error.exit_code(),
+            "stream": if error.use_stderr() { "stderr" } else { "stdout" },
+            "message": error.render().to_string(),
+        }),
+        Ok(Invocation::Helper(_)) => serde_json::json!({ "mode": "delegate" }),
+        Ok(Invocation::Cli(cli)) => cli_json(&cli),
+    };
+    value.to_string()
+}
+
+fn cli_json(cli: &Cli) -> serde_json::Value {
+    if cli.finalize_host {
+        return serde_json::json!({ "mode": "delegate" });
+    }
+    if cli.print_config.is_some() && !cli.paths.is_empty() {
+        return serde_json::json!({
+            "mode": "exit",
+            "exitCode": 2,
+            "stream": "stderr",
+            "message": format!("{PRINT_CONFIG_WITH_PATHS}\n"),
+        });
+    }
+    let mode = if cli.warm_cache {
+        "warmCache"
+    } else if cli.print_config.is_some() {
+        "printConfig"
+    } else {
+        "lint"
+    };
+    // Non-UTF-8 paths do not serialize; the binary handles those.
+    let Ok(serde_json::Value::Object(mut options)) = serde_json::to_value(cli) else {
+        return serde_json::json!({ "mode": "delegate" });
+    };
+    options.retain(|_, value| !value.is_null());
+    options.insert(
+        "config".to_owned(),
+        serde_json::to_value(cli.config_path()).unwrap_or_default(),
+    );
+    if mode == "lint" {
+        options.insert(
+            "paths".to_owned(),
+            serde_json::to_value(cli.lint_paths()).unwrap_or_default(),
+        );
+        match cli.max_concurrency() {
+            Ok(Some(max)) => {
+                options.insert("maxConcurrency".to_owned(), max.into());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return serde_json::json!({
+                    "mode": "exit",
+                    "exitCode": 2,
+                    "stream": "stderr",
+                    "message": format!("lintrs: {error:#}\n"),
+                });
+            }
+        }
+    }
+    serde_json::json!({ "mode": mode, "options": options })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::{Cli, Concurrency, parse_concurrency, parse_json, resolve_max_concurrency};
+
+    #[test]
+    fn parse_concurrency_accepts_eslint_values() {
+        assert_eq!(parse_concurrency("off").unwrap(), Concurrency::Off);
+        assert_eq!(parse_concurrency("auto").unwrap(), Concurrency::Auto);
+        assert_eq!(parse_concurrency("04").unwrap(), Concurrency::Count(4));
+        assert_eq!(parse_concurrency("+2").unwrap(), Concurrency::Count(2));
+        assert_eq!(parse_concurrency("3").unwrap().as_host_arg(), "3");
+    }
+
+    #[test]
+    fn parse_concurrency_rejects_invalid_values() {
+        for invalid in [
+            "",
+            "0",
+            "-1",
+            "fast",
+            "1.5",
+            " 4",
+            "auto:4",
+            "9007199254740992",
+        ] {
+            assert!(
+                parse_concurrency(invalid).is_err(),
+                "expected `{invalid}` to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_parses_max_concurrency() {
+        let cli = Cli::try_parse_from([
+            "lintrs",
+            "--concurrency",
+            "auto",
+            "--max-concurrency",
+            "2",
+            "src",
+        ])
+        .unwrap();
+        assert_eq!(cli.concurrency, Concurrency::Auto);
+        assert_eq!(cli.max_concurrency, Some(2));
+
+        for args in [
+            vec!["lintrs", "--max-concurrency", "0", "src"],
+            vec!["lintrs", "--max-concurrency", "-1", "src"],
+            vec!["lintrs", "--max-concurrency", "abc", "src"],
+            vec!["lintrs", "--max-concurrency", "9007199254740993", "src"],
+        ] {
+            assert!(
+                Cli::try_parse_from(&args).is_err(),
+                "expected `{args:?}` to fail CLI parsing"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_max_concurrency_precedence() {
+        assert_eq!(
+            resolve_max_concurrency(Some(2), Ok("8".to_owned())).unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            resolve_max_concurrency(Some(2), Ok("0".to_owned())).unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            resolve_max_concurrency(None, Ok("4".to_owned())).unwrap(),
+            Some(4)
+        );
+        assert_eq!(
+            resolve_max_concurrency(None, Ok(String::new())).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_max_concurrency(None, Err(std::env::VarError::NotPresent)).unwrap(),
+            None
+        );
+        for invalid in ["0", "-1", "abc"] {
+            let err = resolve_max_concurrency(None, Ok(invalid.to_owned())).unwrap_err();
+            assert!(
+                err.to_string().contains("LINTRS_MAX_CONCURRENCY"),
+                "unexpected error for `{invalid}`: {err}"
+            );
+        }
+    }
+
+    fn parsed(args: &[&str]) -> serde_json::Value {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        serde_json::from_str(&parse_json(&args)).unwrap()
+    }
+
+    #[test]
+    fn applies_the_binary_defaults() {
+        let value = parsed(&[]);
+        assert_eq!(value["mode"], "lint");
+        // LINTRS_MAX_CONCURRENCY in the test environment may add one.
+        let mut options = value["options"].clone();
+        options.as_object_mut().unwrap().remove("maxConcurrency");
+        assert_eq!(
+            options,
+            serde_json::json!({
+                "config": "eslint.config.mjs",
+                "format": "unix",
+                "quiet": false,
+                "requireNative": false,
+                "concurrency": "off",
+                "warmCache": false,
+                "noConfigLookup": false,
+                "paths": ["."],
+            })
+        );
+    }
+
+    #[test]
+    fn reports_modes_and_usage_errors() {
+        assert_eq!(parsed(&["-c=x.mjs"])["options"]["config"], "x.mjs");
+        assert_eq!(
+            parsed(&["--max-concurrency", "+3"])["options"]["maxConcurrency"],
+            3
+        );
+        assert_eq!(parsed(&["--warm-cache"])["mode"], "warmCache");
+        assert_eq!(parsed(&["--print-config", "a.js"])["mode"], "printConfig");
+        assert_eq!(parsed(&["--api"])["mode"], "delegate");
+        assert_eq!(parsed(&["--finalize-host"])["mode"], "delegate");
+        let error = parsed(&["--config="]);
+        assert_eq!(error["mode"], "exit");
+        assert_eq!(error["exitCode"], 2);
+        assert_eq!(error["stream"], "stderr");
+        let version = parsed(&["--version"]);
+        assert_eq!(version["exitCode"], 0);
+        assert_eq!(version["stream"], "stdout");
+        assert_eq!(
+            version["message"],
+            format!("lintrs {}\n", env!("CARGO_PKG_VERSION"))
+        );
+        let both = parsed(&["--print-config", "a.js", "b.js"]);
+        assert_eq!(both["exitCode"], 2);
+    }
+}

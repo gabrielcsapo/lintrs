@@ -1,5 +1,6 @@
 //! Rust parsing and type services for an ESLint-compatible JavaScript rule host.
 
+pub mod cli;
 pub mod diagnostic;
 pub mod directives;
 pub mod host;

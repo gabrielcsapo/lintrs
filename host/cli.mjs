@@ -1,5 +1,17 @@
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { constants, enableCompileCache, flushCompileCache } from "node:module";
+import {
+  accessSync,
+  constants as fsConstants,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import {
+  constants,
+  enableCompileCache,
+  flushCompileCache,
+  getCompileCacheDir,
+} from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +61,28 @@ function parseConcurrencyArg(value) {
   );
 }
 
+// Why `--warm-cache` left nothing usable behind, if it did.
+function compileCacheProblem(cache) {
+  if (cache.status === "coverage")
+    return "compile caching is off while NODE_V8_COVERAGE is set";
+  if (cache.status === constants.compileCacheStatus.DISABLED)
+    return "NODE_DISABLE_COMPILE_CACHE is set";
+  if (cache.status === constants.compileCacheStatus.FAILED)
+    return cache.message;
+  // Enabling succeeds even when Node's versioned subdirectory cannot be
+  // written; Node then drops entries silently.
+  const directory = getCompileCacheDir();
+  if (directory === undefined) return "the cache is not enabled";
+  try {
+    accessSync(directory, fsConstants.W_OK);
+    if (readdirSync(directory).length === 0)
+      return `nothing was written to ${directory}`;
+  } catch (error) {
+    return `${directory} is not writable (${error.code ?? error.message})`;
+  }
+  return undefined;
+}
+
 export async function runCli(options) {
   const {
     config,
@@ -64,8 +98,8 @@ export async function runCli(options) {
     paths = [],
   } = options;
   const concurrency = parseConcurrencyArg(String(concurrencyArg));
-  // The Rust CLI resolves --max-concurrency and LINTRS_MAX_CONCURRENCY
-  // (only for lint runs) and passes the result here.
+  // The Rust CLI (or parseCli) resolves --max-concurrency and
+  // LINTRS_MAX_CONCURRENCY (only for lint runs) and passes the result here.
   let maxConcurrency;
   if (maxConcurrencyArg !== undefined) {
     maxConcurrency = parsePositiveInteger(String(maxConcurrencyArg));
@@ -82,19 +116,6 @@ export async function runCli(options) {
   const cache = configureCompileCache(cacheDir);
 
   if (warmCache) {
-    if (cache.status === "coverage") {
-      process.stderr.write(
-        "lintrs: compile cache is skipped while NODE_V8_COVERAGE is set\n",
-      );
-    } else if (cache.status === constants.compileCacheStatus.DISABLED) {
-      process.stderr.write(
-        "lintrs: compile cache is disabled (NODE_DISABLE_COMPILE_CACHE is set)\n",
-      );
-    } else if (cache.status === constants.compileCacheStatus.FAILED) {
-      process.stderr.write(
-        `lintrs: could not enable compile cache: ${cache.message}\n`,
-      );
-    }
     const [{ loadConfig }, , { hasTypedConfigs }] = await Promise.all([
       import("./config.mjs"),
       import("./engine.mjs"),
@@ -115,6 +136,9 @@ export async function runCli(options) {
       }
     }
     flushCompileCache();
+    const problem = compileCacheProblem(cache);
+    if (problem !== undefined)
+      throw new Error(`--warm-cache wrote no compile cache: ${problem}`);
     return;
   }
 
@@ -228,8 +252,10 @@ export function handleCliError(error) {
   process.exitCode = 2;
 }
 
-async function main() {
+/** `runCli` options from the arguments the Rust binary starts the host with. */
+export function hostOptions(argv) {
   const { values, positionals } = parseArgs({
+    args: argv,
     allowPositionals: true,
     options: {
       config: { type: "string" },
@@ -244,7 +270,7 @@ async function main() {
       "cache-dir": { type: "string" },
     },
   });
-  await runCli({
+  return {
     config: values.config,
     quiet: values.quiet,
     requireNative: values["require-native"],
@@ -256,7 +282,7 @@ async function main() {
     warmCache: values["warm-cache"],
     cacheDir: values["cache-dir"],
     paths: positionals,
-  });
+  };
 }
 
 function isMainScript() {
@@ -272,5 +298,7 @@ function isMainScript() {
 }
 
 if (isMainScript()) {
-  main().catch(handleCliError);
+  Promise.try(() => runCli(hostOptions(process.argv.slice(2)))).catch(
+    handleCliError,
+  );
 }

@@ -1,4 +1,9 @@
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import {
+  getSourceMapsSupport,
+  registerHooks,
+  setSourceMapsSupport,
+  stripTypeScriptTypes,
+} from "node:module";
 
 const TS_FORMATS = new Set([
   "module-typescript",
@@ -48,8 +53,17 @@ export function ensureTypeScriptLoader() {
     };
   }
   if (needTransform) {
+    // As the flag does (it implies --enable-source-maps).
+    if (!getSourceMapsSupport().enabled) setSourceMapsSupport(true);
     hooks.load = (url, context, nextLoad) => {
-      if (!/\.[cm]?ts(?:$|\?)/u.test(url)) return nextLoad(url, context);
+      // Node refuses TypeScript under node_modules
+      // (ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING); leave it to Node so
+      // this matches the flag.
+      if (
+        !/\.[cm]?ts(?:$|\?)/u.test(url) ||
+        /[/\\]node_modules[/\\]/u.test(url)
+      )
+        return nextLoad(url, context);
       const result = nextLoad(url, context);
       if (TS_FORMATS.has(result.format) && result.source !== undefined) {
         const text =
@@ -69,6 +83,7 @@ export function ensureTypeScriptLoader() {
         try {
           transformed = stripTypeScriptTypes(text, {
             mode: "transform",
+            sourceMap: true,
             sourceUrl: url,
           });
         } finally {
@@ -92,12 +107,12 @@ export function ensureTypeScriptLoader() {
 }
 
 /**
- * `execArgv` for worker threads so workers inherit `--conditions=@typescript/source`
- * and `--experimental-transform-types` even when the main process started without them.
+ * `execArgv` for worker threads: `undefined` (inherit) when the process has
+ * the TypeScript flags, else just those flags. Not the parent's `execArgv`:
+ * Worker rejects V8 and process-wide flags such as `--max-old-space-size`
+ * (ERR_WORKER_INVALID_EXEC_ARGV).
  */
 export function workerExecArgv() {
-  const argv = [...process.execArgv];
-  if (!hasSourceCondition()) argv.push("--conditions=@typescript/source");
-  if (!hasTransformTypes()) argv.push("--experimental-transform-types");
-  return argv;
+  if (hasSourceCondition() && hasTransformTypes()) return undefined;
+  return ["--conditions=@typescript/source", "--experimental-transform-types"];
 }

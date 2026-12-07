@@ -245,6 +245,26 @@ export default [{
     assert.match(inProcess.stdout, /ts-enum-plugin/u);
     assert.equal(readFileSync(pidFile, "utf8"), String(inProcess.pid));
 
+    // A --cache-dir that differs from the compile cache Node opened at
+    // startup (NODE_COMPILE_CACHE) goes through the binary; the same one
+    // stays in-process.
+    for (const [cacheDir, inProcessRun] of [
+      [portableCache, true],
+      [join(dir, "other-compile-cache"), false],
+    ]) {
+      const cached = command(
+        process.execPath,
+        [launcherBin, "-c", "enum.config.mjs", "--cache-dir", cacheDir, "src"],
+        { cwd: dir, env: { ...env, NODE_COMPILE_CACHE: portableCache } },
+      );
+      assert.equal(cached.status, 1, cached.stderr);
+      assert.equal(
+        readFileSync(pidFile, "utf8") === String(cached.pid),
+        inProcessRun,
+        cacheDir,
+      );
+    }
+
     const parallelEnum = command(
       process.execPath,
       [launcherBin, "-c", "enum.config.mjs", "--concurrency", "2", "src"],
@@ -252,6 +272,117 @@ export default [{
     );
     assert.equal(parallelEnum.status, 1, parallelEnum.stderr);
     assert.match(parallelEnum.stdout, /ts-enum-plugin/u);
+
+    // Workers take only the TypeScript flags, not the launcher's V8 flags
+    // (ERR_WORKER_INVALID_EXEC_ARGV); `-c=` is clap's `-c` value.
+    const v8Flag = command(
+      process.execPath,
+      [
+        "--max-old-space-size=4096",
+        launcherBin,
+        "-c=enum.config.mjs",
+        "--concurrency",
+        "2",
+        "src",
+      ],
+      { cwd: dir, env },
+    );
+    assert.equal(v8Flag.status, 1, v8Flag.stderr);
+    assert.match(v8Flag.stdout, /ts-enum-plugin/u);
+
+    // Usage errors come from the binary's clap parser.
+    const platformBin = join(dir, `node_modules/${platformPackage}/bin/lintrs`);
+    // What the launcher sets when it hands a run to the binary.
+    const binaryEnv = {
+      ...env,
+      LINTRS_HOST_DIR: join(dir, "node_modules/@lintrs/cli/host"),
+    };
+    for (const args of [["--config="], ["-c", ""], ["--bogus"]]) {
+      const launched = command(process.execPath, [launcherBin, ...args], {
+        cwd: dir,
+        env,
+      });
+      const direct = command(platformBin, args, { cwd: dir, env: binaryEnv });
+      assert.equal(launched.status, 2, launched.stderr);
+      assert.equal(launched.stderr, direct.stderr);
+      assert.equal(launched.stdout, direct.stdout);
+    }
+
+    // The in-process TypeScript loader matches the flags the binary starts
+    // its host with: source-mapped stack traces from transformed plugins, and
+    // Node's refusal to strip types under node_modules.
+    const stackFile = join(dir, "stack.txt");
+    writeFileSync(
+      join(dir, "stack-plugin.mts"),
+      `import { writeFileSync } from "node:fs";
+enum Kind {
+  A = 1,
+  B = 2,
+}
+export default {
+  rules: {
+    stack: {
+      create() {
+        writeFileSync(${JSON.stringify(stackFile)}, String(new Error(String(Kind.B)).stack));
+        return {};
+      },
+    },
+  },
+};
+`,
+    );
+    writeFileSync(
+      join(dir, "stack.config.mjs"),
+      `export default [{
+  files: ["**/*.ts"],
+  plugins: { local: (await import("./stack-plugin.mts")).default },
+  rules: { "local/stack": "error" },
+}];
+`,
+    );
+    for (const [executable, args] of [
+      [process.execPath, [launcherBin, "-c", "stack.config.mjs", "src"]],
+      [platformBin, ["-c", "stack.config.mjs", "src"]],
+    ]) {
+      rmSync(stackFile, { force: true });
+      const traced = command(executable, args, { cwd: dir, env: binaryEnv });
+      assert.equal(traced.status, 0, traced.stderr);
+      assert.match(
+        readFileSync(stackFile, "utf8"),
+        /stack-plugin\.mts:10:/u,
+        executable,
+      );
+    }
+
+    mkdirSync(join(dir, "node_modules/ts-dependency"), { recursive: true });
+    writeFileSync(
+      join(dir, "node_modules/ts-dependency/package.json"),
+      '{"name":"ts-dependency","type":"module","exports":"./index.mts"}\n',
+    );
+    writeFileSync(
+      join(dir, "node_modules/ts-dependency/index.mts"),
+      "export const value: number = 1;\n",
+    );
+    writeFileSync(
+      join(dir, "dependency.config.mjs"),
+      `import "ts-dependency";
+export default [{ files: ["**/*.ts"], rules: { "no-debugger": "error" } }];
+`,
+    );
+    for (const [executable, args] of [
+      [process.execPath, [launcherBin, "-c", "dependency.config.mjs", "src"]],
+      [platformBin, ["-c", "dependency.config.mjs", "src"]],
+    ]) {
+      const refused = command(executable, args, {
+        cwd: dir,
+        env: binaryEnv,
+      });
+      assert.equal(refused.status, 2, refused.stderr);
+      assert.match(
+        refused.stderr,
+        /ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING|Stripping types is currently unsupported for files under node_modules/u,
+      );
+    }
 
     // (2) A prebuilt native rule package consumed via `@lintrs/cli/native`.
     const key = platformKey();

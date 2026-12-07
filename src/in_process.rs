@@ -848,6 +848,18 @@ unsafe extern "C" fn host_command(env: Env, info: CallbackInfo) -> Value {
     })
 }
 
+/// `parseCli(argvJson)`: the binary's clap parse of a JSON string array, as
+/// `crate::cli::parse_json` describes, so the npm launcher can lint in-process
+/// with the binary's exact argument semantics.
+unsafe extern "C" fn parse_cli(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([argv], _) = arguments(env, info)?;
+        let argv: Vec<String> = serde_json::from_str(&string(env, argv)?)
+            .map_err(|error| format!("Invalid argv JSON: {error}"))?;
+        js_string(env, &crate::cli::parse_json(&argv))
+    })
+}
+
 struct NativeFinalizer {
     finalizer: RefCell<Option<Arc<crate::host::StreamingFinalizer>>>,
     attached: bool,
@@ -1123,6 +1135,7 @@ pub unsafe extern "C" fn lintrs_napi_register_module_v1(env: Env, exports: Value
         method(env, exports, c"attachSession", attach_session)?;
         method(env, exports, c"nativeAbi", native_abi)?;
         method(env, exports, c"hostCommand", host_command)?;
+        method(env, exports, c"parseCli", parse_cli)?;
         method(env, exports, c"createFinalizer", create_finalizer)?;
         method(env, exports, c"attachFinalizer", attach_finalizer)?;
         method(env, exports, c"rawParse", raw_parse::start)?;
