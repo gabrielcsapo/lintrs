@@ -698,3 +698,47 @@ for (const [mode, typed, environment] of [
     );
   });
 }
+
+// ESLint names each replacement in usedDeprecatedRules by the plugin's
+// shorthand (lib/shared/naming.js getShorthandName) and the rule's name.
+test("usedDeprecatedRules names replacements as ESLint does", async t => {
+  const replacement = (plugin, rule) => ({
+    ...(plugin === undefined ? {} : { plugin: { name: plugin } }),
+    ...(rule === undefined ? {} : { rule: { name: rule } }),
+  });
+  const deprecated = {
+    message: "Use the replacements.",
+    replacedBy: [
+      replacement("@stylistic/eslint-plugin", "semi"),
+      replacement("@scope/eslint-plugin-extra", "a"),
+      replacement("eslint-plugin-plain", "b"),
+      replacement("eslint-plugin", "c"),
+      replacement("unprefixed", "d"),
+      replacement("@scope/other", "e"),
+      replacement(undefined, "f"),
+      replacement("@scope/eslint-plugin"),
+    ],
+  };
+  const rule = meta =>
+    `{ meta: ${JSON.stringify({ type: "problem", schema: [], ...meta })}, create: () => ({}) }`;
+  const f = fixture(t, {
+    rules: { semi: "error", "no-extra-semi": "warn" },
+    source: "export const a = 1;\n",
+    extraConfig: `{ files: ['**/*.ts'], plugins: { d: { rules: {
+  current: ${rule({ deprecated })},
+  legacy: ${rule({ deprecated: true, replacedBy: ["d/current"] })},
+  bare: ${rule({ deprecated: true })},
+  empty: ${rule({ deprecated: {} })},
+} } }, rules: { 'd/current': 'error', 'd/legacy': 'error', 'd/bare': 'error', 'd/empty': 'error' } }`,
+  });
+  const result = run(f);
+  assert.equal(result.status, 0, result.stderr);
+  const [actual] = JSON.parse(result.stdout);
+  const expected = await oracle(f);
+  assert.equal(expected.usedDeprecatedRules.length, 6);
+  // As ESLint's JSON formatter writes them (without `info: undefined`).
+  assert.deepEqual(
+    actual.usedDeprecatedRules,
+    JSON.parse(JSON.stringify(expected.usedDeprecatedRules)),
+  );
+});

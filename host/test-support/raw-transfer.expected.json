@@ -700,7 +700,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//no-multi-spaces"
+          "@stylistic/no-multi-spaces"
         ],
         "ruleId": "no-multi-spaces"
       },
@@ -726,7 +726,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//spaced-comment"
+          "@stylistic/spaced-comment"
         ],
         "ruleId": "spaced-comment"
       },
@@ -752,7 +752,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//quotes"
+          "@stylistic/quotes"
         ],
         "ruleId": "quotes"
       }
@@ -2010,7 +2010,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//no-multi-spaces"
+          "@stylistic/no-multi-spaces"
         ],
         "ruleId": "no-multi-spaces"
       },
@@ -2036,7 +2036,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//spaced-comment"
+          "@stylistic/spaced-comment"
         ],
         "ruleId": "spaced-comment"
       },
@@ -2062,7 +2062,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//quotes"
+          "@stylistic/quotes"
         ],
         "ruleId": "quotes"
       }
@@ -2734,7 +2734,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//no-multi-spaces"
+          "@stylistic/no-multi-spaces"
         ],
         "ruleId": "no-multi-spaces"
       },
@@ -2760,7 +2760,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//spaced-comment"
+          "@stylistic/spaced-comment"
         ],
         "ruleId": "spaced-comment"
       },
@@ -2786,7 +2786,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//quotes"
+          "@stylistic/quotes"
         ],
         "ruleId": "quotes"
       }
@@ -3838,7 +3838,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//no-multi-spaces"
+          "@stylistic/no-multi-spaces"
         ],
         "ruleId": "no-multi-spaces"
       },
@@ -3864,7 +3864,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//spaced-comment"
+          "@stylistic/spaced-comment"
         ],
         "ruleId": "spaced-comment"
       },
@@ -3890,7 +3890,7 @@
           "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/"
         },
         "replacedBy": [
-          "@stylistic//quotes"
+          "@stylistic/quotes"
         ],
         "ruleId": "quotes"
       }

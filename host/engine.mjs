@@ -258,6 +258,23 @@ function finalizeText(text, messages, prefixes, keepSource = true) {
     : "";
 }
 
+// ESLint's getShorthandName (lib/shared/naming.js) for the
+// `eslint-plugin` prefix, which names a rule's replacement plugin in
+// usedDeprecatedRules: `@scope/eslint-plugin` is `@scope`,
+// `@scope/eslint-plugin-x` is `@scope/x` and `eslint-plugin-x` is `x`.
+function pluginShorthand(name) {
+  if (name[0] === "@") {
+    const match =
+      /^(@[^/]+)\/eslint-plugin$/u.exec(name) ??
+      /^(@[^/]+)\/eslint-plugin-(.+)$/u.exec(name);
+    if (match !== null)
+      return match[2] === undefined ? match[1] : `${match[1]}/${match[2]}`;
+  } else if (name.startsWith("eslint-plugin-")) {
+    return name.slice("eslint-plugin-".length);
+  }
+  return name;
+}
+
 function deprecatedRules(config, rules) {
   return Object.entries(config.rules ?? {}).flatMap(([ruleId, setting]) => {
     const meta = rules.get(ruleId)?.meta;
@@ -270,9 +287,7 @@ function deprecatedRules(config, rules) {
         replacedBy: (meta.deprecated.replacedBy ?? []).map(replacement => {
           const plugin = replacement.plugin?.name;
           const prefix =
-            plugin === undefined
-              ? ""
-              : `${plugin.replace(/(^|\/)eslint-plugin-?/u, "$1")}/`;
+            plugin === undefined ? "" : `${pluginShorthand(plugin)}/`;
           return `${prefix}${replacement.rule?.name ?? ""}`;
         }),
         info: meta.deprecated,
