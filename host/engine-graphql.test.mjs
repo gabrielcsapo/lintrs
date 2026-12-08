@@ -51,3 +51,60 @@ test("Apollo preserves operations, fragment type information, and UTF-16 locatio
   assert.equal(actual.status, 1, actual.stderr);
   assert.deepEqual(JSON.parse(actual.stdout)[0], await oracle(f));
 });
+
+// Rules may look below the node they visit: ESLint gives every node its
+// parent before any rule runs (SourceCode#traverse).
+test("no-hashtag-description runs on GraphQL comments as in ESLint", async t => {
+  const f = fixture(t, {
+    graphql: true,
+    rules: { "@graphql-eslint/no-hashtag-description": "error" },
+    source: `# This file defines types.
+# Represents a user
+type User {
+  # the id
+  id: ID! # trailing
+  # eslint-disable-next-line
+  name: String
+}
+
+# Another
+enum Role { ADMIN
+  # user role
+  USER }
+
+input Filter {
+  # the term
+  term: String
+}
+# at the end
+`,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const expected = await oracle(f);
+  assert.ok(expected.messages.length >= 4);
+  assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
+});
+
+test("every GraphQL node has its parent before rules run, as in ESLint", async t => {
+  const f = fixture(t, {
+    graphql: true,
+    rules: {},
+    source: "type Query {\n  greeting: String\n}\n",
+    extraConfig: `{ files: ['**/*.graphql'], plugins: { local: { rules: { parents: {
+  meta: { type: 'problem', schema: [] },
+  create(context) {
+    return { Document(node) {
+      const below = context.sourceCode.getNodeByRangeIndex(context.sourceCode.text.indexOf('greeting'));
+      const names = [];
+      for (let current = below; current; current = current.parent) names.push(current.kind ?? current.type);
+      context.report({ node, message: names.join(' < ') });
+    } };
+  } } } } }, rules: { 'local/parents': 'error' } }`,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const expected = await oracle(f);
+  assert.match(expected.messages[0].message, /Name < FieldDefinition/u);
+  assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
+});
