@@ -967,3 +967,74 @@ export default [{
     );
   },
 );
+
+// With only native rules configured, no JavaScript rule needs the runtime
+// until a native fix adds inline configuration that turns one on; ESLint
+// runs it in the next pass.
+test(
+  "a JavaScript rule a native fix's inline configuration turns on runs in the next pass",
+  { skip: skipNative },
+  () => {
+    const dir = temporaryDirectory("lintrs-native-inline-");
+    const cache = temporaryDirectory("lintrs-native-inline-cache-");
+    symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+    const crateDir = join(dir, "rules");
+    cpSync(fixtureCrate, crateDir, { recursive: true });
+    writeFileSync(
+      join(dir, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { strict: true, target: "es2022", module: "esnext" },
+        include: ["**/*.ts"],
+      }),
+    );
+    writeFileSync(
+      join(dir, "sample.ts"),
+      "export const before = 1;\ndebugger;\n",
+    );
+    writeFileSync(
+      join(dir, "eslint.config.mjs"),
+      `import { nativePlugin } from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
+export default [{
+  files: ['**/*.ts'],
+  plugins: {
+    demo: nativePlugin({
+      name: 'demo',
+      rules: ['rename-value'],
+      crate: ${JSON.stringify(crateDir)},
+      meta: { 'rename-value': { type: 'suggestion', fixable: 'code' } },
+    }),
+  },
+  languageOptions: { parserOptions: { projectService: true } },
+  rules: {
+    'demo/rename-value': ['error', { match: 'before', replacement: 'after /* eslint no-debugger: "error" */' }],
+  },
+}];\n`,
+    );
+    const result = spawnSync(
+      nativeBin,
+      ["-f", "json", "--fix-dry-run", "sample.ts"],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        env: {
+          ...process.env,
+          LINTRS_TYPED_NATIVE: "1",
+          LINTRS_IN_PROCESS_BINDING: nativeBinding,
+          LINTRS_BINARY: nativeBin,
+          LINTRS_CACHE_DIR: cache,
+        },
+      },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    const [fixed] = JSON.parse(result.stdout);
+    assert.equal(
+      fixed.output,
+      'export const after /* eslint no-debugger: "error" */ = 1;\ndebugger;\n',
+    );
+    assert.deepEqual(
+      fixed.messages.map(({ ruleId, line }) => [ruleId, line]),
+      [["no-debugger", 2]],
+    );
+  },
+);

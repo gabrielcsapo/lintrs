@@ -54,20 +54,13 @@ for (const [name, source] of CASES) {
   });
 }
 
-// TODO: the JavaScript runtime registers rule slots once, at the start of a
-// run, so a rule that only an autofix pass's new inline configuration
-// enables does not run in that pass (ESLint runs it). Registering such
-// rules then (or linting again with them registered) would fix this.
-test(
-  "a rule enabled by inline configuration an autofix pass adds runs in the next pass",
-  {
-    skip: "rule slots are registered once per run (see engine.mjs configForText)",
-  },
-  async t => {
-    const f = fixture(t, {
-      rules: {},
-      source: "debugger;\n",
-      extraConfig: `{ files: ['**/*.ts'], plugins: { t: { rules: { enable: {
+// ESLint reads each autofix pass's inline configuration again, so a rule
+// only a fix's new configuration comment turns on runs in the next pass.
+test("a rule enabled by inline configuration an autofix pass adds runs in the next pass", async t => {
+  const f = fixture(t, {
+    rules: {},
+    source: "debugger;\n",
+    extraConfig: `{ files: ['**/*.ts'], plugins: { t: { rules: { enable: {
   meta: { type: 'problem', fixable: 'code', schema: [] },
   create(context) {
     return { Program(node) {
@@ -75,23 +68,22 @@ test(
         context.report({ node, message: 'Enable no-debugger.', fix: fixer => fixer.insertTextBefore(node, '/* eslint no-debugger: "error" */\\n') });
     } };
   } } } } }, rules: { 't/enable': 'error' } }`,
-    });
-    const result = run(f, ["--fix-dry-run"]);
-    assert.notEqual(result.status, 2, result.stderr);
-    const [actual] = JSON.parse(result.stdout);
-    const eslint = new ESLint({
-      cwd: f.dir,
-      overrideConfigFile: f.config,
-      fix: true,
-    });
-    const [expected] = await eslint.lintFiles([f.file]);
-    assert.equal(actual.output, expected.output);
-    assert.deepEqual(
-      actual.messages.map(comparable),
-      expected.messages.map(comparable),
-    );
-  },
-);
+  });
+  const result = run(f, ["--fix-dry-run"]);
+  assert.notEqual(result.status, 2, result.stderr);
+  const [actual] = JSON.parse(result.stdout);
+  const eslint = new ESLint({
+    cwd: f.dir,
+    overrideConfigFile: f.config,
+    fix: true,
+  });
+  const [expected] = await eslint.lintFiles([f.file]);
+  assert.equal(actual.output, expected.output);
+  assert.deepEqual(
+    actual.messages.map(comparable),
+    expected.messages.map(comparable),
+  );
+});
 
 // `exported`, `eslint-env` and `noInlineConfig`, in JavaScript and
 // TypeScript files, compared with ESLint.
