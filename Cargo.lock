@@ -421,7 +421,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "lintrs"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "apollo-parser",
@@ -452,14 +452,14 @@ dependencies = [
 
 [[package]]
 name = "lintrs-node"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "lintrs",
 ]
 
 [[package]]
 name = "lintrs-rule-api"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
