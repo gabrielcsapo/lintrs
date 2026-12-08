@@ -757,7 +757,7 @@
         "ruleId": "quotes"
       }
     ],
-    "source": "// leading comment\r\nconst emoji = '😀 ünïcödé';\r\nconst re = /[😀]+\\d{2}/u;\r\n/* block\r\n comment */\r\nexport function f(a: number): string {\r\n  return `${a} ${emoji} ${re.source}`;\r\n}\r\n"
+    "source": "﻿// leading comment\r\nconst emoji = '😀 ünïcödé';\r\nconst re = /[😀]+\\d{2}/u;\r\n/* block\r\n comment */\r\nexport function f(a: number): string {\r\n  return `${a} ${emoji} ${re.source}`;\r\n}\r\n"
   },
   {
     "filePath": "component.tsx",

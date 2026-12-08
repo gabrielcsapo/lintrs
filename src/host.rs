@@ -45,6 +45,10 @@ pub struct HostFile {
     /// names them, as ESLint's `ruleMapper` does.
     #[serde(default)]
     known_rules: Vec<String>,
+    /// The file's text began with a BOM, which `text` leaves out (rules and
+    /// directives see the text without it) and ESLint's `source` keeps.
+    #[serde(default, rename = "hasBOM")]
+    has_bom: bool,
 }
 
 #[derive(Deserialize)]
@@ -770,6 +774,20 @@ fn may_have_directives(text: &str, extra_prefixes: &[String]) -> bool {
 }
 
 fn finalize_file(
+    file: HostFile,
+    known_rules: &HashSet<String>,
+    keep_source: bool,
+) -> anyhow::Result<LintResult> {
+    let has_bom = file.has_bom;
+    let mut result = finalize_text(file, known_rules, keep_source)?;
+    // ESLint's `source` is the file's text as read, BOM included.
+    if has_bom && let Some(source) = &mut result.source {
+        source.insert(0, '\u{FEFF}');
+    }
+    Ok(result)
+}
+
+fn finalize_text(
     mut file: HostFile,
     known_rules: &HashSet<String>,
     keep_source: bool,
@@ -1388,6 +1406,44 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["native finding"]
         );
+    }
+
+    /// `text` leaves a BOM out, for directives' locations; `source` keeps
+    /// it, as ESLint's does, with and without directive comments.
+    #[test]
+    fn finalize_puts_a_bom_back_in_source() {
+        for text in [
+            "value;\n",
+            "// eslint-disable-next-line other/rule\nvalue;\n",
+        ] {
+            let input = serde_json::json!({
+                "files": [{
+                    "filePath": "sample.ts",
+                    "text": text,
+                    "hasBOM": true,
+                    "messages": [{
+                        "ruleId": "demo/rule",
+                        "severity": 2,
+                        "message": "finding",
+                        "line": if text.starts_with("//") { 2 } else { 1 },
+                        "column": 1,
+                        "nodeType": null,
+                    }],
+                    "usedDeprecatedRules": [],
+                    "skippedRules": [],
+                    "noInlineConfig": false,
+                    "reportUnusedDisableDirectives": 0,
+                    "reportUnusedInlineConfigs": 0,
+                }],
+                "knownRules": ["demo/rule", "other/rule"],
+            });
+            let results = super::finalize(serde_json::from_value(input).unwrap()).unwrap();
+            assert_eq!(results[0].messages.len(), 1);
+            assert_eq!(
+                results[0].source.as_deref(),
+                Some(format!("\u{FEFF}{text}").as_str())
+            );
+        }
     }
 
     /// Plugin rules a directive names are known per file, from the host.

@@ -368,6 +368,7 @@ function parseFailure(filePath, text, config, rules, message, location = {}) {
   return {
     filePath,
     text: withoutBOM(text),
+    hasBOM: text.charCodeAt(0) === 0xfeff,
     messages: [
       {
         ruleId: null,
@@ -648,6 +649,7 @@ export async function runHost({
       return buildLintResult({
         filePath: entry.filePath,
         text: entry.text,
+        hasBOM: entry.hasBOM === true,
         messages:
           suppressedMessages.length === 0
             ? entry.messages
@@ -1523,10 +1525,15 @@ export async function runHost({
   const lintAgain = (filePath, rawText) => {
     sources.set(filePath, rawText);
     const config = configForText(filePath, rawText);
+    const hasBOM = rawText.charCodeAt(0) === 0xfeff;
+    const finalize = entry => {
+      entry.hasBOM = hasBOM;
+      return finalizeOne(config, entry);
+    };
     if (filePath.endsWith(".graphql")) {
       const text = withoutBOM(rawText);
       lintGraphQL().prepare([{ filePath, text }]);
-      return finalizeOne(config, graphQLEntry(filePath, config, text));
+      return finalize(graphQLEntry(filePath, config, text));
     }
     if (config.processor !== undefined)
       throw new Error(
@@ -1535,14 +1542,11 @@ export async function runHost({
     services?.updateFile?.(filePath, rawText, config);
     const cached = cachedConfig(config);
     if (!cached.hasJsRules || !runtimeReady)
-      return finalizeOne(
-        config,
-        nativeOnlyEntry(filePath, config, withoutBOM(rawText)),
-      );
+      return finalize(nativeOnlyEntry(filePath, config, withoutBOM(rawText)));
     const { parsed, offset } = parseSource(filePath, cached);
     const entry = lintJsPass(filePath, config, parsed, offset);
     if (entry === undefined) throw PASS_FAILED;
-    return finalizeOne(config, entry);
+    return finalize(entry);
   };
   // ESLint's verifyAndFix (lib/linter/linter.js) for one file whose first
   // pass the pipeline linted from `rawText` (`first`, finalized): each later
@@ -1567,6 +1571,9 @@ export async function runHost({
   // Emits a file's result, after the autofix passes when fixing; returns
   // false when a rule failed (and the failure is recorded).
   const emitResult = (filePath, config, entry, hasBOM, plain) => {
+    // ESLint's `source` is the file's text as read, BOM included; rules and
+    // directives see it without (src/host.rs puts it back).
+    entry.hasBOM = hasBOM;
     if (!isFixing) {
       plain(config, entry);
       return true;

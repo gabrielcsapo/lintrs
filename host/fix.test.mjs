@@ -703,6 +703,58 @@ test("UTF-8, emoji, CRLF, and BOM files autofix with exact ESLint parity", async
   assert.equal(readFileSync(f.file, "utf8"), expectedText);
 });
 
+// ESLint's `source` is the file's text as read, BOM included, wherever the
+// result comes from: built in the host (no directives), finalized in Rust
+// (directives), a parsing error, a file no JavaScript rule runs on, or a
+// GraphQL file; and with --fix, when no fix applied.
+const BOM_CASES = [
+  ["no directives", {}, "debugger;\n"],
+  [
+    "directives",
+    {},
+    "// eslint-disable-next-line no-console\nconsole.log(1);\ndebugger;\n",
+  ],
+  ["a parsing error", {}, "const = ;\n"],
+  ["no JavaScript rules", { rules: {} }, "x; // eslint-disable-line\n"],
+  ["fixes", { semi: "error" }, "let a = 1\ndebugger;\n"],
+  [
+    "a GraphQL file",
+    {
+      graphql: true,
+      rules: { "@graphql-eslint/no-anonymous-operations": "error" },
+    },
+    "# eslint-disable-next-line @graphql-eslint/no-anonymous-operations\n{ greeting }\n{ greeting }\n",
+  ],
+];
+
+for (const [name, options, text] of BOM_CASES) {
+  for (const extra of [[], ["--fix-dry-run"]]) {
+    test(`source keeps a BOM, with ${name}${extra.length > 0 ? " and --fix-dry-run" : ""}, as in ESLint`, async t => {
+      const { rules, graphql = false, ...more } = options;
+      const f = fixture(t, {
+        graphql,
+        rules: rules ?? {
+          "no-debugger": "error",
+          "no-console": "error",
+          ...more,
+        },
+        source: `\uFEFF${text}`,
+      });
+      const expected = await eslintParity(f, { fix: extra.length > 0 });
+      const res = run(f, extra);
+      assert.notEqual(res.status, 2, res.stderr);
+      const [actual] = JSON.parse(res.stdout);
+      // typescript-eslint words its parsing errors as TypeScript does.
+      const compared = result =>
+        name === "a parsing error"
+          ? { source: result.source, fatalErrorCount: result.fatalErrorCount }
+          : normalizeLintResult(result);
+      assert.deepEqual(compared(actual), compared(expected));
+      assert.ok((expected.source ?? expected.output).startsWith("\uFEFF"));
+    });
+  }
+}
+
 test("type-aware JS rules autofix across multiple passes with ESLint parity", async t => {
   const source = [
     "var x: number = 1 as number",

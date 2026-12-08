@@ -155,6 +155,7 @@ function normalizeMessage(message) {
 export function buildLintResult({
   filePath,
   text,
+  hasBOM = false,
   messages,
   suppressedMessages = [],
   usedDeprecatedRules = [],
@@ -174,7 +175,7 @@ export function buildLintResult({
   if (typeof output === "string") {
     result.output = output;
   } else if (keepSource && stats.errorCount + stats.warningCount > 0) {
-    result.source = text;
+    result.source = hasBOM ? `\uFEFF${text}` : text;
   }
   return result;
 }

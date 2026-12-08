@@ -38,7 +38,9 @@ function lint(config, files, extra = []) {
 // Rules read tokens, comments, nodes, locations and source lines from the
 // buffers lintrs's Rust fills exactly as they read them from the buffers of
 // oxlint's own lint loop (oxlint 1.96.0, before lintrs drove the runtime
-// itself): the expected output is that loop's, byte for byte.
+// itself): the expected output is that loop's, byte for byte, but for result
+// fields lintrs since made ESLint's (a BOM kept in `source`, replacement
+// names in `usedDeprecatedRules`).
 test("rules see what they saw under oxlint's own lint loop", t => {
   const dir = directory(t);
   const files = writeRawTransferFixture(dir);
