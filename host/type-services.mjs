@@ -502,12 +502,20 @@ export async function createTypeServices({
       path: projectName(projectPath),
       durationMs: performance.now() - start,
     });
-    const program = snapshot.operation.createdPrograms[0];
-    const project =
-      program === undefined ? undefined : snapshot.getProject(program.id);
-    if (project === undefined)
-      throw new Error(`tsrs did not open ${projectName(projectPath)}`);
-    const overridden = withOverrides(projectPath, snapshot, project);
+    let overridden;
+    let project;
+    try {
+      const program = snapshot.operation.createdPrograms[0];
+      project =
+        program === undefined ? undefined : snapshot.getProject(program.id);
+      if (project === undefined)
+        throw new Error(`tsrs did not open ${projectName(projectPath)}`);
+      overridden = withOverrides(projectPath, snapshot, project);
+    } catch (error) {
+      // Not stored anywhere yet: a warm thread would keep it forever.
+      snapshot.dispose();
+      throw error;
+    }
     const entry =
       overridden === undefined
         ? buildEntry(projectPath, parsed, snapshot, project)
@@ -543,8 +551,8 @@ export async function createTypeServices({
     });
     const updatedProject = updated.getProject(project.id);
     if (updatedProject === undefined) {
+      // The caller disposes `snapshot`.
       updated.dispose();
-      snapshot.dispose();
       throw new Error(
         `tsrs did not apply in-memory text to ${projectName(projectPath)}`,
       );

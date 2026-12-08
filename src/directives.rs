@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::diagnostic::{ERROR, Fix, LintMessage, Suppression};
+use crate::diagnostic::{ERROR, Fix, LintMessage, Suppression, WARNING};
 use crate::text::{LineIndex, Position};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +176,6 @@ fn comment_problem(
 pub fn collect(
     index: &LineIndex,
     comments: &[Comment],
-    language: &str,
     extra_prefixes: &[String],
     is_known_rule: &dyn Fn(&str) -> bool,
 ) -> Directives {
@@ -205,16 +204,10 @@ pub fn collect(
         {
             continue;
         }
+        // Rule configuration, globals and `exported` are the host's;
+        // `eslint-env` does nothing under flat config (ESLint only warns on
+        // the process).
         let Some(kind) = kind else {
-            result.problems.push(comment_problem(
-                index,
-                comment,
-                None,
-                format!(
-                    "`{}` comments are not supported in {language} files.",
-                    parsed.label
-                ),
-            ));
             continue;
         };
         let rule_ids = parse_list_config(parsed.value);
@@ -319,6 +312,39 @@ fn extra_directive(label: &str, extra_prefixes: &[String]) -> Option<(usize, Dir
         .iter()
         .enumerate()
         .find_map(|(position, prefix)| Some((position, directive_type(label, prefix)?)))
+}
+
+/// ESLint's warnings for a file whose config sets `noInlineConfig`: each
+/// inline configuration comment (a directive, rule configuration, globals,
+/// `exported` or `eslint-env`; as line comments only the `-line` disables)
+/// "has no effect", and none applies.
+pub fn no_inline_config_warnings(index: &LineIndex, comments: &[Comment]) -> Vec<LintMessage> {
+    comments
+        .iter()
+        .filter(|comment| {
+            parse_directive(&comment.value).is_some_and(|parsed| {
+                INLINE_DIRECTIVE.is_match(parsed.label)
+                    && (comment.kind == CommentKind::Block
+                        || matches!(
+                            directive_type(parsed.label, "eslint"),
+                            Some(DirectiveType::DisableLine | DirectiveType::DisableNextLine)
+                        ))
+            })
+        })
+        .map(|comment| {
+            let mut message = comment_problem(
+                index,
+                comment,
+                None,
+                format!(
+                    "'{}' has no effect because you have 'noInlineConfig' setting in your config.",
+                    &index.text()[comment.start..comment.end]
+                ),
+            );
+            message.severity = WARNING;
+            message
+        })
+        .collect()
 }
 
 /// Whether a comment is a disable/enable directive using one of

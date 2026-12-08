@@ -346,16 +346,23 @@ test("Oxlint block toggles in line comments follow ESLint's block-only contract"
   assert.deepEqual(result.suppressedMessages, []);
 });
 
-test("ESLint directives retain the noInlineConfig fail-closed contract", t => {
+test("ESLint directives under noInlineConfig are warnings that apply nothing, as in ESLint", async t => {
   const f = fixture(t, {
     rules: { "no-debugger": "error" },
     source: "// eslint-disable-next-line no-debugger\ndebugger;\n",
     extraConfig: `{ linterOptions: { noInlineConfig: true }, settings: { lintrs: { directivePrefixes: ["oxlint"] } } }`,
   });
   const actual = run(f);
-  assert.equal(actual.status, 2, actual.stderr);
-  assert.match(actual.stderr, /unsupported inline configuration/u);
-  assert.equal(actual.stdout, "");
+  assert.equal(actual.status, 1, actual.stderr);
+  const [result] = JSON.parse(actual.stdout);
+  assert.deepEqual(result, await oracle(f));
+  assert.deepEqual(
+    result.messages.map(message => [message.ruleId, message.severity]),
+    [
+      [null, 1],
+      ["no-debugger", 2],
+    ],
+  );
 });
 
 for (const syntax of ["oxlint", "mylint"]) {

@@ -878,6 +878,7 @@ unsafe extern "C" fn host_command(env: Env, info: CallbackInfo) -> Value {
             "finalize-host" => crate::host::finalize_json(&input),
             "inline-comments" => crate::host::inline_comments_json(&input),
             "directive-rule-ids" => crate::host::directive_rule_ids_json(&input),
+            "jsx-child-lines" => crate::host::jsx_child_lines_json(&input),
             "parse-graphql" => crate::languages::graphql::bridge::parse_json(&input),
             _ => return Err(format!("Unknown host command: {mode}")),
         }

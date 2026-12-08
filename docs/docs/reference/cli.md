@@ -8,6 +8,7 @@ lintrs [--config <file>] [--format <name|path>] [--output-file <file>] [--quiet]
 lintrs [--config <file>] --print-config <file>
 lintrs [--config <file>] --warm-cache [--cache-dir <dir>]
 lintrs --worker | --persistent_worker [--worker-max-rss <MB>] [startup flags]
+lintrs --lsp [--config <file>] [--quiet] [--require-native] [--cache-dir <dir>]
 ```
 
 | Flag                           | Meaning                                                                                                                                                                                                                                     |
@@ -26,7 +27,8 @@ lintrs --worker | --persistent_worker [--worker-max-rss <MB>] [startup flags]
 | `--print-config <file>`        | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                                                                       |
 | `--warm-cache`                 | Load the host and configuration (and the TypeScript SDK for typed configs) to fill Node's compile cache, then exit without linting. Exit `2` if no cache was written.                                                                       |
 | `--cache-dir <dir>`            | Compile cache directory for this run, ahead of `NODE_COMPILE_CACHE`. See [Module compilation cache](/guide/configuration#module-compilation-cache).                                                                                         |
-| `--no-config-lookup`           | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories, so it changes nothing.                                                                                      |
+| `--lsp`                        | Run as a Language Server Protocol server over stdio, for editors. See [Editor integration](#editor-integration).                                                                                                                            |
+| `--no-config-lookup`           | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories (only [`--lsp`](#editor-integration) looks configs up), so it changes nothing.                               |
 | `--version`                    | Print the version.                                                                                                                                                                                                                          |
 | `paths...`                     | Files or directories. Default: `.`.                                                                                                                                                                                                         |
 
@@ -142,6 +144,101 @@ Two things are not refreshed while a thread lives:
 `--concurrency` above `1` starts fresh worker threads for every request,
 which load the config again: such requests are not warm (on a small project
 about 150 ms against a few milliseconds with `--concurrency off`).
+
+## Editor integration (`--lsp`) {#editor-integration}
+
+`lintrs --lsp` runs lintrs as a
+[Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
+server over stdio (JSON-RPC with `Content-Length` framing), at parity with
+what ESLint's editor integration (vscode-eslint) offers day to day. Editors
+get the same results as the CLI, for unsaved buffers too: the text of every
+open document replaces the file's text everywhere lintrs reads it (parsing,
+inline configuration, and type information, which other files see too).
+
+It takes `-c`/`--config`, `--quiet`, `--require-native` and `--cache-dir`,
+and rejects paths, `--fix`, `--fix-dry-run`, `--fix-type`, `--output-file`,
+`--files-report`, `--print-config`, `--warm-cache` and the worker flags. The
+server exits `0` after `shutdown` and `exit`, and `1` when the client exits
+it (or closes stdin) without `shutdown`. Only
+protocol frames reach stdout; plugins' output and the server's log go to
+stderr.
+
+**Configuration lookup.** Each document uses the nearest `eslint.config.js`,
+`.mjs`, `.cjs`, `.ts`, `.mts` or `.cts` (in that order) in its directory or
+above, as ESLint's config lookup does (ESLint v10, or v9's
+`unstable_config_lookup_from_file`), and its patterns resolve from that
+config's directory (lintrs loads JavaScript config modules; a TypeScript one
+is reported as a config that fails to load). So monorepo packages with their own configs, a workspace
+opened below the config's directory, and several workspace folders all work
+with one server. A document no config applies to, or one its config
+ignores, gets no diagnostics. With `--config`, or the `config` setting, that
+file is used for every document instead, and patterns resolve from the
+document's workspace folder, as `lintrs -c` (and `eslint -c`) from that
+folder would. Configs load in warm threads, one per config (at most four,
+the least recently used is retired), refreshed as the
+[persistent workers](#persistent-workers)' are: before a lint once an input
+of the config load changed, and when a `workspace/didChangeWatchedFiles`
+event names a file in the config's directory (or a `tsconfig*.json` or
+`package.json` above it), which also lints that directory's open documents
+again. Clients that register watchers dynamically are asked to watch
+`eslint.config.*`, `package.json` and `tsconfig*.json`. A symlinked
+document is linted at the path it was opened by (its directory's config and
+patterns), as ESLint lints the path it is given. A
+config that fails to load (or a missing `eslint` package) is reported once
+per distinct error with `window/showMessage` and logged to stderr; the
+document keeps its last diagnostics.
+
+**Settings.** The server reads the `lintrs` settings object from
+`initializationOptions`, pulls the `lintrs` section with
+`workspace/configuration` (globally and for each workspace folder) when the
+client supports it, and again on `workspace/didChangeConfiguration` (whose
+`settings.lintrs`, when sent, also applies). Each read replaces the last: a
+setting no longer given is back to its default.
+
+| Setting                  | Default                   | Effect                                                                                                                                                                                                                           |
+| ------------------------ | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enable`                 | `true`                    | `false` lints nothing and clears published diagnostics.                                                                                                                                                                          |
+| `run`                    | `"onType"`                | `"onSave"` lints when a document opens or is saved, not as it changes; a save's problems publish even if you type during its lint.                                                                                               |
+| `validate`               | JS, JSX, TS, TSX, GraphQL | Language ids (`javascript`, `javascriptreact`, `typescript`, `typescriptreact`, `graphql`) of the documents to lint.                                                                                                             |
+| `quiet`                  | `--quiet`                 | Report errors only, and fix only errors.                                                                                                                                                                                         |
+| `config`                 | `--config`                | A config file for every document, absolute or relative to the workspace folder; `null` uses lookup.                                                                                                                              |
+| `codeActionsOnSave.mode` | `"all"`                   | What `source.fixAll.lintrs` fixes: `"all"` runs the fix passes of `--fix-dry-run`; `"problems"` applies the current problems' fixes once, as ESLint's (linting the text first when it has no lint yet, as with `run: "onSave"`). |
+
+**Capabilities.**
+
+- Diagnostics (`textDocument/publishDiagnostics`, with the document version)
+  as you type, with `source: "lintrs"`, the rule id as `code` and the rule's
+  `meta.docs.url` as `codeDescription`. Unused `eslint-disable` directives
+  are tagged `Unnecessary`. Positions are UTF-16, and a byte order mark
+  counts on the first line.
+- Quick fixes for each problem: its autofix (preferred), its suggestions,
+  **Disable _rule_ for this line** (an `// eslint-disable-next-line`
+  comment in the document's line ending, or `{/* … */}` among JSX
+  children as the parsed source places them, added to one already there),
+  **Disable _rule_ for the entire file** (after a shebang), **Show
+  documentation for _rule_** (`window/showDocument`), **Remove unused
+  eslint-disable directive**, and **Fix all auto-fixable problems**.
+- `source.fixAll.lintrs` (also requested as `source.fixAll`) for
+  `editor.codeActionsOnSave` and source action menus: one edit giving
+  exactly the text `lintrs --fix-dry-run` would.
+- `workspace/executeCommand` `lintrs.applyAllFixes` (arguments
+  `[{ uri, version }]`) fixes a document through `workspace/applyEdit`, for
+  editors without code actions on save.
+- Workspace folders, with `workspace/didChangeWorkspaceFolders`, and
+  `$/cancelRequest`. Edits are versioned (`documentChanges`) for clients that
+  take them, and fixes are only offered for the text they were computed from.
+
+Known limitations:
+
+- Other open documents are not linted again when a document they import
+  changes, as with vscode-eslint; they are when they change or are saved.
+- As with ESLint's `lintText`, a new unsaved file in a typed project gets
+  the project service's "was not found by the project service" parsing
+  error, and type information only sees the unsaved text of files already in
+  the project's program.
+- Not provided: formatting, notebooks, pull diagnostics
+  (`textDocument/diagnostic`), and rule customizations
+  (`eslint.rules.customizations`).
 
 ## Profiling
 
