@@ -26,15 +26,24 @@ for what the server does.
 
 ## Install
 
-The extension is not on a marketplace yet. Build the `.vsix` from a checkout
-of the lintrs repository and install it:
+Each [GitHub release](https://github.com/gabrielcsapo/lintrs/releases)
+carries the extension as `lintrs-vscode.vsix`. Install the latest:
+
+```sh
+curl -fsSLo lintrs-vscode.vsix https://github.com/gabrielcsapo/lintrs/releases/latest/download/lintrs-vscode.vsix
+code --install-extension lintrs-vscode.vsix
+# Cursor: cursor --install-extension lintrs-vscode.vsix
+```
+
+It is not on a marketplace, so it does not update itself: run the same
+commands again to update. To build it from a checkout of the lintrs
+repository instead:
 
 ```sh
 cd editors/vscode
 npm ci
 npm run package          # writes vscode-lintrs-<version>.vsix
 code --install-extension vscode-lintrs-*.vsix
-# Cursor: cursor --install-extension vscode-lintrs-*.vsix
 ```
 
 Or run **Extensions: Install from VSIX...** from the command palette.
