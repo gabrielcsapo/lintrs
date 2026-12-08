@@ -326,3 +326,40 @@ export default [{
     );
   });
 }
+
+// Deliberate divergence from ESLint, which validates every configured rule:
+// a rule skipped before its plugin loads is not checked for existence or
+// option-schema validity. The same config still fails once the rule runs.
+for (const [name, rules] of [
+  ["no implementation", `"p/missing": "warn"`],
+  ["invalid options", `"p/r": ["warn", "bogus"]`],
+]) {
+  test(`a quiet-skipped rule with ${name} fails only the runs that keep it`, t => {
+    const dir = mkdtempSync(join(root, "host", ".fixture-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
+    writeFileSync(
+      join(dir, "eslint.config.mjs"),
+      `const p = {
+  meta: { name: "p" },
+  rules: { r: { meta: { schema: [{ enum: ["a"] }] }, create: () => ({}) } },
+};
+export default [{
+  files: ["**/*.js"],
+  plugins: { p },
+  rules: { "no-debugger": "error", ${rules} },
+}];
+`,
+    );
+    writeFileSync(join(dir, "a.js"), "debugger;\n");
+    const quiet = lintrs(dir, ["--quiet", "--concurrency", "off", "a.js"]);
+    assert.equal(quiet.status, 1, quiet.stderr);
+    assert.deepEqual(
+      quiet.results[0].messages.map(m => m.ruleId),
+      ["no-debugger"],
+    );
+    const full = lintrs(dir, ["--concurrency", "off", "a.js"]);
+    assert.equal(full.status, 2, full.stderr);
+    assert.match(full.stderr, /Key "p\/(missing|r)"/u);
+  });
+}
