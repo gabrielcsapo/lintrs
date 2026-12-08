@@ -2,8 +2,33 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { compileFastGlob } from "./glob-match.mjs";
+import { skippedRuleIds } from "./rule-filter.mjs";
 
 const META_FIELDS = new Set(["name", "basePath"]);
+const RULE_SEVERITIES = new Map([
+  [0, 0],
+  [1, 1],
+  [2, 2],
+  ["off", 0],
+  ["warn", 1],
+  ["error", 2],
+]);
+
+function parseRuleId(ruleId) {
+  if (!ruleId.includes("/")) return { pluginName: "@", ruleName: ruleId };
+  const pluginName = ruleId.slice(
+    0,
+    ruleId.startsWith("@") ? ruleId.lastIndexOf("/") : ruleId.indexOf("/"),
+  );
+  return { pluginName, ruleName: ruleId.slice(pluginName.length + 1) };
+}
+
+function knownRuleSeverity(ruleConfig) {
+  const raw = Array.isArray(ruleConfig) ? ruleConfig[0] : ruleConfig;
+  if (RULE_SEVERITIES.has(raw)) return RULE_SEVERITIES.get(raw);
+  if (typeof raw === "string") return RULE_SEVERITIES.get(raw.toLowerCase());
+  return undefined;
+}
 const EXTERNAL_PATH_REGEX = /^\.\.(?:\/|$)/u;
 const UNIVERSAL_PATTERN = /^\*$|^!|\/\*{1,2}$/u;
 const MINIMATCH_OPTIONS = { dot: true, allowWindowsEscape: true };
@@ -151,11 +176,108 @@ export function configArrayClass(eslintRequire) {
     return fn;
   }
 
+  const compiledGlobalPlans = new WeakMap();
   const compiledPlans = new WeakMap();
 
-  function compilePlan(array) {
+  function compileGlobalPlan(array) {
     const patternIds = new Map();
     const matchers = [];
+    const intern = (pattern, flipNegate) => {
+      const key = flipNegate ? `\0!${pattern}` : pattern;
+      let id = patternIds.get(key);
+      if (id === undefined) {
+        id = matchers.length;
+        patternIds.set(key, id);
+        matchers.push(matcherFor(pattern, flipNegate));
+      }
+      return id;
+    };
+
+    const compileIgnoreList = list => {
+      const items = [];
+      for (const matcher of list) {
+        if (typeof matcher === "function") {
+          items.push({ kind: 2, fn: matcher });
+        } else if (typeof matcher === "string") {
+          if (matcher.startsWith("!")) {
+            items.push({ kind: 1, id: intern(matcher, true) });
+          } else {
+            items.push({ kind: 0, id: intern(matcher, false) });
+          }
+        }
+      }
+      return items;
+    };
+
+    const namespacedBasePath = path.toNamespacedPath(array.basePath);
+    const posixFastPrefix =
+      path.sep === "/" &&
+      path.isAbsolute(namespacedBasePath) &&
+      !namespacedBasePath.includes("/.") &&
+      !namespacedBasePath.includes("//")
+        ? namespacedBasePath.endsWith("/")
+          ? namespacedBasePath
+          : `${namespacedBasePath}/`
+        : null;
+
+    const globalIgnores = [];
+    let currentPosBlock = null;
+    let currentPosSeen = null;
+
+    for (let i = 0; i < array.length; i++) {
+      const config = array[i];
+      if (!isGlobalIgnoreConfig(config)) continue;
+      const compiled = compileIgnoreList(config.ignores);
+      const isSimpleRootPos =
+        config.basePath === undefined &&
+        compiled.every(item => item.kind === 0);
+      if (isSimpleRootPos) {
+        if (currentPosBlock === null) {
+          currentPosBlock = { basePath: undefined, items: [] };
+          currentPosSeen = new Set();
+          globalIgnores.push(currentPosBlock);
+        }
+        for (const item of compiled) {
+          if (!currentPosSeen.has(item.id)) {
+            currentPosSeen.add(item.id);
+            currentPosBlock.items.push(item);
+          }
+        }
+      } else {
+        currentPosBlock = null;
+        currentPosSeen = null;
+        globalIgnores.push({
+          basePath: config.basePath,
+          items: compiled,
+        });
+      }
+    }
+
+    const globalPlan = {
+      namespacedBasePath,
+      posixFastPrefix,
+      patternIds,
+      matchers,
+      memo: new Int8Array(matchers.length),
+      inCall: false,
+      globalIgnores,
+      directoryMatches: new Map(),
+    };
+    compiledGlobalPlans.set(array, globalPlan);
+    return globalPlan;
+  }
+
+  function compilePlan(array) {
+    const globalPlan =
+      compiledGlobalPlans.get(array) ?? compileGlobalPlan(array);
+    const {
+      namespacedBasePath,
+      posixFastPrefix,
+      patternIds,
+      matchers,
+      globalIgnores,
+      directoryMatches,
+    } = globalPlan;
     const intern = (pattern, flipNegate) => {
       const key = flipNegate ? `\0!${pattern}` : pattern;
       let id = patternIds.get(key);
@@ -196,52 +318,10 @@ export function configArrayClass(eslintRequire) {
       return items;
     };
 
-    const namespacedBasePath = path.toNamespacedPath(array.basePath);
-    const posixFastPrefix =
-      path.sep === "/" &&
-      path.isAbsolute(namespacedBasePath) &&
-      !namespacedBasePath.includes("/.") &&
-      !namespacedBasePath.includes("//")
-        ? namespacedBasePath.endsWith("/")
-          ? namespacedBasePath
-          : `${namespacedBasePath}/`
-        : null;
-
-    const globalIgnores = [];
     const entries = new Array(array.length);
-
-    // Track deduplicated root-level positive global ignores between negations/functions.
-    let currentPosBlock = null;
-    let currentPosSeen = null;
-
     for (let i = 0; i < array.length; i++) {
       const config = array[i];
-      const globalIgnore = isGlobalIgnoreConfig(config);
-      if (globalIgnore) {
-        const compiled = compileIgnoreList(config.ignores);
-        const isSimpleRootPos =
-          config.basePath === undefined &&
-          compiled.every(item => item.kind === 0);
-        if (isSimpleRootPos) {
-          if (currentPosBlock === null) {
-            currentPosBlock = { basePath: undefined, items: [] };
-            currentPosSeen = new Set();
-            globalIgnores.push(currentPosBlock);
-          }
-          for (const item of compiled) {
-            if (!currentPosSeen.has(item.id)) {
-              currentPosSeen.add(item.id);
-              currentPosBlock.items.push(item);
-            }
-          }
-        } else {
-          currentPosBlock = null;
-          currentPosSeen = null;
-          globalIgnores.push({
-            basePath: config.basePath,
-            items: compiled,
-          });
-        }
+      if (isGlobalIgnoreConfig(config)) {
         entries[i] = { isGlobalIgnore: true };
         continue;
       }
@@ -284,7 +364,7 @@ export function configArrayClass(eslintRequire) {
       inCall: false,
       globalIgnores,
       entries,
-      directoryMatches: new Map(),
+      directoryMatches,
     };
     compiledPlans.set(array, plan);
     return plan;
@@ -396,8 +476,17 @@ export function configArrayClass(eslintRequire) {
   }
 
   return class extends FlatConfigArray {
-    constructor(...args) {
-      super(...args);
+    static supportsPreNormalized = Boolean(
+      typeof ConfigArraySymbol?.isNormalized === "symbol",
+    );
+
+    #selectRule;
+    #skipDisabledRules;
+
+    constructor(configs, options = {}) {
+      super(configs, options);
+      this.#selectRule = options.selectRule;
+      this.#skipDisabledRules = Boolean(options.skipDisabledRules);
       const accumulated = new WeakSet();
       this[ConfigArraySymbol.schema] = new ConfigArray([], {
         schema: {
@@ -420,18 +509,78 @@ export function configArrayClass(eslintRequire) {
           },
         },
       })[ConfigArraySymbol.schema];
+      if (
+        options.normalized === true &&
+        typeof ConfigArraySymbol?.isNormalized === "symbol"
+      ) {
+        this[ConfigArraySymbol.isNormalized] = true;
+        Object.freeze(this);
+      }
     }
 
     [ConfigArraySymbol.finalizeConfig](config) {
       // ESLint applies default options in place; each final config needs its own copy.
-      if (config.rules) config.rules = rulesSchema.merge({}, config.rules);
-      return super[ConfigArraySymbol.finalizeConfig](config);
+      if (!config.rules) return super[ConfigArraySymbol.finalizeConfig](config);
+      const selectRule = this.#selectRule;
+      if (selectRule === undefined && !this.#skipDisabledRules) {
+        config.rules = rulesSchema.merge({}, config.rules);
+        return super[ConfigArraySymbol.finalizeConfig](config);
+      }
+      const originalRules = rulesSchema.merge({}, config.rules);
+      const activeRules = {};
+      const skipped = [];
+      const order = [];
+      for (const [ruleId, originalConfig] of Object.entries(originalRules)) {
+        if (ruleId === "__proto__") continue;
+        const severity = knownRuleSeverity(originalConfig);
+        if (severity === undefined) {
+          activeRules[ruleId] = originalConfig;
+          order.push([ruleId, null]);
+          continue;
+        }
+        const slicedOptions = Array.isArray(originalConfig)
+          ? originalConfig.slice(1)
+          : [];
+        if (severity === 0) {
+          order.push([ruleId, [0, ...slicedOptions]]);
+          continue;
+        }
+        if (
+          selectRule !== undefined &&
+          !selectRule({
+            ruleId,
+            severity,
+            get rule() {
+              const { pluginName, ruleName } = parseRuleId(ruleId);
+              return config.plugins?.[pluginName]?.rules?.[ruleName];
+            },
+          })
+        ) {
+          skipped.push(ruleId);
+          order.push([ruleId, [0, ...slicedOptions]]);
+          continue;
+        }
+        activeRules[ruleId] = originalConfig;
+        order.push([ruleId, null]);
+      }
+      config.rules = activeRules;
+      const finalized = super[ConfigArraySymbol.finalizeConfig](config);
+      const mergedRules = {};
+      for (const [ruleId, precomputed] of order) {
+        mergedRules[ruleId] = precomputed ?? finalized.rules[ruleId];
+      }
+      finalized.rules = mergedRules;
+      if (selectRule !== undefined) finalized[skippedRuleIds] = skipped;
+      return finalized;
     }
 
     isDirectoryIgnored(directoryPath) {
       if (!canFastMatch || !this[ConfigArraySymbol.isNormalized])
         return super.isDirectoryIgnored(directoryPath);
-      const plan = compiledPlans.get(this) ?? compilePlan(this);
+      const plan =
+        compiledPlans.get(this) ??
+        compiledGlobalPlans.get(this) ??
+        compileGlobalPlan(this);
       const relativeDirectoryPath = fastRelative(directoryPath, plan);
       if (relativeDirectoryPath === "") return false;
       if (EXTERNAL_PATH_REGEX.test(relativeDirectoryPath)) return true;

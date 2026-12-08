@@ -422,9 +422,11 @@ export function discoverFiles(paths, configs, textOverrides) {
 export function selectFiles(
   paths,
   configs,
-  { allowEmpty = false, textOverrides } = {},
+  { allowEmpty = false, textOverrides, discoveredFiles } = {},
 ) {
-  const files = discoverFiles(paths, configs, textOverrides).filter(
+  const candidates =
+    discoveredFiles ?? discoverFiles(paths, configs, textOverrides);
+  const files = candidates.filter(
     file => configs.getConfig(file) !== undefined,
   );
   if (!allowEmpty && files.length === 0)
@@ -482,6 +484,7 @@ export async function runHost({
   allowMultipleRegistrations = false,
   textOverrides,
   allowEmpty = false,
+  discoveredFiles,
 }) {
   const isFixing = Boolean(fix || fixDryRun);
   // The text of every file the caller holds in memory (an editor's unsaved
@@ -509,7 +512,8 @@ export async function runHost({
   // after inline configuration. Skipped rules are off in every config the
   // run sees, so nothing below checks --quiet for rule selection.
   const selectRule = ruleFilterFor({ quiet, ruleFilter });
-  const filter = createConfigFilter(rules, selectRule);
+  const getRuleForFilter = id => rules.get(id) ?? lookupRule?.(id);
+  const filter = createConfigFilter(getRuleForFilter, selectRule);
   const dynamic = nextBatch !== undefined;
   let configs = baseConfigs;
   let files = [];
@@ -521,7 +525,7 @@ export async function runHost({
     // A thread cannot know which files it will claim, so it registers the
     // rules of every config entry that may apply to the run's files, without
     // evaluating other threads' file configs.
-    resolveRules(loaded, baseConfigs, { entries: true });
+    resolveRules(loaded, baseConfigs, { entries: true, selectRule });
     if (inlineSourcesMap.size > 0 && lookupRule !== undefined) {
       for (const id of collectInlineRuleIds(inlineSources)) {
         if (rules.has(id)) continue;
@@ -532,7 +536,11 @@ export async function runHost({
     }
   } else {
     const select = () =>
-      selectFiles(paths, configs, { allowEmpty, textOverrides: sources });
+      selectFiles(paths, configs, {
+        allowEmpty,
+        textOverrides: sources,
+        discoveredFiles,
+      });
     files = profile?.phase("File configuration", select) ?? select();
     // `allowEmpty`: an ignored file (an editor's) lints to no results.
     if (files.length === 0)
@@ -546,16 +554,16 @@ export async function runHost({
             knownRules,
             root,
           };
-    resolveRules(
-      loaded,
-      files.map(file => configs.getConfig(file)),
-    );
+    const preScanned =
+      inlineSources === undefined
+        ? undefined
+        : new Map(inlineSources.map(source => [source.filePath, source]));
     const overrides =
       inlineOverrides ??
       profile?.phase("Inline configuration", () =>
-        inlineConfigs(files, configs, rules, undefined, sources),
+        inlineConfigs(files, configs, rules, preScanned, sources),
       ) ??
-      inlineConfigs(files, configs, rules, undefined, sources);
+      inlineConfigs(files, configs, rules, preScanned, sources);
     if (overrides.size > 0)
       configs = {
         getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
@@ -564,6 +572,10 @@ export async function runHost({
       const original = configs;
       configs = { getConfig: file => filter(original.getConfig(file)) };
     }
+    resolveRules(
+      loaded,
+      files.map(file => configs.getConfig(file)),
+    );
     if (requireNative)
       checkRequireNative(
         files.map(file => [file, configs.getConfig(file)]),

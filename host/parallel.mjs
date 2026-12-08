@@ -186,8 +186,11 @@ function estimateFileCount(paths, limit) {
 // (as `scopeConfig` keeps them), or named by inline configuration, runs
 // natively. Only those rules are read, so a plugin none of whose rules apply
 // is never loaded; files' final configs then decide which libraries build.
-function hasAnyNativeRules(loadedConfig, inlineSources) {
-  resolveRules(loadedConfig, loadedConfig.configs, { entries: true });
+function hasAnyNativeRules(loadedConfig, inlineSources, selectRule) {
+  resolveRules(loadedConfig, loadedConfig.configs, {
+    entries: true,
+    selectRule,
+  });
   for (const rule of loadedConfig.rules.values())
     if (rule.meta?.lintrs?.native === true) return true;
   for (const id of collectInlineRuleIds(inlineSources))
@@ -329,10 +332,12 @@ async function lintFiles(options) {
       fixType: options.fixType,
       loadedConfig: options.loadedConfig,
       inlineOverrides: options.inlineOverrides,
+      inlineSources: options.inlineSources,
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
       textOverrides: options.textOverrides,
       allowEmpty: options.allowEmpty,
+      discoveredFiles: options.discoveredFiles,
     });
     return result.alreadyFinalized || result.files.length === 0
       ? result.files
@@ -346,11 +351,13 @@ async function lintFiles(options) {
       requireNative: options.requireNative,
       loadedConfig: options.loadedConfig,
       inlineOverrides: options.inlineOverrides,
+      inlineSources: options.inlineSources,
       finalizer,
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
       textOverrides: options.textOverrides,
       allowEmpty: options.allowEmpty,
+      discoveredFiles: options.discoveredFiles,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -490,7 +497,7 @@ function spawnWorker(options, env, threads, profiles, onAbort) {
  */
 function* effectiveConfigs(loaded, files, inlineSources, quiet) {
   const filter = createConfigFilter(
-    loaded.rules,
+    id => loaded.rules.get(id) ?? loaded.lookupRule?.(id),
     ruleFilterFor({ quiet, ruleFilter: loaded.ruleFilter }),
   );
   const inlineByFile = new Map(
@@ -693,9 +700,26 @@ export async function lint({
         item.setOnAbort(undefined);
         item.worker.postMessage({ mode: "cancel" });
       }
+      const inlineSources = isFixing
+        ? undefined
+        : (profile?.phase("Inline configuration", () =>
+            scanInlineComments(files, textOverrides),
+          ) ?? scanInlineComments(files, textOverrides));
+      const selectRule = ruleFilterFor({
+        quiet,
+        ruleFilter: loadedConfig.ruleFilter,
+      });
+      const scopeOptions =
+        !isFixing && inlineSources.length === 0
+          ? { selectRule, skipDisabledRules: true }
+          : {};
       return await lintFiles({
         configPath,
         files,
+        discoveredFiles: files,
+        inlineSources,
+        inlineOverrides:
+          !isFixing && inlineSources.length === 0 ? new Map() : undefined,
         quiet,
         requireNative,
         fix,
@@ -707,8 +731,8 @@ export async function lint({
         textOverrides,
         allowEmpty,
         loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
-          scopeConfig(loadedConfig, files),
-        ) ?? scopeConfig(loadedConfig, files)),
+          scopeConfig(loadedConfig, files, scopeOptions),
+        ) ?? scopeConfig(loadedConfig, files, scopeOptions)),
       });
     }
 
@@ -815,22 +839,40 @@ export async function lint({
         finalizerToken,
         keepSource,
       });
+    const selectRule = ruleFilterFor({
+      quiet,
+      ruleFilter: loadedConfig.ruleFilter,
+    });
+    const scopeOptions =
+      !isFixing && inlineSources.length === 0
+        ? { selectRule, skipDisabledRules: true }
+        : {};
     const scopedConfig = await (profile?.phaseAsync(
       "Configuration scoping",
-      () => scopeConfig(loadedConfig, orderedFiles),
-    ) ?? scopeConfig(loadedConfig, orderedFiles));
+      () => scopeConfig(loadedConfig, orderedFiles, scopeOptions),
+    ) ?? scopeConfig(loadedConfig, orderedFiles, scopeOptions));
     // When native Rust rules are present, resolve/build enabled native
     // libraries on the main thread BEFORE any thread starts linting so cargo
     // never forks after a thread allocates raw-transfer buffers. Both use
     // each file's config after inline settings and rule filtering, so a
     // parallel run builds, and rejects, exactly what a serial run does.
-    const hasNativeRules = hasAnyNativeRules(scopedConfig, inlineSources);
+    const hasNativeRules = hasAnyNativeRules(
+      scopedConfig,
+      inlineSources,
+      selectRule,
+    );
     let resolvedNativeLibraries;
     if (hasNativeRules || requireNative) {
       const entries = [
         ...effectiveConfigs(scopedConfig, orderedFiles, inlineSources, quiet),
       ];
-      if (requireNative) checkRequireNative(entries, scopedConfig.rules);
+      if (requireNative) {
+        resolveRules(
+          scopedConfig,
+          entries.map(([, config]) => config),
+        );
+        checkRequireNative(entries, scopedConfig.rules);
+      }
       if (hasNativeRules)
         resolvedNativeLibraries = await resolveEnabledNativeLibraries(
           entries,
@@ -963,10 +1005,19 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
       parentPort.postMessage({ outcome: { cancelled: true } });
     } else {
       const { files, sizes, inlineSources, workers } = work;
+      const workerSelectRule = ruleFilterFor({
+        quiet: workerData.quiet,
+        ruleFilter: loaded.ruleFilter,
+      });
+      const workerIsFixing = Boolean(workerData.fix || workerData.fixDryRun);
+      const workerScopeOptions =
+        !workerIsFixing && inlineSources.length === 0
+          ? { selectRule: workerSelectRule, skipDisabledRules: true }
+          : {};
       const scopedConfig = await (profile?.phaseAsync(
         "Configuration scoping",
-        () => scopeConfig(loaded, files),
-      ) ?? scopeConfig(loaded, files));
+        () => scopeConfig(loaded, files, workerScopeOptions),
+      ) ?? scopeConfig(loaded, files, workerScopeOptions));
       const { sharedProjects, resolvedNativeLibraries } = await startPromise;
       attachedFinalizer = attachStreamingFinalizer(work.finalizerToken);
       if (work.finalizerToken !== undefined && attachedFinalizer === undefined)

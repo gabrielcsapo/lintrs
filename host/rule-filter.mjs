@@ -25,15 +25,26 @@ export function ruleFilterFor({ quiet = false, ruleFilter } = {}) {
  * configuration. Skipped rule IDs are recorded under `skippedRuleIds`, so
  * their disable directives are not reported as unused, as in ESLint.
  */
-export function filterConfigRules(config, rules, selectRule) {
+export function filterConfigRules(config, rulesOrLookup, selectRule) {
   if (selectRule === undefined || config === undefined) return config;
+  if (Object.hasOwn(config, skippedRuleIds)) return config;
+  const getRule =
+    typeof rulesOrLookup === "function"
+      ? rulesOrLookup
+      : id => rulesOrLookup.get(id);
   const skipped = [];
   const filtered = {};
   for (const [ruleId, setting] of Object.entries(config.rules ?? {})) {
     const severity = setting[0];
     if (
       severity > 0 &&
-      !selectRule({ ruleId, severity, rule: rules.get(ruleId) })
+      !selectRule({
+        ruleId,
+        severity,
+        get rule() {
+          return getRule(ruleId);
+        },
+      })
     ) {
       skipped.push(ruleId);
       filtered[ruleId] = [0, ...setting.slice(1)];
@@ -48,14 +59,15 @@ export function filterConfigRules(config, rules, selectRule) {
 }
 
 /** `filterConfigRules` once per config object: files share configs. */
-export function createConfigFilter(rules, selectRule) {
+export function createConfigFilter(rulesOrLookup, selectRule) {
   if (selectRule === undefined) return config => config;
   const filtered = new WeakMap();
   return config => {
     if (config === undefined) return config;
+    if (Object.hasOwn(config, skippedRuleIds)) return config;
     let result = filtered.get(config);
     if (result === undefined) {
-      result = filterConfigRules(config, rules, selectRule);
+      result = filterConfigRules(config, rulesOrLookup, selectRule);
       filtered.set(config, result);
     }
     return result;

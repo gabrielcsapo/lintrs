@@ -280,3 +280,49 @@ export default [
     },
   );
 });
+
+for (const concurrency of ["off", "2"]) {
+  test(`disabled, quiet-skipped, and ruleFilter-skipped rules leave getter-backed plugins unloaded (--concurrency ${concurrency})`, t => {
+    const dir = mkdtempSync(join(root, "host", ".fixture-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
+    writeFileSync(
+      join(dir, "eslint.config.mjs"),
+      `const trap = name => ({
+  meta: { name },
+  get rules() { throw new Error(name + " should stay unloaded"); },
+});
+export const ruleFilter = ({ ruleId }) => !ruleId.startsWith("filtered/");
+export default [{
+  files: ["**/*.js"],
+  plugins: {
+    disabled: trap("disabled"),
+    warnOnly: trap("warnOnly"),
+    filtered: trap("filtered"),
+  },
+  rules: {
+    "no-debugger": "error",
+    "disabled/r": "off",
+    "warnOnly/r": "warn",
+    "filtered/r": "error",
+  },
+}];
+`,
+    );
+    writeFileSync(join(dir, "a.js"), "debugger;\n");
+    writeFileSync(join(dir, "b.js"), "export const ok = 1;\n");
+    const actual = lintrs(dir, [
+      "--quiet",
+      "--concurrency",
+      concurrency,
+      "a.js",
+      "b.js",
+    ]);
+    assert.equal(actual.status, 1, actual.stderr);
+    assert.equal(actual.results.length, 1);
+    assert.deepEqual(
+      actual.results[0].messages.map(m => m.ruleId),
+      ["no-debugger"],
+    );
+  });
+}
