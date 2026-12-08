@@ -2,7 +2,7 @@
   "name": "vscode-lintrs",
   "displayName": "lintrs",
   "description": "ESLint-compatible diagnostics, quick fixes and fix-on-save from lintrs (lintrs --lsp).",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "publisher": "lintrs",
   "license": "MIT",

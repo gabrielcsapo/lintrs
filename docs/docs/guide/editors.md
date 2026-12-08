@@ -36,15 +36,25 @@ npm i -D @lintrs/cli
 
 The lintrs extension lives in
 [`editors/vscode`](https://github.com/gabrielcsapo/lintrs/tree/main/editors/vscode).
-It is not on a marketplace yet; build and install the `.vsix`:
+Each [GitHub release](https://github.com/gabrielcsapo/lintrs/releases)
+carries it as `lintrs-vscode.vsix`, with the release's version. Install the
+latest:
 
 ```sh
-git clone https://github.com/gabrielcsapo/lintrs
-cd lintrs/editors/vscode
+curl -fsSLo lintrs-vscode.vsix https://github.com/gabrielcsapo/lintrs/releases/latest/download/lintrs-vscode.vsix
+code --install-extension lintrs-vscode.vsix     # VS Code
+cursor --install-extension lintrs-vscode.vsix   # Cursor
+```
+
+Or run **Extensions: Install from VSIX...** from the command palette. The
+extension is not on a marketplace, so it does not update itself: run the same
+commands again to update. To build it from a checkout instead:
+
+```sh
+cd editors/vscode
 npm ci
-npm run package
-code --install-extension vscode-lintrs-*.vsix     # VS Code
-cursor --install-extension vscode-lintrs-*.vsix   # Cursor
+npm run package          # writes vscode-lintrs-<version>.vsix
+code --install-extension vscode-lintrs-*.vsix
 ```
 
 The extension starts one `lintrs --lsp` for the window once a JavaScript,

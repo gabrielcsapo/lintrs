@@ -53,8 +53,30 @@ jobs:
           name: lintrs-npm-${{ matrix.target }}
           path: dist/npm/*.tgz
 
+  vscode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      # The extension takes the release's version, and a fixed file name so
+      # releases/latest/download/lintrs-vscode.vsix always installs the newest.
+      - name: Package the VS Code extension
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+          npx vsce package --no-dependencies --out lintrs-vscode.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lintrs-vscode
+          path: editors/vscode/lintrs-vscode.vsix
+
   release:
-    needs: dist
+    needs: [dist, vscode]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -71,9 +93,9 @@ jobs:
         run: |
           tag="${{ github.ref_name }}"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" ./*.tar.gz --clobber
+            gh release upload "$tag" ./*.tar.gz ./*.vsix --clobber
           else
-            gh release create "$tag" --title "lintrs $tag" --generate-notes ./*.tar.gz
+            gh release create "$tag" --title "lintrs $tag" --generate-notes ./*.tar.gz ./*.vsix
           fi
 
   npm:
