@@ -44,5 +44,6 @@ To build rule crates from source you also need the SDK:
 ## Next steps
 
 - [Configuration](./configuration) — what's supported.
+- [Editors](./editors) — VS Code, Cursor, Neovim and Helix via `lintrs --lsp`.
 - [Rules](./rules) — JS and Rust rules.
 - [Benchmarks](/benchmarks) — measured results.

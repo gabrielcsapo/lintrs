@@ -16,6 +16,7 @@ const documentation = [
       { text: "Introduction", link: "/guide/introduction" },
       { text: "Install and run", link: "/guide/getting-started" },
       { text: "Configuration", link: "/guide/configuration" },
+      { text: "Editors", link: "/guide/editors" },
     ],
   },
   {
