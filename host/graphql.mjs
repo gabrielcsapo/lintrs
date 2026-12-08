@@ -177,6 +177,22 @@ export function createGraphQLHost(root) {
       visitorKeys,
       parserServices,
     });
+    // As ESLint's SourceCode#traverse, which walks the whole tree before any
+    // rule is created: every node has its parent, so a rule may look below
+    // the node it is visiting (getNodeByRangeIndex, then `parent`).
+    const children = node => {
+      const nodes = [];
+      for (const key of visitorKeys[node.type] ?? []) {
+        const values = Array.isArray(node[key]) ? node[key] : [node[key]];
+        for (const child of values) if (child != null) nodes.push(child);
+      }
+      return nodes;
+    };
+    const setParents = (node, parent) => {
+      Object.defineProperty(node, "parent", { value: parent, writable: true });
+      for (const child of children(node)) setParents(child, node);
+    };
+    setParents(ast, null);
     const report = new FileReport({
       ruleMapper: id => rules.get(id),
       sourceCode,
@@ -236,18 +252,14 @@ export function createGraphQLHost(root) {
           for (const callback of callbacks) callback(node);
       }
     };
-    const visit = (node, parent) => {
-      Object.defineProperty(node, "parent", { value: parent, writable: true });
+    const visit = node => {
       dispatch(node, enter);
       ancestors.unshift(node);
-      for (const key of visitorKeys[node.type] ?? []) {
-        const values = Array.isArray(node[key]) ? node[key] : [node[key]];
-        for (const child of values) if (child != null) visit(child, node);
-      }
+      for (const child of children(node)) visit(child);
       ancestors.shift();
       dispatch(node, exit);
     };
-    visit(ast, null);
+    visit(ast);
     return report.messages;
   };
   lint.prepare = sources => {

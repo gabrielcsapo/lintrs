@@ -258,6 +258,23 @@ function finalizeText(text, messages, prefixes, keepSource = true) {
     : "";
 }
 
+// ESLint's getShorthandName (lib/shared/naming.js) for the
+// `eslint-plugin` prefix, which names a rule's replacement plugin in
+// usedDeprecatedRules: `@scope/eslint-plugin` is `@scope`,
+// `@scope/eslint-plugin-x` is `@scope/x` and `eslint-plugin-x` is `x`.
+function pluginShorthand(name) {
+  if (name[0] === "@") {
+    const match =
+      /^(@[^/]+)\/eslint-plugin$/u.exec(name) ??
+      /^(@[^/]+)\/eslint-plugin-(.+)$/u.exec(name);
+    if (match !== null)
+      return match[2] === undefined ? match[1] : `${match[1]}/${match[2]}`;
+  } else if (name.startsWith("eslint-plugin-")) {
+    return name.slice("eslint-plugin-".length);
+  }
+  return name;
+}
+
 function deprecatedRules(config, rules) {
   return Object.entries(config.rules ?? {}).flatMap(([ruleId, setting]) => {
     const meta = rules.get(ruleId)?.meta;
@@ -270,9 +287,7 @@ function deprecatedRules(config, rules) {
         replacedBy: (meta.deprecated.replacedBy ?? []).map(replacement => {
           const plugin = replacement.plugin?.name;
           const prefix =
-            plugin === undefined
-              ? ""
-              : `${plugin.replace(/(^|\/)eslint-plugin-?/u, "$1")}/`;
+            plugin === undefined ? "" : `${pluginShorthand(plugin)}/`;
           return `${prefix}${replacement.rule?.name ?? ""}`;
         }),
         info: meta.deprecated,
@@ -353,6 +368,7 @@ function parseFailure(filePath, text, config, rules, message, location = {}) {
   return {
     filePath,
     text: withoutBOM(text),
+    hasBOM: text.charCodeAt(0) === 0xfeff,
     messages: [
       {
         ruleId: null,
@@ -633,6 +649,7 @@ export async function runHost({
       return buildLintResult({
         filePath: entry.filePath,
         text: entry.text,
+        hasBOM: entry.hasBOM === true,
         messages:
           suppressedMessages.length === 0
             ? entry.messages
@@ -717,10 +734,12 @@ export async function runHost({
             : services(current.filePath, base, current.config));
     return new FileSourceCode(base, parserServices);
   };
-  for (const [index, [id, rule]] of [...rules].entries()) {
+  // Sets up `rule` as `id`, at `index` of `wrappedRules`: a native rule, or
+  // a JavaScript rule with its runtime slot and adapted context.
+  const addRule = (index, id, rule) => {
     if (rule.meta?.lintrs?.native === true) {
       nativeRules.set(id, rule);
-      continue;
+      return;
     }
     if (!ruleIdentities.has(rule)) ruleIdentities.set(rule, nextRuleIdentity++);
     const slotKey = `${id}\0${ruleIdentities.get(rule)}`;
@@ -935,6 +954,13 @@ export async function runHost({
       }
       return wrapped;
     };
+  };
+  // The IDs of the rules set up so far: `rules` gains the rules a file's
+  // inline configuration turns on as it is read.
+  const addedIds = new Set();
+  for (const [index, [id, rule]] of [...rules].entries()) {
+    addedIds.add(id);
+    addRule(index, id, rule);
   }
   const nativeSpecsFor = createNativeRulePreparer(
     nativeRules,
@@ -1071,19 +1097,11 @@ export async function runHost({
     }
   };
 
-  const initJsRuntime = async () => {
-    if (runtimeReady) return;
-    if (
-      !allowMultipleRegistrations &&
-      registrations.size > 0 &&
-      !registrations.has(registrationId)
-    )
-      throw new HostWorkerRecycleRequired(
-        "A different rule registry requires a fresh worker",
-      );
-    ({ binding, runtime } = await loadJsRuntime());
+  // Registers `slots` (of `jsRuleSlots`) with the runtime, each rule once
+  // per thread, and makes them this run's.
+  const registerSlots = slots => {
     const toRegister = [];
-    for (const [, , rule, slotKey] of jsRuleSlots) {
+    for (const [, , rule, slotKey] of slots) {
       if (ruleSlots.has(slotKey)) continue;
       const slotIndex = nextSlotIndex++;
       toRegister.push([`r${slotIndex}`, slotIndex, rule.meta, slotKey]);
@@ -1109,12 +1127,17 @@ export async function runHost({
         });
       }
     }
-    registrations.add(registrationId);
-    for (const [index, id, , slotKey] of jsRuleSlots) {
+    for (const [index, id, , slotKey] of slots) {
       const slot = ruleSlots.get(slotKey);
       registeredIds.set(slot.runtimeId, id);
       slotWrappedRules[slot.slotIndex] = wrappedRules[index];
     }
+    runtimeIds = [...registeredIds.keys()];
+  };
+  const startJsRuntime = loadedRuntime => {
+    ({ binding, runtime } = loadedRuntime);
+    registerSlots(jsRuleSlots);
+    registrations.add(registrationId);
     // Rules read their options from lintrs's context (`setting.slice(1)`),
     // so the runtime's options table holds only its default entry.
     runtime.setOptions(
@@ -1125,8 +1148,38 @@ export async function runHost({
         workspaceUri: null,
       }),
     );
-    runtimeIds = [...registeredIds.keys()];
     runtimeReady = true;
+  };
+  const initJsRuntime = async () => {
+    if (runtimeReady) return;
+    if (
+      !allowMultipleRegistrations &&
+      registrations.size > 0 &&
+      !registrations.has(registrationId)
+    )
+      throw new HostWorkerRecycleRequired(
+        "A different rule registry requires a fresh worker",
+      );
+    startJsRuntime(await loadJsRuntime());
+  };
+  // Sets up the rules `rules` gained since the run started, as an autofix
+  // pass's inline configuration turns on rules no file's configuration had
+  // (ESLint reads each pass's configuration again, with its rules). Their
+  // slots are registered with the runtime now, starting it if no JavaScript
+  // rule needed it before (fixing loads it).
+  const addNewRules = () => {
+    if (addedIds.size === rules.size) return;
+    const added = jsRuleSlots.length;
+    for (const [id, rule] of rules) {
+      if (addedIds.has(id)) continue;
+      addedIds.add(id);
+      const index = wrappedRules.length;
+      wrappedRules.length = index + 1;
+      addRule(index, id, rule);
+    }
+    if (jsRuleSlots.length === added) return;
+    if (runtimeReady) registerSlots(jsRuleSlots.slice(added));
+    else if (jsRuntime !== undefined) startJsRuntime(jsRuntime);
   };
 
   try {
@@ -1488,17 +1541,17 @@ export async function runHost({
     return { parsed, offset: parserBuffers };
   };
   // A file's config for text it holds now: its base config with the inline
-  // configuration this text has, as ESLint reads it again on every pass.
-  // TODO: rule slots are registered once, at the start of the run, so a
-  // rule only this text's inline configuration enables does not run (ESLint
-  // runs it); see the skipped test in inline-config-problems.test.mjs.
+  // configuration this text has, as ESLint reads it again on every pass,
+  // with any rule it turns on that the run had not set up.
   const configForText = (filePath, text) => {
     const base = baseConfigs.getConfig(filePath);
     let config = base;
     if (!base.linterOptions?.noInlineConfig && mayHaveInlineConfig(text)) {
       const [source] = scanInlineComments([filePath], sources);
-      if (source !== undefined)
+      if (source !== undefined) {
         config = inlineConfigFromSource(source, base, rules) ?? base;
+        addNewRules();
+      }
     }
     return filter(config);
   };
@@ -1508,10 +1561,15 @@ export async function runHost({
   const lintAgain = (filePath, rawText) => {
     sources.set(filePath, rawText);
     const config = configForText(filePath, rawText);
+    const hasBOM = rawText.charCodeAt(0) === 0xfeff;
+    const finalize = entry => {
+      entry.hasBOM = hasBOM;
+      return finalizeOne(config, entry);
+    };
     if (filePath.endsWith(".graphql")) {
       const text = withoutBOM(rawText);
       lintGraphQL().prepare([{ filePath, text }]);
-      return finalizeOne(config, graphQLEntry(filePath, config, text));
+      return finalize(graphQLEntry(filePath, config, text));
     }
     if (config.processor !== undefined)
       throw new Error(
@@ -1520,14 +1578,11 @@ export async function runHost({
     services?.updateFile?.(filePath, rawText, config);
     const cached = cachedConfig(config);
     if (!cached.hasJsRules || !runtimeReady)
-      return finalizeOne(
-        config,
-        nativeOnlyEntry(filePath, config, withoutBOM(rawText)),
-      );
+      return finalize(nativeOnlyEntry(filePath, config, withoutBOM(rawText)));
     const { parsed, offset } = parseSource(filePath, cached);
     const entry = lintJsPass(filePath, config, parsed, offset);
     if (entry === undefined) throw PASS_FAILED;
-    return finalizeOne(config, entry);
+    return finalize(entry);
   };
   // ESLint's verifyAndFix (lib/linter/linter.js) for one file whose first
   // pass the pipeline linted from `rawText` (`first`, finalized): each later
@@ -1552,6 +1607,9 @@ export async function runHost({
   // Emits a file's result, after the autofix passes when fixing; returns
   // false when a rule failed (and the failure is recorded).
   const emitResult = (filePath, config, entry, hasBOM, plain) => {
+    // ESLint's `source` is the file's text as read, BOM included; rules and
+    // directives see it without (src/host.rs puts it back).
+    entry.hasBOM = hasBOM;
     if (!isFixing) {
       plain(config, entry);
       return true;
