@@ -2,6 +2,7 @@
 
 ```txt
 lintrs [--config <file>] [--format <name|path>] [--output-file <file>] [--quiet]
+       [--fix | --fix-dry-run] [--fix-type <type>[,<type>...]]
        [--require-native] [--files-report <file>] [--concurrency <n|auto|off>]
        [--max-concurrency <n>] [paths...]
 lintrs [--config <file>] --print-config <file>
@@ -15,6 +16,9 @@ lintrs --worker | --persistent_worker [--worker-max-rss <MB>] [startup flags]
 | `-f`, `--format <fmt>`         | Output formatter: `unix` (default), `json` (`LintResult[]`), any ESLint built-in formatter (such as `stylish`, `html`, `json-with-metadata`), an `eslint-formatter-*` npm package, or a path to a formatter module (e.g. `./formatter.js`). |
 | `-o`, `--output-file <file>`   | Write the formatted report to `<file>` instead of stdout, creating parent directories as needed. Matches ESLint's `--output-file`.                                                                                                          |
 | `--quiet`                      | Run only error-level rules; report only errors.                                                                                                                                                                                             |
+| `--fix`                        | Fix problems and write the fixed files, as ESLint's `--fix`. See [Fixing problems](#fixing-problems).                                                                                                                                       |
+| `--fix-dry-run`                | Fix problems without writing any file; with `-f json`, each fixed result carries the fixed text as `output`. Cannot be combined with `--fix`.                                                                                               |
+| `--fix-type <type>`            | Apply only fixes of these types: `problem`, `suggestion`, `layout` (a rule's `meta.type`), `directive` (unused disable directives). Comma-separated or repeated. Requires `--fix` or `--fix-dry-run`.                                       |
 | `--require-native`             | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage).                                                                                     |
 | `--files-report <file>`        | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                                                                                                       |
 | `--concurrency <n\|auto\|off>` | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`. Default: `off`.                                         |
@@ -42,7 +46,30 @@ lintrs --concurrency auto --max-concurrency 4 src   # automatic scaling, at most
 lintrs --require-native src                    # CI gate: every enabled rule runs in Rust
 lintrs --quiet --files-report linted.json src  # coverage list, independent of the output
 lintrs --print-config src/index.ts             # the rules and options that apply to one file
+lintrs --fix src                               # fix what can be fixed, report the rest
+lintrs --fix-dry-run -f json src               # fixed text in each result's `output`
+lintrs --fix --fix-type problem,suggestion src # leave layout fixes alone
 ```
+
+## Fixing problems
+
+`--fix` and `--fix-dry-run` follow ESLint:
+
+- Each file is fixed in passes. A pass lints the file, applies every
+  non-overlapping fix the messages carry, and the next pass lints the fixed
+  text, with the inline configuration that text has, until no fix applies or
+  10 passes ran. The messages reported are the final pass's.
+- `--fix` writes a file only when a fix changed it. `--fix-dry-run` never
+  writes. Either way, `-f json` results of fixed files carry the fixed text as
+  `output` instead of `source`.
+- Suggestions (`suggest` in a rule's report) are never applied; they are for
+  editors.
+- `--quiet` runs only error-level rules, so only their fixes apply.
+- `--fix-type` matches the type in a rule's `meta.type` (Rust rules declare it
+  through [`nativePlugin`'s `meta`](/reference/native-api)).
+  Removing an unused `eslint-disable` comment
+  (`reportUnusedDisableDirectives`) is a `directive` fix.
+- `--print-config` ignores the fix flags, as ESLint does.
 
 Each JavaScript worker runs its rules on one thread while a background
 thread parses the next file.
@@ -76,14 +103,16 @@ A `--worker` request is one line:
 and its response is one line: `{ "id": 1, "exitCode": 1, "stdout": "…", "stderr": "…" }`.
 `id`, `cwd` and `env` are optional; an `env` value of `null` unsets the
 variable. `args` takes `--config`, `--format`, `--output-file`, `--quiet`,
-`--require-native`, `--files-report`, `--concurrency`, `--max-concurrency`,
-`--print-config` and paths. A Bazel request's `sandboxDir` is its working
-directory.
+`--fix`, `--fix-dry-run`, `--fix-type`, `--require-native`, `--files-report`,
+`--concurrency`, `--max-concurrency`, `--print-config` and paths. A Bazel
+request's `sandboxDir` is its working directory.
 
-- Flags given at startup (`--config`, `--format`, `--quiet`,
-  `--require-native`, `--concurrency`, `--max-concurrency`) are defaults for
-  every request, which may override them; `--no-quiet` and
-  `--no-require-native` turn the booleans off. A relative `--config` or
+- Flags given at startup (`--config`, `--format`, `--quiet`, `--fix`,
+  `--fix-dry-run`, `--fix-type`, `--require-native`, `--concurrency`,
+  `--max-concurrency`) are defaults for every request, which may override
+  them; `--no-quiet`, `--no-fix`, `--no-fix-dry-run`, `--no-fix-type` and
+  `--no-require-native` turn them off. A request that turns fixing off also
+  drops the startup `--fix-type`. A relative `--config` or
   `--format` path resolves from each request's working directory. Paths,
   `--output-file` and `--files-report` belong to requests only.
 - A request `env` that sets `LINTRS_MAX_CONCURRENCY` applies as it would to

@@ -17,7 +17,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { parseConcurrencyArg, parsePositiveInteger } from "./cli-args.mjs";
+import {
+  parseConcurrencyArg,
+  parseFixTypeArgs,
+  parsePositiveInteger,
+  validateFixOptions,
+} from "./cli-args.mjs";
 
 function defaultCompileCacheDir() {
   return (
@@ -73,6 +78,9 @@ export async function runCli(options) {
     config,
     quiet = false,
     requireNative = false,
+    fix = false,
+    fixDryRun = false,
+    fixType: fixTypeArg,
     filesReport,
     format = "unix",
     outputFile,
@@ -86,6 +94,14 @@ export async function runCli(options) {
     workerMaxRss,
     paths = [],
   } = options;
+  const fixType = parseFixTypeArgs(fixTypeArg);
+  validateFixOptions({
+    fix,
+    fixDryRun,
+    fixType,
+    printConfig,
+    warmCache,
+  });
   const concurrency = parseConcurrencyArg(String(concurrencyArg));
   // The Rust CLI (or parseCli) resolves --max-concurrency and
   // LINTRS_MAX_CONCURRENCY (only for lint runs) and passes the result here.
@@ -141,6 +157,9 @@ export async function runCli(options) {
         format,
         quiet,
         requireNative,
+        fix,
+        fixDryRun,
+        fixType,
         concurrency,
         maxConcurrency,
       },
@@ -224,6 +243,7 @@ export async function runCli(options) {
     "Host imports",
     () => import("./parallel.mjs"),
   ) ?? import("./parallel.mjs"));
+  const isFixing = fix || fixDryRun;
   let loadedConfig;
   const result = await lint({
     configPath: config,
@@ -234,17 +254,22 @@ export async function runCli(options) {
     paths,
     quiet,
     requireNative,
+    fix,
+    fixDryRun,
+    fixType,
     concurrency,
     maxConcurrency,
     profiles,
-    directOutput: builtinFormat
-      ? {
-          format,
-          quiet,
-          filesReport,
-          outputFile: resolvedOutputFile,
-        }
-      : undefined,
+    directOutput:
+      builtinFormat && !isFixing
+        ? {
+            format,
+            quiet,
+            filesReport,
+            outputFile: resolvedOutputFile,
+          }
+        : undefined,
+    keepSource: !builtinFormat || format === "json",
     onConfig: builtinFormat
       ? undefined
       : loaded => {
@@ -256,6 +281,10 @@ export async function runCli(options) {
     process.exitCode = result.hasErrors ? 1 : 0;
   } else {
     let results = result;
+    if (fix) {
+      const { outputFixes } = await import("./fix.mjs");
+      outputFixes(results);
+    }
     if (filesReport !== undefined)
       writeFileSync(
         filesReport,
@@ -324,6 +353,9 @@ export function hostOptions(argv) {
       config: { type: "string" },
       quiet: { type: "boolean", default: false },
       "require-native": { type: "boolean", default: false },
+      fix: { type: "boolean", default: false },
+      "fix-dry-run": { type: "boolean", default: false },
+      "fix-type": { type: "string", multiple: true },
       "files-report": { type: "string" },
       format: { type: "string", default: "unix" },
       "output-file": { type: "string" },
@@ -341,6 +373,9 @@ export function hostOptions(argv) {
     config: values.config,
     quiet: values.quiet,
     requireNative: values["require-native"],
+    fix: values.fix,
+    fixDryRun: values["fix-dry-run"],
+    fixType: values["fix-type"],
     filesReport: values["files-report"],
     format: values.format,
     outputFile: values["output-file"],

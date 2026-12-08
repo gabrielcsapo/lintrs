@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const extension = process.platform === "darwin" ? "dylib" : "so";
 const libraryName = `liblintrs.${extension}`;
@@ -131,6 +131,23 @@ export function nativeDeps() {
 
 export function nativeBinding() {
   return join(nativeHome(), "lib", "liblintrs.node");
+}
+
+// Loads the binding on this thread and keeps it for the thread's life. On
+// Linux, when a worker thread that loaded an addon exits, Node unloads it
+// unless another thread still holds it, unmapping code the threads it started
+// still run (SIGSEGV); macOS never unloads it. A thread that starts worker
+// threads which may load the binding calls this first.
+export function pinNativeBinding() {
+  const path = process.env.LINTRS_IN_PROCESS_BINDING;
+  try {
+    createRequire(import.meta.url)(
+      path !== undefined && isAbsolute(path) ? path : nativeBinding(),
+    );
+  } catch {
+    // Without a loadable binding no worker loads one either; the threads
+    // that need it report why.
+  }
 }
 
 // The ABI fingerprint this binding was built with; rule libraries and

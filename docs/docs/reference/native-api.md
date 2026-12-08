@@ -132,8 +132,14 @@ nativePlugin({
   crate?: string | URL,                  // local crate built from source
   prebuilt?: Record<string, string>,     // platform key -> npm package
   prepareOptions?: Record<string, (options: unknown) => unknown>,
+  meta?: Record<string, object>,         // rule name -> ESLint rule meta
 }): ESLintPlugin
 ```
+
+`meta` maps exported rule names to ESLint rule metadata merged into each
+rule's `meta`, such as `{ type: "problem" }`: `--fix-type` applies a rule's
+fixes only when its `meta.type` is one of the requested types, so a rule
+without a type is fixed only when `--fix-type` is not given.
 
 Platform keys: `` `${process.platform}-${process.arch}` ``, plus `-gnu` on
 Linux (`darwin-arm64`, `linux-x64-gnu`).

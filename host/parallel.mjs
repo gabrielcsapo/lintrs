@@ -310,25 +310,33 @@ function compareUtf16(a, b) {
 async function lintFiles(options) {
   const { runHost } = await import("./engine.mjs");
   const { directOutput } = options;
+  const isFixing = Boolean(options.fix || options.fixDryRun);
   const keepSource =
     options.keepSource ??
     (directOutput === undefined || directOutput.format === "json");
   const finalizer =
-    options.loadedConfig?.knownRules !== undefined
+    !isFixing && options.loadedConfig?.knownRules !== undefined
       ? createStreamingFinalizer(options.loadedConfig.knownRules, keepSource)
       : undefined;
   if (finalizer === undefined) {
-    return finalizeHost(
-      await runHost({
-        configPath: options.configPath,
-        paths: options.files,
-        quiet: options.quiet,
-        requireNative: options.requireNative,
-        loadedConfig: options.loadedConfig,
-        inlineOverrides: options.inlineOverrides,
-        allowMultipleRegistrations: options.allowMultipleRegistrations,
-      }),
-    );
+    const result = await runHost({
+      configPath: options.configPath,
+      paths: options.files,
+      quiet: options.quiet,
+      requireNative: options.requireNative,
+      fix: options.fix,
+      fixDryRun: options.fixDryRun,
+      fixType: options.fixType,
+      loadedConfig: options.loadedConfig,
+      inlineOverrides: options.inlineOverrides,
+      keepSource,
+      allowMultipleRegistrations: options.allowMultipleRegistrations,
+      textOverrides: options.textOverrides,
+      allowEmpty: options.allowEmpty,
+    });
+    return result.alreadyFinalized || result.files.length === 0
+      ? result.files
+      : finalizeHost(result);
   }
   try {
     const result = await runHost({
@@ -341,6 +349,8 @@ async function lintFiles(options) {
       finalizer,
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
+      textOverrides: options.textOverrides,
+      allowEmpty: options.allowEmpty,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -372,6 +382,9 @@ async function lintIntoShared({
   nextBatch,
   quiet,
   requireNative,
+  fix,
+  fixDryRun,
+  fixType,
   loadedConfig,
   inlineOverrides,
   inlineSources,
@@ -381,6 +394,7 @@ async function lintIntoShared({
   sharedProjects,
   resolvedNativeLibraries,
   allowMultipleRegistrations,
+  textOverrides,
 }) {
   const { runHost } = await import("./engine.mjs");
   if (nextBatch === undefined && files.length === 0) {
@@ -392,6 +406,9 @@ async function lintIntoShared({
     nextBatch,
     quiet,
     requireNative,
+    fix,
+    fixDryRun,
+    fixType,
     loadedConfig,
     inlineOverrides,
     inlineSources,
@@ -401,6 +418,7 @@ async function lintIntoShared({
     sharedProjects,
     resolvedNativeLibraries,
     allowMultipleRegistrations,
+    textOverrides,
   });
   const claimed = nextBatch?.claimed;
   const aborted = result.aborted === true;
@@ -413,7 +431,11 @@ async function lintIntoShared({
       aborted,
     };
   }
-  const results = result.files.length === 0 ? [] : finalizeHost(result);
+  const results = result.alreadyFinalized
+    ? result.files
+    : result.files.length === 0
+      ? []
+      : finalizeHost(result);
   return {
     count: results.length,
     selectedCount: result.selectedCount,
@@ -545,6 +567,9 @@ function finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix) {
 }
 
 async function prepareWorkerEnv(ownerRef) {
+  // Workers load the native binding; this thread must hold it first.
+  const { pinNativeBinding } = await import("./native/home.mjs");
+  pinNativeBinding();
   const env = { ...process.env };
   // Locating the tsrs SDK in a source checkout runs rustc and cargo. Do it
   // once here, before any worker allocates raw-transfer buffers in this
@@ -576,14 +601,20 @@ export async function lint({
   paths,
   quiet,
   requireNative,
+  fix = false,
+  fixDryRun = false,
+  fixType,
   concurrency,
   maxConcurrency,
   profiles,
   directOutput,
   keepSource: keepSourceOption,
   allowMultipleRegistrations = false,
+  textOverrides,
+  allowEmpty = false,
   onConfig,
 }) {
+  const isFixing = Boolean(fix || fixDryRun);
   const profile = profiler();
   const ownerRef = { owner: undefined };
   let finalizer;
@@ -622,6 +653,10 @@ export async function lint({
                 basePath,
                 quiet,
                 requireNative,
+                fix,
+                fixDryRun,
+                fixType,
+                textOverrides,
                 cursorBuffer,
               },
               workerEnv,
@@ -640,10 +675,12 @@ export async function lint({
     onConfig?.(loadedConfig);
     const { configs } = loadedConfig;
     warmRuntime(configs);
-    const files =
-      profile?.phase("File discovery", () => discoverFiles(paths, configs)) ??
-      discoverFiles(paths, configs);
-    if (files.length === 0) throw new Error("No configured files selected");
+    const discover = () => discoverFiles(paths, configs, textOverrides);
+    const files = profile?.phase("File discovery", discover) ?? discover();
+    if (files.length === 0) {
+      if (allowEmpty) return [];
+      throw new Error("No configured files selected");
+    }
     const workers = workerCount(
       files.length,
       concurrency,
@@ -661,9 +698,14 @@ export async function lint({
         files,
         quiet,
         requireNative,
+        fix,
+        fixDryRun,
+        fixType,
         directOutput,
         keepSource: keepSourceOption,
         allowMultipleRegistrations,
+        textOverrides,
+        allowEmpty,
         loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
           scopeConfig(loadedConfig, files),
         ) ?? scopeConfig(loadedConfig, files)),
@@ -682,7 +724,7 @@ export async function lint({
     const finalizedSource =
       keepSourceOption ??
       (directOutput === undefined || directOutput.format === "json");
-    if (loadedConfig.knownRules !== undefined) {
+    if (!isFixing && loadedConfig.knownRules !== undefined) {
       finalizer = createStreamingFinalizer(
         loadedConfig.knownRules,
         finalizedSource,
@@ -695,8 +737,11 @@ export async function lint({
       finalizer = undefined;
     }
     // Without the shared finalizer, results are finalized with their source,
-    // so the threads must send it.
-    const keepSource = finalizer === undefined || finalizedSource;
+    // so the threads must send it. In autofix mode each thread finalizes its
+    // own results, so `finalizedSource` decides directly.
+    const keepSource = isFixing
+      ? finalizedSource
+      : finalizer === undefined || finalizedSource;
 
     // Trim any excess eager workers, or spawn remaining workers after flushing
     // the compile cache so cold-cache runs share compiled bytecode.
@@ -717,6 +762,10 @@ export async function lint({
               basePath,
               quiet,
               requireNative,
+              fix,
+              fixDryRun,
+              fixType,
+              textOverrides,
               cursorBuffer,
             },
             workerEnv,
@@ -751,8 +800,8 @@ export async function lint({
     const { files: orderedFiles, sizes } = orderBySizeDescending(files);
     const inlineSources =
       profile?.phase("Inline configuration", () =>
-        scanInlineComments(orderedFiles),
-      ) ?? scanInlineComments(orderedFiles);
+        scanInlineComments(orderedFiles, textOverrides),
+      ) ?? scanInlineComments(orderedFiles, textOverrides);
 
     // Workers scope their configs while this thread decides what may run
     // natively; they start linting on the second message.
@@ -824,6 +873,9 @@ export async function lint({
           ),
           quiet,
           requireNative,
+          fix,
+          fixDryRun,
+          fixType,
           loadedConfig: scopedConfig,
           inlineSources,
           finalizer,
@@ -832,6 +884,7 @@ export async function lint({
           sharedProjects,
           resolvedNativeLibraries,
           allowMultipleRegistrations,
+          textOverrides,
         }),
       );
     } catch (error) {
@@ -844,7 +897,8 @@ export async function lint({
     );
     const allOutcomes = [ownOutcome, ...workerOutcomes];
     const totalSelected = checkStolenOutcomes(allOutcomes, orderedFiles.length);
-    if (totalSelected === 0) throw new Error("No configured files selected");
+    if (totalSelected === 0 && !allowEmpty)
+      throw new Error("No configured files selected");
     if (finalizer !== undefined) {
       const anyIllFormedFix = allOutcomes.some(item => item.hasIllFormedFix);
       return finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix);
@@ -930,6 +984,9 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         ),
         quiet: workerData.quiet,
         requireNative: workerData.requireNative,
+        fix: workerData.fix,
+        fixDryRun: workerData.fixDryRun,
+        fixType: workerData.fixType,
         loadedConfig: scopedConfig,
         inlineSources,
         finalizer: attachedFinalizer,
@@ -937,6 +994,7 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         isAborted: () => Atomics.load(workerCursor, 1) !== 0,
         sharedProjects,
         resolvedNativeLibraries,
+        textOverrides: workerData.textOverrides,
       });
       parentPort.postMessage({ outcome, profile: profiler()?.snapshot() });
     }

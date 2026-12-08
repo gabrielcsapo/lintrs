@@ -24,8 +24,16 @@ function callerDirectory() {
  * npm package names shipping a compiled rule library.
  * `prepareOptions` — optional per-rule functions adding runtime data to native
  * options. Called once per distinct configuration in each lint worker.
+ * `meta` — optional per-rule ESLint metadata (e.g. `{ type: "problem" }`).
  */
-export function nativePlugin({ name, rules, crate, prebuilt, prepareOptions }) {
+export function nativePlugin({
+  name,
+  rules,
+  crate,
+  prebuilt,
+  prepareOptions,
+  meta,
+}) {
   if (typeof name !== "string" || name.length === 0)
     throw new Error("nativePlugin: a plugin name is required");
   if (!Array.isArray(rules) || rules.length === 0)
@@ -39,6 +47,7 @@ export function nativePlugin({ name, rules, crate, prebuilt, prepareOptions }) {
         {
           meta: {
             schema: false,
+            ...(meta?.[rule] ?? {}),
             lintrs: {
               native: true,
               plugin: name,

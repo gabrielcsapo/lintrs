@@ -13,7 +13,12 @@ import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
 import { Worker } from "node:worker_threads";
 
-import { parseConcurrencyArg, parsePositiveInteger } from "./cli-args.mjs";
+import {
+  parseConcurrencyArg,
+  parseFixTypeArgs,
+  parsePositiveInteger,
+  validateFixOptions,
+} from "./cli-args.mjs";
 
 export function formatErrorDetails(error) {
   return error instanceof AggregateError
@@ -83,6 +88,12 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
       "no-quiet": { type: "boolean" },
       "require-native": { type: "boolean" },
       "no-require-native": { type: "boolean" },
+      fix: { type: "boolean" },
+      "no-fix": { type: "boolean" },
+      "fix-dry-run": { type: "boolean" },
+      "no-fix-dry-run": { type: "boolean" },
+      "fix-type": { type: "string", multiple: true },
+      "no-fix-type": { type: "boolean" },
       "files-report": { type: "string" },
       concurrency: { type: "string" },
       "max-concurrency": { type: "string" },
@@ -101,6 +112,11 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
   // The last of a flag and its negation wins.
   let quiet = defaults.quiet ?? false;
   let requireNative = defaults.requireNative ?? false;
+  let fix = defaults.fix ?? false;
+  let fixDryRun = defaults.fixDryRun ?? false;
+  let fixType = defaults.fixType;
+  let sawFixTypeToken = false;
+  const collectedFixTypes = [];
   for (const token of tokens) {
     if (token.kind !== "option") continue;
     if (token.name === "quiet" || token.name === "no-quiet")
@@ -110,7 +126,36 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
       token.name === "no-require-native"
     )
       requireNative = token.name === "require-native";
+    else if (token.name === "fix" || token.name === "no-fix")
+      fix = token.name === "fix";
+    else if (token.name === "fix-dry-run" || token.name === "no-fix-dry-run")
+      fixDryRun = token.name === "fix-dry-run";
+    else if (token.name === "no-fix-type") {
+      sawFixTypeToken = true;
+      collectedFixTypes.length = 0;
+    } else if (token.name === "fix-type") {
+      sawFixTypeToken = true;
+      collectedFixTypes.push(token.value);
+    }
   }
+  if (sawFixTypeToken) {
+    fixType =
+      collectedFixTypes.length > 0
+        ? parseFixTypeArgs(collectedFixTypes)
+        : undefined;
+  } else if (fix || fixDryRun) {
+    fixType = parseFixTypeArgs(fixType);
+  } else {
+    // Startup fix types apply only to requests that fix: one turning fixing
+    // off (`--no-fix`) drops them instead of failing validation.
+    fixType = undefined;
+  }
+  validateFixOptions({
+    fix,
+    fixDryRun,
+    fixType,
+    printConfig: values["print-config"],
+  });
   // As the one-shot CLI parses them (host/cli.mjs, src/main.rs).
   const concurrency =
     values.concurrency === undefined
@@ -138,6 +183,9 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
     outputFile,
     quiet,
     requireNative,
+    fix,
+    fixDryRun,
+    fixType,
     filesReport: values["files-report"],
     concurrency,
     maxConcurrency,

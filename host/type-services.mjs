@@ -154,6 +154,7 @@ export async function createTypeServices({
   root,
   dynamic = false,
   sharedProjects,
+  textOverrides,
 }) {
   const projects = new Map();
   // Work-stealing threads: each project's count of files left in the whole
@@ -205,6 +206,7 @@ export async function createTypeServices({
       `Native rules require ${file} to be included in a tsconfig project`,
     );
   };
+  untyped.updateFile = () => {};
   if (!dynamic && ![...projects.values()].some(Boolean)) return untyped;
   // Load the consumer's TypeScript lazily: native-only and syntax-only runs
   // never touch the JS compatibility adapter or need the 10 MB compiler.
@@ -323,6 +325,7 @@ export async function createTypeServices({
     return wrapped;
   };
   const snapshots = new Map();
+  const fileOverlays = new Map();
   const remaining = new Map();
   for (const project of projects.values()) {
     if (project !== undefined)
@@ -336,182 +339,229 @@ export async function createTypeServices({
     if (entry === undefined) entry = createEntry(projectPath);
     return entry;
   };
-  const createEntry = projectPath => {
-    let entry;
-    {
-      const start = performance.now();
-      const parsed = projectConfig(projectPath, api);
-      const snapshot = api.createSnapshot({
-        createPrograms: [
-          {
-            rootFiles: parsed.fileNames,
-            compilerOptions: {
-              ...parsed.options,
-              // TypeScript programs use filenames; tsrs recognizes library aliases.
-              lib: parsed.options.lib?.map(name =>
-                name.replace(/^lib\.(.+)\.d\.ts$/u, "$1"),
-              ),
-              disableSourceOfProjectReferenceRedirect: true,
-            },
-            options: { projectReferences: parsed.projectReferences },
-          },
-        ],
-      });
-      projectTimings.push({
-        path: projectName(projectPath),
-        durationMs: performance.now() - start,
-      });
-      const program = snapshot.operation.createdPrograms[0];
-      const project =
-        program === undefined ? undefined : snapshot.getProject(program.id);
-      if (project === undefined)
-        throw new Error(`tsrs did not open ${projectName(projectPath)}`);
-      fetchCompactTypes(api, snapshot, project);
-      const canFastIndices =
-        process.env.LINTRS_TYPED_NATIVE === "1" &&
-        typeof api.client.fastNodeIndices === "function" &&
-        typeof api.client.session?.fastNodeIndices === "function";
-      const batchIndices = canFastIndices ? new Uint32Array(256) : undefined;
-      const runFastTypeBatch = (method, op, nodes) => {
-        if (!canFastIndices || nodes.length === 0 || nodes.length > 256)
+  const buildEntry = (projectPath, parsed, snapshot, project) => {
+    fetchCompactTypes(api, snapshot, project);
+    const canFastIndices =
+      process.env.LINTRS_TYPED_NATIVE === "1" &&
+      typeof api.client.fastNodeIndices === "function" &&
+      typeof api.client.session?.fastNodeIndices === "function";
+    const batchIndices = canFastIndices ? new Uint32Array(256) : undefined;
+    const runFastTypeBatch = (method, op, nodes) => {
+      if (!canFastIndices || nodes.length === 0 || nodes.length > 256)
+        return undefined;
+      const sf = nodes[0]._sourceFile;
+      if (sf === undefined) return undefined;
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (n._sourceFile !== sf || typeof n.index !== "number" || n.index < 1)
           return undefined;
-        const sf = nodes[0]._sourceFile;
-        if (sf === undefined) return undefined;
-        for (let i = 0; i < nodes.length; i++) {
-          const n = nodes[i];
-          if (
-            n._sourceFile !== sf ||
-            typeof n.index !== "number" ||
-            n.index < 1
-          )
-            return undefined;
-          batchIndices[i] = n.index;
-        }
-        const raw = api.client.fastNodeIndices(
-          method,
-          op,
-          snapshot.id,
-          project.id,
-          sf.path,
-          batchIndices.subarray(0, nodes.length),
-        );
-        const registry = project.checker.objectRegistry;
-        for (let i = 0; i < raw.length; i++) {
-          const d = raw[i];
-          raw[i] = d == null ? undefined : registry.getOrCreateType(d);
-        }
-        return raw;
-      };
-      let adapter;
-      const getAdapter = () =>
-        (adapter ??= compatibility(
-          sdk,
-          project,
-          (source, targets) =>
-            api.client.apiRequest("lintrsIsTypeAssignableToMany", {
-              snapshot: snapshot.id,
-              project: project.id,
-              source: source.id,
-              targets: targets.map(target => target.id),
-            }),
-          lazyObjects
-            ? {
-                plans,
-                property: (kind, handle, property) =>
-                  api.client.objectProperty(
-                    snapshot.id,
-                    project.id,
-                    kind,
-                    handle,
-                    property,
-                  ),
-                nodes: (nodes, mask, fields) => {
-                  const file = nodes[0].getSourceFile();
-                  if (!nodes.every(node => node.getSourceFile() === file))
-                    throw new Error(
-                      "Native node facts require one source file per batch",
-                    );
-                  const indices = Uint32Array.from(nodes, node => {
-                    const index = Number(
-                      node.id.slice(0, node.id.indexOf(".")),
-                    );
-                    if (!Number.isSafeInteger(index) || index < 1)
-                      throw new Error("Invalid remote node index");
-                    return index;
-                  });
-                  return api.client.nodeFacts(
-                    snapshot.id,
-                    project.id,
-                    file.fileName,
-                    indices,
-                    mask,
-                    fields,
-                  );
-                },
-              }
-            : undefined,
-          contextualBatch
-            ? nodes => {
-                const fast = runFastTypeBatch(
-                  "lintrsGetContextualTypes",
-                  1,
-                  nodes,
-                );
-                if (fast !== undefined) return fast;
-                return api.client
-                  .apiRequest("lintrsGetContextualTypes", {
-                    snapshot: snapshot.id,
-                    project: project.id,
-                    locations: nodes.map(node => node.id),
-                  })
-                  .map(data =>
-                    data == null
-                      ? undefined
-                      : project.checker.objectRegistry.getOrCreateType(data),
-                  );
-              }
-            : undefined,
-          compactDeclarations || fusedSymbols
-            ? {
-                compact: compactDeclarations,
-                locations: nodes =>
-                  api.client.apiRequest("lintrsGetSymbolFacts", {
-                    snapshot: snapshot.id,
-                    project: project.id,
-                    locations: nodes.map(node => node.id),
-                    resolveAliases: fusedSymbols,
-                    includeDeclarations: compactDeclarations,
-                  }),
-                alias: symbol =>
-                  api.client.apiRequest("lintrsGetAliasedSymbolFacts", {
-                    snapshot: snapshot.id,
-                    project: project.id,
-                    symbol: symbol.reference,
-                    includeDeclarations: compactDeclarations,
-                  }),
-              }
-            : undefined,
-          loadTargetTypeScript(),
-          typeof projectPath === "string" ? undefined : parsed.options,
-          canFastIndices
-            ? nodes => runFastTypeBatch("getTypeAtLocations", 0, nodes)
-            : undefined,
-        ));
-      entry = {
+        batchIndices[i] = n.index;
+      }
+      const raw = api.client.fastNodeIndices(
+        method,
+        op,
+        snapshot.id,
+        project.id,
+        sf.path,
+        batchIndices.subarray(0, nodes.length),
+      );
+      const registry = project.checker.objectRegistry;
+      for (let i = 0; i < raw.length; i++) {
+        const d = raw[i];
+        raw[i] = d == null ? undefined : registry.getOrCreateType(d);
+      }
+      return raw;
+    };
+    let adapter;
+    const getAdapter = () =>
+      (adapter ??= compatibility(
+        sdk,
         project,
-        snapshot,
-        // SDK paths of linted files whose syntax tree was materialized.
-        paths: new Map(),
-        // Lazily created on first JS type-service access so native-only runs
-        // skip adapter setup and loading TypeScript.
-        get adapter() {
-          return getAdapter();
+        (source, targets) =>
+          api.client.apiRequest("lintrsIsTypeAssignableToMany", {
+            snapshot: snapshot.id,
+            project: project.id,
+            source: source.id,
+            targets: targets.map(target => target.id),
+          }),
+        lazyObjects
+          ? {
+              plans,
+              property: (kind, handle, property) =>
+                api.client.objectProperty(
+                  snapshot.id,
+                  project.id,
+                  kind,
+                  handle,
+                  property,
+                ),
+              nodes: (nodes, mask, fields) => {
+                const file = nodes[0].getSourceFile();
+                if (!nodes.every(node => node.getSourceFile() === file))
+                  throw new Error(
+                    "Native node facts require one source file per batch",
+                  );
+                const indices = Uint32Array.from(nodes, node => {
+                  const index = Number(node.id.slice(0, node.id.indexOf(".")));
+                  if (!Number.isSafeInteger(index) || index < 1)
+                    throw new Error("Invalid remote node index");
+                  return index;
+                });
+                return api.client.nodeFacts(
+                  snapshot.id,
+                  project.id,
+                  file.fileName,
+                  indices,
+                  mask,
+                  fields,
+                );
+              },
+            }
+          : undefined,
+        contextualBatch
+          ? nodes => {
+              const fast = runFastTypeBatch(
+                "lintrsGetContextualTypes",
+                1,
+                nodes,
+              );
+              if (fast !== undefined) return fast;
+              return api.client
+                .apiRequest("lintrsGetContextualTypes", {
+                  snapshot: snapshot.id,
+                  project: project.id,
+                  locations: nodes.map(node => node.id),
+                })
+                .map(data =>
+                  data == null
+                    ? undefined
+                    : project.checker.objectRegistry.getOrCreateType(data),
+                );
+            }
+          : undefined,
+        compactDeclarations || fusedSymbols
+          ? {
+              compact: compactDeclarations,
+              locations: nodes =>
+                api.client.apiRequest("lintrsGetSymbolFacts", {
+                  snapshot: snapshot.id,
+                  project: project.id,
+                  locations: nodes.map(node => node.id),
+                  resolveAliases: fusedSymbols,
+                  includeDeclarations: compactDeclarations,
+                }),
+              alias: symbol =>
+                api.client.apiRequest("lintrsGetAliasedSymbolFacts", {
+                  snapshot: snapshot.id,
+                  project: project.id,
+                  symbol: symbol.reference,
+                  includeDeclarations: compactDeclarations,
+                }),
+            }
+          : undefined,
+        loadTargetTypeScript(),
+        typeof projectPath === "string" ? undefined : parsed.options,
+        canFastIndices
+          ? nodes => runFastTypeBatch("getTypeAtLocations", 0, nodes)
+          : undefined,
+      ));
+    return {
+      parsed,
+      project,
+      snapshot,
+      // SDK paths of linted files whose syntax tree was materialized.
+      paths: new Map(),
+      // Lazily created on first JS type-service access so native-only runs
+      // skip adapter setup and loading TypeScript.
+      get adapter() {
+        return getAdapter();
+      },
+      hasAdapter: () => adapter !== undefined,
+    };
+  };
+  const createEntry = projectPath => {
+    const start = performance.now();
+    const parsed = projectConfig(projectPath, api);
+    const snapshot = api.createSnapshot({
+      createPrograms: [
+        {
+          rootFiles: parsed.fileNames,
+          compilerOptions: {
+            ...parsed.options,
+            // TypeScript programs use filenames; tsrs recognizes library aliases.
+            lib: parsed.options.lib?.map(name =>
+              name.replace(/^lib\.(.+)\.d\.ts$/u, "$1"),
+            ),
+            disableSourceOfProjectReferenceRedirect: true,
+          },
+          options: { projectReferences: parsed.projectReferences },
         },
-        hasAdapter: () => adapter !== undefined,
-      };
-      snapshots.set(projectPath, entry);
-    }
+      ],
+    });
+    projectTimings.push({
+      path: projectName(projectPath),
+      durationMs: performance.now() - start,
+    });
+    const program = snapshot.operation.createdPrograms[0];
+    const project =
+      program === undefined ? undefined : snapshot.getProject(program.id);
+    if (project === undefined)
+      throw new Error(`tsrs did not open ${projectName(projectPath)}`);
+    const overridden = withOverrides(projectPath, snapshot, project);
+    const entry =
+      overridden === undefined
+        ? buildEntry(projectPath, parsed, snapshot, project)
+        : buildEntry(
+            projectPath,
+            parsed,
+            overridden.snapshot,
+            overridden.project,
+          );
+    // The snapshot built from disk, which the overridden one was built on.
+    if (overridden !== undefined) entry.base = snapshot;
+    snapshots.set(projectPath, entry);
     return entry;
+  };
+  // Files the caller holds in memory (`textOverrides`) replace their disk
+  // text in every program that has them: one update layered on the snapshot
+  // built from disk (shared by every thread), so each file sees the others'
+  // in-memory text. Undefined when no override is in the project.
+  const withOverrides = (projectPath, snapshot, project) => {
+    if (textOverrides === undefined || textOverrides.size === 0) return;
+    const names = new Set(project.program.getSourceFileNames());
+    const files = {};
+    let any = false;
+    for (const [file, text] of textOverrides)
+      if (names.has(file)) {
+        files[file] = text;
+        any = true;
+      }
+    if (!any) return;
+    const updated = snapshot.update({
+      ensurePrograms: [project.id],
+      fileSystem: { kind: "layer", files },
+    });
+    const updatedProject = updated.getProject(project.id);
+    if (updatedProject === undefined) {
+      updated.dispose();
+      snapshot.dispose();
+      throw new Error(
+        `tsrs did not apply in-memory text to ${projectName(projectPath)}`,
+      );
+    }
+    return { snapshot: updated, project: updatedProject };
+  };
+  const disposeOverlay = file => {
+    const overlay = fileOverlays.get(file);
+    if (overlay === undefined) return;
+    fileOverlays.delete(file);
+    const path = overlay.paths.get(file);
+    if (path !== undefined) {
+      overlay.paths.delete(file);
+      if (overlay.hasAdapter()) overlay.adapter.releaseFile(file, path);
+      releaseSourceFile(api, overlay.snapshot.id, overlay.project.id, path);
+    }
+    overlay.snapshot.dispose();
   };
   const disposeProject = project => {
     const entry = snapshots.get(project);
@@ -524,11 +574,12 @@ export async function createTypeServices({
       : undefined;
     if (symbols !== undefined)
       symbolStats.push({ path: projectName(project), ...symbols });
-    const snapshot = entry.snapshot;
-    if (snapshot !== undefined) {
-      if (profile === undefined) snapshot.dispose();
-      else profile.phase("Project release", () => snapshot.dispose());
-    }
+    const dispose = () => {
+      entry.snapshot?.dispose();
+      entry.base?.dispose();
+    };
+    if (profile === undefined) dispose();
+    else profile.phase("Project release", dispose);
     snapshots.delete(project);
   };
   const services = (file, sourceCode, config) => {
@@ -536,7 +587,7 @@ export async function createTypeServices({
       ? resolveProject(file, config)
       : projects.get(file);
     if (projectPath === undefined) return untyped(file, sourceCode, config);
-    const entry = ensureEntry(projectPath);
+    const entry = fileOverlays.get(file) ?? ensureEntry(projectPath);
     entry.files ??= new Set(entry.project.program.getSourceFileNames());
     if (!entry.files.has(file))
       throw new Error(`File is outside its tsrs project: ${file}`);
@@ -605,8 +656,41 @@ export async function createTypeServices({
     services.enterRule = plans.enterRule;
     services.exitRule = plans.exitRule;
   }
+  services.updateFile = (file, text, config) => {
+    const projectPath = dynamic
+      ? resolveProject(file, config)
+      : projects.get(file);
+    if (projectPath === undefined) return;
+    const baseEntry = ensureEntry(projectPath);
+    disposeOverlay(file);
+    const overlaySnapshot = baseEntry.snapshot.update({
+      ensurePrograms: [baseEntry.project.id],
+      fileSystem: {
+        kind: "layer",
+        files: { [file]: text },
+      },
+    });
+    if (overlaySnapshot === baseEntry.snapshot) return;
+    const overlayProject = overlaySnapshot.getProject(baseEntry.project.id);
+    if (overlayProject === undefined) {
+      overlaySnapshot.dispose();
+      throw new Error(
+        `tsrs did not update ${projectName(projectPath)} for ${file}`,
+      );
+    }
+    fileOverlays.set(
+      file,
+      buildEntry(
+        projectPath,
+        baseEntry.parsed,
+        overlaySnapshot,
+        overlayProject,
+      ),
+    );
+  };
   services.finish = file => {
     plans?.finishFile();
+    disposeOverlay(file);
     const project = projects.get(file);
     if (dynamic) projects.delete(file);
     if (project === undefined) return;
@@ -665,7 +749,7 @@ export async function createTypeServices({
         "Native rules require the in-process binding " +
           "(LINTRS_IN_PROCESS_BINDING) built with the typed-native feature",
       );
-    const entry = ensureEntry(projectPath);
+    const entry = fileOverlays.get(file) ?? ensureEntry(projectPath);
     if (process.env.LINTRS_NATIVE_DEBUG === "1")
       console.error("runNative", {
         projectPath: projectName(projectPath),
@@ -712,6 +796,7 @@ export async function createTypeServices({
     return `Parsing error: ${file} was not found by the project service. Consider either including it in the tsconfig.json or including it in allowDefaultProject.`;
   };
   services.close = () => {
+    for (const file of [...fileOverlays.keys()]) disposeOverlay(file);
     for (const project of [...snapshots.keys()]) disposeProject(project);
     if (
       profile !== undefined &&

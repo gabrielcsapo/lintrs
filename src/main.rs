@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use lintrs::cli::{Cli, Helper, Invocation, PRINT_CONFIG_WITH_PATHS};
+use lintrs::cli::{Cli, Helper, Invocation};
 
 fn run(cli: &Cli) -> anyhow::Result<bool> {
     if cli.finalize_host {
@@ -8,6 +8,7 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         print!("{}", lintrs::host::finalize_json(&input)?);
         return Ok(false);
     }
+    let fix_types = cli.fix_types();
     if cli.worker || cli.persistent_worker {
         let mode = if cli.persistent_worker {
             lintrs::host::WorkerMode::Bazel
@@ -20,6 +21,9 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
             default_config: cli.config.as_deref(),
             max_rss_mb: cli.worker_max_rss,
             quiet: cli.quiet,
+            fix: cli.fix,
+            fix_dry_run: cli.fix_dry_run,
+            fix_type: &fix_types,
             require_native: cli.require_native,
             format: &cli.format,
             concurrency: &concurrency,
@@ -41,6 +45,9 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         config: &config_path,
         paths: &cli.lint_paths(),
         quiet: cli.quiet,
+        fix: cli.fix,
+        fix_dry_run: cli.fix_dry_run,
+        fix_type: &fix_types,
         require_native: cli.require_native,
         files_report: cli.files_report.as_deref(),
         format: &cli.format,
@@ -73,9 +80,9 @@ fn main() -> ExitCode {
         Ok(Invocation::Cli(cli)) => *cli,
         Err(error) => error.exit(),
     };
-    if cli.print_config.is_some() && !cli.paths.is_empty() {
+    if let Err(message) = cli.validate() {
         // ESLint's wording and exit status (lib/cli.js), without lintrs's prefix.
-        eprintln!("{PRINT_CONFIG_WITH_PATHS}");
+        eprintln!("{message}");
         return ExitCode::from(2);
     }
     match run(&cli) {
