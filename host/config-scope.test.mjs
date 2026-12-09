@@ -389,6 +389,10 @@ test("brace alternations, unrelated basePath blocks, and empty global ignore blo
         settings: { matchingBase: true },
       },
       {
+        files: [["packages/client/**/*.tsx", file => file.endsWith(".tsx")]],
+        settings: { clientAndPredicate: true },
+      },
+      {
         ignores: ["packages/other/**"],
         settings: { universalWithPrunedIgnore: true },
       },
@@ -404,6 +408,10 @@ test("brace alternations, unrelated basePath blocks, and empty global ignore blo
   assert.ok(scoped.configs.length < configs.length);
   assert.equal(
     scoped.configs.some(c => c.settings?.clientOnly),
+    false,
+  );
+  assert.equal(
+    scoped.configs.some(c => c.settings?.clientAndPredicate),
     false,
   );
   assert.equal(

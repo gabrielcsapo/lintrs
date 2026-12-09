@@ -280,3 +280,88 @@ export default [
     },
   );
 });
+
+for (const concurrency of ["off", "2"]) {
+  test(`a getter-backed plugin whose rules are all off never loads (--concurrency ${concurrency})`, t => {
+    const dir = mkdtempSync(join(root, "host", ".fixture-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
+    writeFileSync(
+      join(dir, "eslint.config.mjs"),
+      `const trap = name => ({
+  meta: { name },
+  get rules() { throw new Error(name + " should stay unloaded"); },
+});
+export default [{
+  files: ["**/*.js"],
+  plugins: {
+    disabled: trap("disabled"),
+  },
+  rules: {
+    "no-debugger": "error",
+    "disabled/r": "off",
+    "disabled/s": ["off", "option"],
+  },
+}];
+`,
+    );
+    writeFileSync(join(dir, "a.js"), "debugger;\n");
+    writeFileSync(join(dir, "b.js"), "export const ok = 1;\n");
+    const actual = lintrs(dir, [
+      "--quiet",
+      "--concurrency",
+      concurrency,
+      "a.js",
+      "b.js",
+    ]);
+    assert.equal(actual.status, 1, actual.stderr);
+    assert.equal(actual.results.length, 1);
+    assert.deepEqual(
+      actual.results[0].messages.map(m => m.ruleId),
+      ["no-debugger"],
+    );
+  });
+}
+
+// ESLint validates every configured rule that is not off, whether or not
+// `--quiet` or a `ruleFilter` goes on to skip it.
+for (const [name, rules] of [
+  ["no implementation", `"p/missing": "warn"`],
+  ["invalid options", `"p/r": ["warn", "bogus"]`],
+]) {
+  for (const concurrency of ["off", "2"]) {
+    test(`a quiet-skipped rule with ${name} still fails the run (--concurrency ${concurrency})`, async t => {
+      const dir = mkdtempSync(join(root, "host", ".fixture-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
+      writeFileSync(
+        join(dir, "eslint.config.mjs"),
+        `const p = {
+  meta: { name: "p" },
+  rules: { r: { meta: { schema: [{ enum: ["a"] }] }, create: () => ({}) } },
+};
+export const ruleFilter = ({ ruleId }) => !ruleId.startsWith("p/");
+export default [{
+  files: ["**/*.js"],
+  plugins: { p },
+  rules: { "no-debugger": "error", ${rules} },
+}];
+`,
+      );
+      writeFileSync(join(dir, "a.js"), "debugger;\n");
+      writeFileSync(join(dir, "b.js"), "export const ok = 1;\n");
+      await assert.rejects(viaESLint(dir, ["a.js", "b.js"]), /Key "p\//u);
+      for (const args of [[], ["--quiet"]]) {
+        const actual = lintrs(dir, [
+          ...args,
+          "--concurrency",
+          concurrency,
+          "a.js",
+          "b.js",
+        ]);
+        assert.equal(actual.status, 2, actual.stderr);
+        assert.match(actual.stderr, /Key "p\/(missing|r)"/u);
+      }
+    });
+  }
+}

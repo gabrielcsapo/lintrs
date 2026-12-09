@@ -237,16 +237,44 @@ async function evaluateConfig(
  * turn it off; ESLint's config validation rejects it for any file whose
  * config enables it. A file's enabled rule must exist.
  */
-export function resolveRules(loaded, configs, { entries = false } = {}) {
+export function resolveRules(
+  loaded,
+  configs,
+  { entries = false, selectRule } = {},
+) {
   const { rules } = loaded;
-  const ids = new Set();
+  const ids = new Map();
   for (const config of new Set(configs)) {
     for (const [id, setting] of Object.entries(config?.rules ?? {})) {
-      const level = Array.isArray(setting) ? setting[0] : setting;
-      if (level !== 0 && level !== "off" && !rules.has(id)) ids.add(id);
+      const rawLevel = Array.isArray(setting) ? setting[0] : setting;
+      const level =
+        typeof rawLevel === "string" ? rawLevel.toLowerCase() : rawLevel;
+      if (level === 0 || level === "off" || rules.has(id)) continue;
+      const severity =
+        level === 1 || level === "warn"
+          ? 1
+          : level === 2 || level === "error"
+            ? 2
+            : 0;
+      const prev = ids.get(id);
+      if (prev === undefined) ids.set(id, severity);
+      else if (prev !== severity) ids.set(id, 0);
     }
   }
-  for (const id of [...ids].sort()) {
+  for (const id of [...ids.keys()].sort()) {
+    const severity = ids.get(id);
+    if (
+      selectRule !== undefined &&
+      severity > 0 &&
+      !selectRule({
+        ruleId: id,
+        severity,
+        get rule() {
+          return rules.get(id) ?? loaded.lookupRule(id);
+        },
+      })
+    )
+      continue;
     const rule = loaded.lookupRule(id);
     if (rule === undefined) {
       if (entries) continue;

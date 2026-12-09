@@ -5,7 +5,8 @@ const META_FIELDS = new Set(["name", "basePath"]);
 
 // Reject impossible prefixes and simple glob segments. These are conservative
 // checks: ESLint still performs actual matching, ignores, merging and validation.
-export async function scopeConfig(loadedConfig, files) {
+export async function scopeConfig(loadedConfig, files, options = {}) {
+  const { skipDisabledRules = false } = options;
   if (sep !== "/") return loadedConfig;
   const paths = [...files].sort();
   const prefixes = new Map();
@@ -109,10 +110,7 @@ export async function scopeConfig(loadedConfig, files) {
 
   const possible = (pattern, basePath) => {
     if (Array.isArray(pattern))
-      return (
-        pattern.some(part => typeof part !== "string") ||
-        pattern.every(part => possible(part, basePath))
-      );
+      return pattern.every(part => possible(part, basePath));
     if (
       typeof pattern !== "string" ||
       pattern.startsWith("!") ||
@@ -166,11 +164,18 @@ export async function scopeConfig(loadedConfig, files) {
       },
     ];
   });
-  if (!changed) return loadedConfig;
-  const configs = new loadedConfig.configs.constructor(entries, {
+  if (!changed && !skipDisabledRules) return loadedConfig;
+  const Constructor = loadedConfig.configs.constructor;
+  const preNormalized =
+    Constructor.supportsPreNormalized === true &&
+    loadedConfig.configs.isNormalized();
+  const configs = new Constructor(entries, {
     basePath: loadedConfig.root,
+    shouldIgnore: loadedConfig.configs.shouldIgnore,
     baseConfig: [],
+    normalized: preNormalized,
+    skipDisabledRules,
   });
-  await configs.normalize();
+  if (!preNormalized) await configs.normalize();
   return { ...loadedConfig, configs };
 }
