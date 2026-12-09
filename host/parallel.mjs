@@ -705,13 +705,9 @@ export async function lint({
         : (profile?.phase("Inline configuration", () =>
             scanInlineComments(files, textOverrides),
           ) ?? scanInlineComments(files, textOverrides));
-      const selectRule = ruleFilterFor({
-        quiet,
-        ruleFilter: loadedConfig.ruleFilter,
-      });
       const scopeOptions =
         !isFixing && inlineSources.length === 0
-          ? { selectRule, skipDisabledRules: true }
+          ? { skipDisabledRules: true }
           : {};
       return await lintFiles({
         configPath,
@@ -845,7 +841,7 @@ export async function lint({
     });
     const scopeOptions =
       !isFixing && inlineSources.length === 0
-        ? { selectRule, skipDisabledRules: true }
+        ? { skipDisabledRules: true }
         : {};
     const scopedConfig = await (profile?.phaseAsync(
       "Configuration scoping",
@@ -1005,14 +1001,10 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
       parentPort.postMessage({ outcome: { cancelled: true } });
     } else {
       const { files, sizes, inlineSources, workers } = work;
-      const workerSelectRule = ruleFilterFor({
-        quiet: workerData.quiet,
-        ruleFilter: loaded.ruleFilter,
-      });
       const workerIsFixing = Boolean(workerData.fix || workerData.fixDryRun);
       const workerScopeOptions =
         !workerIsFixing && inlineSources.length === 0
-          ? { selectRule: workerSelectRule, skipDisabledRules: true }
+          ? { skipDisabledRules: true }
           : {};
       const scopedConfig = await (profile?.phaseAsync(
         "Configuration scoping",

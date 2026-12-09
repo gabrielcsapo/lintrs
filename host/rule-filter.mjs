@@ -27,7 +27,6 @@ export function ruleFilterFor({ quiet = false, ruleFilter } = {}) {
  */
 export function filterConfigRules(config, rulesOrLookup, selectRule) {
   if (selectRule === undefined || config === undefined) return config;
-  if (Object.hasOwn(config, skippedRuleIds)) return config;
   const getRule =
     typeof rulesOrLookup === "function"
       ? rulesOrLookup
@@ -64,7 +63,6 @@ export function createConfigFilter(rulesOrLookup, selectRule) {
   const filtered = new WeakMap();
   return config => {
     if (config === undefined) return config;
-    if (Object.hasOwn(config, skippedRuleIds)) return config;
     let result = filtered.get(config);
     if (result === undefined) {
       result = filterConfigRules(config, rulesOrLookup, selectRule);

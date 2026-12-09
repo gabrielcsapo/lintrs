@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { compileFastGlob } from "./glob-match.mjs";
-import { skippedRuleIds } from "./rule-filter.mjs";
 
 const META_FIELDS = new Set(["name", "basePath"]);
 const RULE_SEVERITIES = new Map([
@@ -13,15 +12,6 @@ const RULE_SEVERITIES = new Map([
   ["warn", 1],
   ["error", 2],
 ]);
-
-function parseRuleId(ruleId) {
-  if (!ruleId.includes("/")) return { pluginName: "@", ruleName: ruleId };
-  const pluginName = ruleId.slice(
-    0,
-    ruleId.startsWith("@") ? ruleId.lastIndexOf("/") : ruleId.indexOf("/"),
-  );
-  return { pluginName, ruleName: ruleId.slice(pluginName.length + 1) };
-}
 
 function knownRuleSeverity(ruleConfig) {
   const raw = Array.isArray(ruleConfig) ? ruleConfig[0] : ruleConfig;
@@ -480,12 +470,10 @@ export function configArrayClass(eslintRequire) {
       typeof ConfigArraySymbol?.isNormalized === "symbol",
     );
 
-    #selectRule;
     #skipDisabledRules;
 
     constructor(configs, options = {}) {
       super(configs, options);
-      this.#selectRule = options.selectRule;
       this.#skipDisabledRules = Boolean(options.skipDisabledRules);
       const accumulated = new WeakSet();
       this[ConfigArraySymbol.schema] = new ConfigArray([], {
@@ -521,43 +509,27 @@ export function configArrayClass(eslintRequire) {
     [ConfigArraySymbol.finalizeConfig](config) {
       // ESLint applies default options in place; each final config needs its own copy.
       if (!config.rules) return super[ConfigArraySymbol.finalizeConfig](config);
-      const selectRule = this.#selectRule;
-      if (selectRule === undefined && !this.#skipDisabledRules) {
-        config.rules = rulesSchema.merge({}, config.rules);
+      const originalRules = rulesSchema.merge({}, config.rules);
+      if (!this.#skipDisabledRules) {
+        config.rules = originalRules;
         return super[ConfigArraySymbol.finalizeConfig](config);
       }
-      const originalRules = rulesSchema.merge({}, config.rules);
+      // ESLint neither validates a rule that is off nor requires it to exist,
+      // so leaving it out of finalization keeps its plugin unloaded. Rules
+      // that `--quiet` or a `ruleFilter` skip are still validated, as in
+      // ESLint, and are turned off afterwards.
       const activeRules = {};
-      const skipped = [];
       const order = [];
       for (const [ruleId, originalConfig] of Object.entries(originalRules)) {
         if (ruleId === "__proto__") continue;
-        const severity = knownRuleSeverity(originalConfig);
-        if (severity === undefined) {
-          activeRules[ruleId] = originalConfig;
-          order.push([ruleId, null]);
-          continue;
-        }
-        const slicedOptions = Array.isArray(originalConfig)
-          ? originalConfig.slice(1)
-          : [];
-        if (severity === 0) {
-          order.push([ruleId, [0, ...slicedOptions]]);
-          continue;
-        }
-        if (
-          selectRule !== undefined &&
-          !selectRule({
+        if (knownRuleSeverity(originalConfig) === 0) {
+          order.push([
             ruleId,
-            severity,
-            get rule() {
-              const { pluginName, ruleName } = parseRuleId(ruleId);
-              return config.plugins?.[pluginName]?.rules?.[ruleName];
-            },
-          })
-        ) {
-          skipped.push(ruleId);
-          order.push([ruleId, [0, ...slicedOptions]]);
+            [
+              0,
+              ...(Array.isArray(originalConfig) ? originalConfig.slice(1) : []),
+            ],
+          ]);
           continue;
         }
         activeRules[ruleId] = originalConfig;
@@ -570,7 +542,6 @@ export function configArrayClass(eslintRequire) {
         mergedRules[ruleId] = precomputed ?? finalized.rules[ruleId];
       }
       finalized.rules = mergedRules;
-      if (selectRule !== undefined) finalized[skippedRuleIds] = skipped;
       return finalized;
     }
 

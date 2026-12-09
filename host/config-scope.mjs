@@ -6,8 +6,7 @@ const META_FIELDS = new Set(["name", "basePath"]);
 // Reject impossible prefixes and simple glob segments. These are conservative
 // checks: ESLint still performs actual matching, ignores, merging and validation.
 export async function scopeConfig(loadedConfig, files, options = {}) {
-  const { selectRule, skipDisabledRules = false } = options;
-  const needsRuleScope = selectRule !== undefined || skipDisabledRules;
+  const { skipDisabledRules = false } = options;
   if (sep !== "/") return loadedConfig;
   const paths = [...files].sort();
   const prefixes = new Map();
@@ -165,7 +164,7 @@ export async function scopeConfig(loadedConfig, files, options = {}) {
       },
     ];
   });
-  if (!changed && !needsRuleScope) return loadedConfig;
+  if (!changed && !skipDisabledRules) return loadedConfig;
   const Constructor = loadedConfig.configs.constructor;
   const preNormalized =
     Constructor.supportsPreNormalized === true &&
@@ -175,7 +174,6 @@ export async function scopeConfig(loadedConfig, files, options = {}) {
     shouldIgnore: loadedConfig.configs.shouldIgnore,
     baseConfig: [],
     normalized: preNormalized,
-    selectRule,
     skipDisabledRules,
   });
   if (!preNormalized) await configs.normalize();

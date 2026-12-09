@@ -131,13 +131,6 @@ block `--require-native`. Inline globals and suppression behavior for
 retained rules are preserved, including parallel runs. The filter does not
 replace parser or project configuration; configure those for each stage.
 
-A skipped rule's plugin is not loaded when the filter can decide from the rule
-ID and severity alone and no linted file has inline configuration comments.
-Reading `rule` in a `ruleFilter` loads it. A rule skipped this way is not
-validated: unlike ESLint, a skipped rule that its plugin does not define, or
-whose options do not match its schema, does not fail the run. A run that keeps
-the rule still reports the error.
-
 ### Other linters' directive comments
 
 By default only `eslint-*` comments suppress diagnostics, as in ESLint;
