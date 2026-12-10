@@ -9,6 +9,29 @@ export function parsePositiveInteger(value) {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+export function parseSafeInteger(value) {
+  if (!/^[+-]?\d+$/u.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+export function parseMaxWarningsArg(value) {
+  if (value === undefined || value === null) return undefined;
+  const count = parseSafeInteger(String(value));
+  if (count !== undefined) return count;
+  throw new Error(
+    `--max-warnings expects an integer; found ${JSON.stringify(value)}`,
+  );
+}
+
+export function parseCacheStrategyArg(value) {
+  if (value === undefined || value === null) return undefined;
+  if (value === "metadata" || value === "content") return value;
+  throw new Error(
+    `--cache-strategy expects "metadata" or "content"; found ${JSON.stringify(value)}`,
+  );
+}
+
 export function parseConcurrencyArg(value) {
   if (value === "off" || value === "auto") return value;
   const count = parsePositiveInteger(value);

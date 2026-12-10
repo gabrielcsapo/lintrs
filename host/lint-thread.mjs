@@ -148,7 +148,9 @@ syncBuiltinESMExports();
 const { loadConfig, scopeConfigLoads } = await import("./config.mjs");
 const { outputFixes } = await import("./fix.mjs");
 const { lint } = await import("./parallel.mjs");
-const { registeredRuleSlots } = await import("./engine.mjs");
+const { rebaseOntoBasePath, registeredRuleSlots } =
+  await import("./engine.mjs");
+const { evaluateMaxWarnings, getErrorResults } = await import("./results.mjs");
 const {
   assertOutputFilePath,
   isBuiltinFormat,
@@ -200,7 +202,7 @@ async function lintRequest(request) {
       basePath: request.cwd,
     });
     process.stdout.write(
-      `${JSON.stringify(configs.getConfig(resolve(request.cwd, request.printConfig)), null, "  ")}\n`,
+      `${JSON.stringify(configs.getConfig(rebaseOntoBasePath(request.printConfig, request.cwd)), null, "  ")}\n`,
     );
     return 0;
   }
@@ -216,13 +218,20 @@ async function lintRequest(request) {
   const profile = profiler();
   const profiles = [];
   const started = performance.now();
+  const hasMaxWarningsLimit =
+    request.maxWarnings !== undefined && request.maxWarnings >= 0;
+  const ruleQuiet = Boolean(request.quiet) && !hasMaxWarningsLimit;
   let loadedConfig;
-  let results = await lint({
+  const results = await lint({
     configPath: request.config,
     basePath: request.cwd,
     paths: request.paths.length === 0 ? ["."] : request.paths,
-    quiet: request.quiet,
+    quiet: ruleQuiet,
+    fixQuiet: request.quiet,
     requireNative: request.requireNative,
+    noWarnIgnored: request.noWarnIgnored,
+    noErrorOnUnmatchedPattern: request.noErrorOnUnmatchedPattern,
+    noInlineConfig: request.noInlineConfig,
     fix: request.fix,
     fixDryRun: request.fixDryRun,
     fixType: request.fixType,
@@ -246,18 +255,28 @@ async function lintRequest(request) {
       `${JSON.stringify(results.map(item => item.filePath))}\n`,
     );
   }
-  if (request.quiet) results = results.filter(item => item.errorCount > 0);
-  await writeFormattedOutput({
+  const { hasErrors, tooManyWarnings, resultsMeta } = evaluateMaxWarnings(
     results,
+    request.maxWarnings,
+  );
+  const resultsToPrint = request.quiet ? getErrorResults(results) : results;
+  await writeFormattedOutput({
+    results: resultsToPrint,
     format: request.format,
     formatter,
     outputFile: request.outputFile,
     cwd: request.cwd,
     loadedConfig,
+    resultsMeta,
   });
+  if (!hasErrors && tooManyWarnings) {
+    process.stderr.write(
+      `ESLint found too many warnings (maximum: ${request.maxWarnings}).\n`,
+    );
+  }
   if (profile !== undefined)
     reportTiming(merge([profile.snapshot(), ...profiles]));
-  return results.some(item => item.errorCount > 0) ? 1 : 0;
+  return hasErrors || tooManyWarnings ? 1 : 0;
 }
 
 /**

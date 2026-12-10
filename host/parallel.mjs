@@ -22,7 +22,11 @@ import {
 
 import { loadConfig, resolveRules } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
-import { checkRequireNative, discoverFiles } from "./engine.mjs";
+import {
+  checkRequireNative,
+  discoverFiles,
+  rebaseOntoBasePath,
+} from "./engine.mjs";
 import { profiler } from "./profile.mjs";
 import { workerExecArgv } from "./ts-loader.mjs";
 
@@ -144,7 +148,7 @@ function canEagerSpawn() {
 
 // Fast bounded walk (<1ms) to size eager worker spawning before `loadConfig`,
 // stopping as soon as enough candidate files are seen to saturate `limit`.
-function estimateFileCount(paths, limit) {
+function estimateFileCount(paths, limit, basePath) {
   let count = 0;
   const visit = target => {
     if (count >= limit) return;
@@ -176,7 +180,7 @@ function estimateFileCount(paths, limit) {
     }
   };
   for (const path of paths) {
-    visit(resolve(path));
+    visit(rebaseOntoBasePath(path, basePath));
     if (count >= limit) break;
   }
   return count;
@@ -323,7 +327,9 @@ async function lintFiles(options) {
       configPath: options.configPath,
       paths: options.files,
       quiet: options.quiet,
+      fixQuiet: options.fixQuiet,
       requireNative: options.requireNative,
+      noInlineConfig: options.noInlineConfig,
       fix: options.fix,
       fixDryRun: options.fixDryRun,
       fixType: options.fixType,
@@ -343,7 +349,9 @@ async function lintFiles(options) {
       configPath: options.configPath,
       paths: options.files,
       quiet: options.quiet,
+      fixQuiet: options.fixQuiet,
       requireNative: options.requireNative,
+      noInlineConfig: options.noInlineConfig,
       loadedConfig: options.loadedConfig,
       inlineOverrides: options.inlineOverrides,
       finalizer,
@@ -381,7 +389,9 @@ async function lintIntoShared({
   files,
   nextBatch,
   quiet,
+  fixQuiet,
   requireNative,
+  noInlineConfig,
   fix,
   fixDryRun,
   fixType,
@@ -405,7 +415,9 @@ async function lintIntoShared({
     paths: files,
     nextBatch,
     quiet,
+    fixQuiet,
     requireNative,
+    noInlineConfig,
     fix,
     fixDryRun,
     fixType,
@@ -600,7 +612,11 @@ export async function lint({
   basePath,
   paths,
   quiet,
+  fixQuiet = quiet,
   requireNative,
+  noWarnIgnored = false,
+  noErrorOnUnmatchedPattern = false,
+  noInlineConfig = false,
   fix = false,
   fixDryRun = false,
   fixType,
@@ -615,6 +631,8 @@ export async function lint({
   onConfig,
 }) {
   const isFixing = Boolean(fix || fixDryRun);
+  const effectiveAllowEmpty =
+    allowEmpty || noWarnIgnored || noErrorOnUnmatchedPattern;
   const profile = profiler();
   const ownerRef = { owner: undefined };
   let finalizer;
@@ -631,7 +649,7 @@ export async function lint({
     // parallel with the main thread instead of waiting serially behind it.
     const estimateCap = eagerEstimateLimit(concurrency, cpus, maxConcurrency);
     if (estimateCap > 0 && canEagerSpawn()) {
-      const estimated = estimateFileCount(paths, estimateCap);
+      const estimated = estimateFileCount(paths, estimateCap, basePath);
       const eagerWorkers = workerCount(
         estimated,
         concurrency,
@@ -652,7 +670,9 @@ export async function lint({
                 configPath,
                 basePath,
                 quiet,
+                fixQuiet,
                 requireNative,
+                noInlineConfig,
                 fix,
                 fixDryRun,
                 fixType,
@@ -675,10 +695,15 @@ export async function lint({
     onConfig?.(loadedConfig);
     const { configs } = loadedConfig;
     warmRuntime(configs);
-    const discover = () => discoverFiles(paths, configs, textOverrides);
+    const discover = () =>
+      discoverFiles(paths, configs, textOverrides, {
+        basePath,
+        noWarnIgnored,
+        noErrorOnUnmatchedPattern,
+      });
     const files = profile?.phase("File discovery", discover) ?? discover();
     if (files.length === 0) {
-      if (allowEmpty) return [];
+      if (effectiveAllowEmpty) return [];
       throw new Error("No configured files selected");
     }
     const workers = workerCount(
@@ -697,7 +722,9 @@ export async function lint({
         configPath,
         files,
         quiet,
+        fixQuiet,
         requireNative,
+        noInlineConfig,
         fix,
         fixDryRun,
         fixType,
@@ -705,7 +732,7 @@ export async function lint({
         keepSource: keepSourceOption,
         allowMultipleRegistrations,
         textOverrides,
-        allowEmpty,
+        allowEmpty: effectiveAllowEmpty,
         loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
           scopeConfig(loadedConfig, files),
         ) ?? scopeConfig(loadedConfig, files)),
@@ -761,7 +788,9 @@ export async function lint({
               configPath,
               basePath,
               quiet,
+              fixQuiet,
               requireNative,
+              noInlineConfig,
               fix,
               fixDryRun,
               fixType,
@@ -798,10 +827,11 @@ export async function lint({
     for (const item of running) item.setOnAbort(abortAll);
 
     const { files: orderedFiles, sizes } = orderBySizeDescending(files);
-    const inlineSources =
-      profile?.phase("Inline configuration", () =>
-        scanInlineComments(orderedFiles, textOverrides),
-      ) ?? scanInlineComments(orderedFiles, textOverrides);
+    const inlineSources = noInlineConfig
+      ? []
+      : (profile?.phase("Inline configuration", () =>
+          scanInlineComments(orderedFiles, textOverrides),
+        ) ?? scanInlineComments(orderedFiles, textOverrides));
 
     // Workers scope their configs while this thread decides what may run
     // natively; they start linting on the second message.
@@ -872,7 +902,9 @@ export async function lint({
             0,
           ),
           quiet,
+          fixQuiet,
           requireNative,
+          noInlineConfig,
           fix,
           fixDryRun,
           fixType,
@@ -897,7 +929,7 @@ export async function lint({
     );
     const allOutcomes = [ownOutcome, ...workerOutcomes];
     const totalSelected = checkStolenOutcomes(allOutcomes, orderedFiles.length);
-    if (totalSelected === 0 && !allowEmpty)
+    if (totalSelected === 0 && !effectiveAllowEmpty)
       throw new Error("No configured files selected");
     if (finalizer !== undefined) {
       const anyIllFormedFix = allOutcomes.some(item => item.hasIllFormedFix);
@@ -983,7 +1015,9 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
           workerData.workerIndex,
         ),
         quiet: workerData.quiet,
+        fixQuiet: workerData.fixQuiet,
         requireNative: workerData.requireNative,
+        noInlineConfig: workerData.noInlineConfig,
         fix: workerData.fix,
         fixDryRun: workerData.fixDryRun,
         fixType: workerData.fixType,

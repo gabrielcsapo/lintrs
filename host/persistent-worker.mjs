@@ -14,8 +14,10 @@ import { parseArgs } from "node:util";
 import { Worker } from "node:worker_threads";
 
 import {
+  parseCacheStrategyArg,
   parseConcurrencyArg,
   parseFixTypeArgs,
+  parseMaxWarningsArg,
   parsePositiveInteger,
   validateFixOptions,
 } from "./cli-args.mjs";
@@ -75,8 +77,21 @@ export function expandFlagFiles(args, cwd) {
  * as it would to a one-shot run (`--max-concurrency` wins).
  */
 export function parseRequestArgs(args, defaults = {}, env = {}) {
+  const normalizedArgs = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--") {
+      normalizedArgs.push(...args.slice(index));
+      break;
+    }
+    if (arg === "--max-warnings" && index + 1 < args.length) {
+      normalizedArgs.push(`--max-warnings=${args[++index]}`);
+    } else {
+      normalizedArgs.push(arg);
+    }
+  }
   const { values, positionals, tokens } = parseArgs({
-    args,
+    args: normalizedArgs,
     allowPositionals: true,
     strict: true,
     tokens: true,
@@ -86,8 +101,19 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
       "output-file": { type: "string", short: "o" },
       quiet: { type: "boolean" },
       "no-quiet": { type: "boolean" },
+      "max-warnings": { type: "string" },
       "require-native": { type: "boolean" },
       "no-require-native": { type: "boolean" },
+      "warn-ignored": { type: "boolean" },
+      "no-warn-ignored": { type: "boolean" },
+      "error-on-unmatched-pattern": { type: "boolean" },
+      "no-error-on-unmatched-pattern": { type: "boolean" },
+      "inline-config": { type: "boolean" },
+      "no-inline-config": { type: "boolean" },
+      cache: { type: "boolean" },
+      "no-cache": { type: "boolean" },
+      "cache-location": { type: "string" },
+      "cache-strategy": { type: "string" },
       fix: { type: "boolean" },
       "no-fix": { type: "boolean" },
       "fix-dry-run": { type: "boolean" },
@@ -109,9 +135,17 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
   if (outputFile !== undefined && outputFile.length === 0) {
     throw new Error("--output-file expects a non-empty file path");
   }
+  parseCacheStrategyArg(values["cache-strategy"]);
+  const maxWarnings =
+    values["max-warnings"] !== undefined
+      ? parseMaxWarningsArg(values["max-warnings"])
+      : defaults.maxWarnings;
   // The last of a flag and its negation wins.
   let quiet = defaults.quiet ?? false;
   let requireNative = defaults.requireNative ?? false;
+  let noWarnIgnored = defaults.noWarnIgnored ?? false;
+  let noErrorOnUnmatchedPattern = defaults.noErrorOnUnmatchedPattern ?? false;
+  let noInlineConfig = defaults.noInlineConfig ?? false;
   let fix = defaults.fix ?? false;
   let fixDryRun = defaults.fixDryRun ?? false;
   let fixType = defaults.fixType;
@@ -126,6 +160,19 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
       token.name === "no-require-native"
     )
       requireNative = token.name === "require-native";
+    else if (token.name === "warn-ignored" || token.name === "no-warn-ignored")
+      noWarnIgnored = token.name === "no-warn-ignored";
+    else if (
+      token.name === "error-on-unmatched-pattern" ||
+      token.name === "no-error-on-unmatched-pattern"
+    )
+      noErrorOnUnmatchedPattern =
+        token.name === "no-error-on-unmatched-pattern";
+    else if (
+      token.name === "inline-config" ||
+      token.name === "no-inline-config"
+    )
+      noInlineConfig = token.name === "no-inline-config";
     else if (token.name === "fix" || token.name === "no-fix")
       fix = token.name === "fix";
     else if (token.name === "fix-dry-run" || token.name === "no-fix-dry-run")
@@ -182,7 +229,11 @@ export function parseRequestArgs(args, defaults = {}, env = {}) {
     format,
     outputFile,
     quiet,
+    maxWarnings,
     requireNative,
+    noWarnIgnored,
+    noErrorOnUnmatchedPattern,
+    noInlineConfig,
     fix,
     fixDryRun,
     fixType,

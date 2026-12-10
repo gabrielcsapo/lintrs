@@ -1321,6 +1321,36 @@ test("worker requests negate only --quiet and --require-native", () => {
   assert.doesNotThrow(() => parseRequestArgs(["--no-config-lookup"]));
   assert.throws(() => parseRequestArgs(["--no-no-config-lookup"]), /Unknown/u);
   assert.throws(() => parseRequestArgs(["--no-format"]), /Unknown/u);
+  assert.equal(parseRequestArgs(["--max-warnings", "-1"]).maxWarnings, -1);
+  assert.equal(parseRequestArgs(["--max-warnings", "0"]).maxWarnings, 0);
+  assert.equal(
+    parseRequestArgs(["--warn-ignored"], { noWarnIgnored: true }).noWarnIgnored,
+    false,
+  );
+  assert.equal(
+    parseRequestArgs(["--inline-config"], { noInlineConfig: true })
+      .noInlineConfig,
+    false,
+  );
+  assert.equal(
+    parseRequestArgs(["--error-on-unmatched-pattern"], {
+      noErrorOnUnmatchedPattern: true,
+    }).noErrorOnUnmatchedPattern,
+    false,
+  );
+  assert.doesNotThrow(() =>
+    parseRequestArgs([
+      "--cache",
+      "--cache-location",
+      ".eslintcache",
+      "--cache-strategy",
+      "content",
+    ]),
+  );
+  assert.throws(
+    () => parseRequestArgs(["--cache-strategy", "bogus"]),
+    /cache-strategy/u,
+  );
 });
 
 test("a request env's LINTRS_MAX_CONCURRENCY applies unless --max-concurrency is given", () => {
@@ -1473,7 +1503,11 @@ test("--worker supports --fix, --fix-dry-run, --fix-type, and flag negations", a
       format: "unix",
       outputFile: undefined,
       quiet: false,
+      maxWarnings: undefined,
       requireNative: false,
+      noWarnIgnored: false,
+      noErrorOnUnmatchedPattern: false,
+      noInlineConfig: false,
       fix: true,
       fixDryRun: false,
       fixType: ["problem", "layout"],
@@ -1494,7 +1528,11 @@ test("--worker supports --fix, --fix-dry-run, --fix-type, and flag negations", a
       format: "unix",
       outputFile: undefined,
       quiet: false,
+      maxWarnings: undefined,
       requireNative: false,
+      noWarnIgnored: false,
+      noErrorOnUnmatchedPattern: false,
+      noInlineConfig: false,
       fix: false,
       fixDryRun: true,
       fixType: undefined,

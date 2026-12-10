@@ -1,6 +1,20 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 
 import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
@@ -388,11 +402,57 @@ function parseFailure(filePath, text, config, rules, message, location = {}) {
   };
 }
 
+/** Rebases `targetPath` onto `basePath` when an OS or workspace ancestor
+ * directory is a symlinked alias of `basePath` (for example macOS's `/var` ->
+ * `/private/var`, where `process.cwd()` resolves to `/private/var/...` while
+ * callers pass `/var/...` paths), without resolving symlinks inside `basePath`. */
+export function rebaseOntoBasePath(targetPath, basePath) {
+  if (basePath === undefined) return resolve(targetPath);
+  const resolvedBase = resolve(basePath);
+  const resolvedTarget = resolve(resolvedBase, targetPath);
+  if (
+    resolvedTarget === resolvedBase ||
+    resolvedTarget.startsWith(`${resolvedBase}${sep}`)
+  ) {
+    return resolvedTarget;
+  }
+  let realBase;
+  try {
+    realBase = realpathSync(resolvedBase);
+  } catch {
+    return resolvedTarget;
+  }
+  const parts = [];
+  let current = resolvedTarget;
+  let matchedDepth;
+  while (true) {
+    try {
+      if (realpathSync(current) === realBase) {
+        matchedDepth = parts.length;
+      }
+    } catch {
+      // Missing leaf paths still rebase when an existing ancestor matches.
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    parts.push(basename(current));
+    current = parent;
+  }
+  if (matchedDepth === undefined) return resolvedTarget;
+  if (matchedDepth === 0) return resolvedBase;
+  return join(resolvedBase, ...parts.slice(0, matchedDepth).reverse());
+}
+
 /** The lintable files under `paths`. A path `textOverrides` has text for is
  * linted from that text, so it need not exist on disk (an unsaved buffer). */
-export function discoverFiles(paths, configs, textOverrides) {
+export function discoverFiles(
+  paths,
+  configs,
+  textOverrides,
+  { basePath, noWarnIgnored = false, noErrorOnUnmatchedPattern = false } = {},
+) {
   const files = new Set();
-  const visit = (path, stat = lstatSync(path)) => {
+  const visit = (path, stat = lstatSync(path), sink = files) => {
     if (stat.isSymbolicLink())
       throw new Error(`Symlink discovery is not implemented: ${path}`);
     if (stat.isDirectory()) {
@@ -404,17 +464,39 @@ export function discoverFiles(paths, configs, textOverrides) {
           entry.isFile() || entry.isDirectory() || entry.isSymbolicLink()
             ? entry
             : lstatSync(child),
+          sink,
         );
       }
     } else if (/\.(?:[cm]?[jt]sx?|graphql)$/u.test(path)) {
-      files.add(path);
+      sink.add(path);
     }
   };
   for (const path of paths) {
-    const resolved = resolve(path);
+    const resolved = rebaseOntoBasePath(path, basePath);
     if (textOverrides?.has(resolved)) {
       if (/\.(?:[cm]?[jt]sx?|graphql)$/u.test(resolved)) files.add(resolved);
-    } else visit(resolved);
+      continue;
+    }
+    let stat;
+    try {
+      stat = lstatSync(resolved);
+    } catch (error) {
+      if (noErrorOnUnmatchedPattern && error?.code === "ENOENT") continue;
+      throw error;
+    }
+    if (noWarnIgnored && !noErrorOnUnmatchedPattern && stat.isDirectory()) {
+      const dirFiles = new Set();
+      visit(resolved, stat, dirFiles);
+      let hasConfigured = false;
+      for (const candidate of dirFiles) {
+        files.add(candidate);
+        if (!hasConfigured && configs.getConfig(candidate) !== undefined)
+          hasConfigured = true;
+      }
+      if (!hasConfigured) throw new Error("No configured files selected");
+    } else {
+      visit(resolved, stat, files);
+    }
   }
   return [...files].sort();
 }
@@ -422,12 +504,25 @@ export function discoverFiles(paths, configs, textOverrides) {
 export function selectFiles(
   paths,
   configs,
-  { allowEmpty = false, textOverrides } = {},
+  {
+    allowEmpty = false,
+    noWarnIgnored = false,
+    noErrorOnUnmatchedPattern = false,
+    basePath,
+    textOverrides,
+  } = {},
 ) {
-  const files = discoverFiles(paths, configs, textOverrides).filter(
-    file => configs.getConfig(file) !== undefined,
-  );
-  if (!allowEmpty && files.length === 0)
+  const files = discoverFiles(paths, configs, textOverrides, {
+    basePath,
+    noWarnIgnored,
+    noErrorOnUnmatchedPattern,
+  }).filter(file => configs.getConfig(file) !== undefined);
+  if (
+    !allowEmpty &&
+    !noWarnIgnored &&
+    !noErrorOnUnmatchedPattern &&
+    files.length === 0
+  )
     throw new Error("No configured files selected");
   return files;
 }
@@ -466,7 +561,9 @@ export async function runHost({
   paths,
   nextBatch,
   quiet = false,
+  fixQuiet = quiet,
   requireNative = false,
+  noInlineConfig = false,
   fix = false,
   fixDryRun = false,
   fixType,
@@ -550,12 +647,13 @@ export async function runHost({
       loaded,
       files.map(file => configs.getConfig(file)),
     );
-    const overrides =
-      inlineOverrides ??
-      profile?.phase("Inline configuration", () =>
-        inlineConfigs(files, configs, rules, undefined, sources),
-      ) ??
-      inlineConfigs(files, configs, rules, undefined, sources);
+    const overrides = noInlineConfig
+      ? new Map()
+      : (inlineOverrides ??
+        profile?.phase("Inline configuration", () =>
+          inlineConfigs(files, configs, rules, undefined, sources),
+        ) ??
+        inlineConfigs(files, configs, rules, undefined, sources));
     if (overrides.size > 0)
       configs = {
         getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
@@ -625,7 +723,7 @@ export async function runHost({
   };
   const shouldFix = isFixing
     ? createFixPredicate({
-        quiet,
+        quiet: fixQuiet,
         fixTypes: fixType,
         getRule: id => rules.get(id) ?? lookupRule?.(id),
       })
@@ -634,6 +732,7 @@ export async function runHost({
   // directives applied, messages in ESLint's order. Without directive
   // comments it is built here, sorted as `finalize_file` sorts.
   const finalizeOne = (config, entry) => {
+    if (noInlineConfig) entry.skipComments = true;
     if (entry.messages.length > 1) entry.messages.sort(compareMessages);
     const prefixes = entry.filePath.endsWith(".graphql")
       ? []
@@ -769,12 +868,13 @@ export async function runHost({
         current.text = text;
         current.hasBOM = context.sourceCode.hasBOM === true;
         const prefixes = current.cached.prefixes;
-        current.hasDirectiveComments = textMayHaveDirectives(text, prefixes)
-          ? commentsMayHaveDirectives(
-              context.sourceCode.getAllComments(),
-              prefixes,
-            )
-          : false;
+        current.hasDirectiveComments =
+          !noInlineConfig && textMayHaveDirectives(text, prefixes)
+            ? commentsMayHaveDirectives(
+                context.sourceCode.getAllComments(),
+                prefixes,
+              )
+            : false;
         if (current.cached.handledInlineGlobals)
           applyInlineGlobals(context.sourceCode, current.config);
         current.normalized = true;
@@ -1432,13 +1532,17 @@ export async function runHost({
         text,
         messages,
         usedDeprecatedRules: cached.usedDeprecatedRules,
-        noInlineConfig: cached.noInlineConfig,
+        noInlineConfig: !noInlineConfig && cached.noInlineConfig,
         handledInlineGlobals: cached.handledInlineGlobals,
-        reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-        reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+        reportUnusedDisableDirectives: noInlineConfig
+          ? 0
+          : cached.reportUnusedDisableDirectives,
+        reportUnusedInlineConfigs: noInlineConfig
+          ? 0
+          : cached.reportUnusedInlineConfigs,
         skippedRules: cached.skippedRules,
         directivePrefixes: cached.prefixes,
-        ...(current.hasDirectiveComments === false
+        ...(noInlineConfig || current.hasDirectiveComments === false
           ? { skipComments: true }
           : {}),
       };
@@ -1462,12 +1566,17 @@ export async function runHost({
       text,
       messages,
       usedDeprecatedRules: cached.usedDeprecatedRules,
-      noInlineConfig: cached.noInlineConfig,
+      noInlineConfig: !noInlineConfig && cached.noInlineConfig,
       handledInlineGlobals: cached.handledInlineGlobals,
-      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      reportUnusedDisableDirectives: noInlineConfig
+        ? 0
+        : cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: noInlineConfig
+        ? 0
+        : cached.reportUnusedInlineConfigs,
       skippedRules: cached.skippedRules,
       directivePrefixes: cached.prefixes,
+      ...(noInlineConfig ? { skipComments: true } : {}),
     };
   };
   let graphQLHost;
@@ -1481,15 +1590,21 @@ export async function runHost({
       text,
       messages: lintGraphQL()({ filePath, text, config, rules }),
       usedDeprecatedRules: cached.usedDeprecatedRules,
-      noInlineConfig: cached.noInlineConfig,
-      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      noInlineConfig: !noInlineConfig && cached.noInlineConfig,
+      reportUnusedDisableDirectives: noInlineConfig
+        ? 0
+        : cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: noInlineConfig
+        ? 0
+        : cached.reportUnusedInlineConfigs,
       skippedRules: cached.skippedRules,
+      ...(noInlineConfig ? { skipComments: true } : {}),
     };
   };
   // Sends a linted entry to finalizing with only the text finalizing reads
   // (src/host.rs): its comments for directives, and `source` when kept.
   const emitLinted = (config, entry) => {
+    if (noInlineConfig) entry.skipComments = true;
     entry.text = entry.skipComments
       ? keepSource && entry.messages.length > 0
         ? entry.text
@@ -1546,7 +1661,11 @@ export async function runHost({
   const configForText = (filePath, text) => {
     const base = baseConfigs.getConfig(filePath);
     let config = base;
-    if (!base.linterOptions?.noInlineConfig && mayHaveInlineConfig(text)) {
+    if (
+      !noInlineConfig &&
+      !base.linterOptions?.noInlineConfig &&
+      mayHaveInlineConfig(text)
+    ) {
       const [source] = scanInlineComments([filePath], sources);
       if (source !== undefined) {
         config = inlineConfigFromSource(source, base, rules) ?? base;

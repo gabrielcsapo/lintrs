@@ -171,3 +171,53 @@ for (const [name, path, source] of COMMENT_CASES) {
     assert.equal(actual.warningCount, expected.warningCount);
   });
 }
+
+test("--no-inline-config ignores directives and inline configs without emitting noInlineConfig or unused-directive diagnostics, as in ESLint", async t => {
+  const dir = mkdtempSync(join(import.meta.dirname, ".fixture-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+  const config = join(dir, "eslint.config.mjs");
+  writeFileSync(config, COMMENT_CONFIG);
+
+  for (const [relPath, source] of [
+    [
+      "a.mjs",
+      "/* global baz */\nbaz();\n/* eslint no-undef: off */\n// eslint-disable-next-line no-undef\nqux();\n// eslint-disable-next-line no-unused-vars\nexport const used = 1;\n",
+    ],
+    ["off/b.js", "/* eslint-disable no-undef */\nqux();\n"],
+  ]) {
+    const file = join(dir, relPath);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, source);
+    for (const concurrency of ["off", "2"]) {
+      const result = spawnSync(
+        binary,
+        [
+          "-c",
+          config,
+          "-f",
+          "json",
+          "--no-inline-config",
+          "--concurrency",
+          concurrency,
+          file,
+        ],
+        { cwd: dir, encoding: "utf8" },
+      );
+      assert.notEqual(result.status, 2, result.stderr);
+      const [actual] = JSON.parse(result.stdout);
+      const eslint = new ESLint({
+        cwd: dir,
+        overrideConfigFile: config,
+        allowInlineConfig: false,
+      });
+      const [expected] = await eslint.lintFiles([file]);
+      assert.deepEqual(
+        actual.messages.map(comparable),
+        expected.messages.map(comparable),
+      );
+      assert.equal(actual.errorCount, expected.errorCount);
+      assert.equal(actual.warningCount, expected.warningCount);
+    }
+  }
+});
