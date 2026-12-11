@@ -219,8 +219,10 @@ resolves its own file configurations. Workers retain those configurations for
 linting, including inline rule settings. All workers finish preparation before
 the main thread builds the selected native rule libraries and starts parsing.
 This avoids resolving every file's configuration serially and keeps Cargo
-processes ahead of the parser's large buffer allocations. Unmatched files and empty
-worker slices do not produce lint results; a run with no configured files fails.
+processes ahead of the parser's large buffer allocations. Files no config
+applies to and empty worker slices produce no lint results. Whether a path
+fails the run is decided before linting starts, as ESLint decides it (see
+[File selection](/reference/cli#file-selection)).
 
 Before matching, lintrs removes file and ignore patterns that cannot match the
 candidate paths. It checks literal prefixes and, for simple globs, whether the

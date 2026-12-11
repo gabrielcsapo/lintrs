@@ -92,7 +92,7 @@ request and `Crossing` shows `-`.
 | Rules (all)                   | Sum of the rule table.                                                                  |
 | Host imports                  | Loading the host after the CLI has enabled its compilation cache.                       |
 | Configuration load            | Importing and normalizing the flat configuration, including plugins.                    |
-| File discovery                | Finding candidate input files before configuration matching.                            |
+| File discovery                | Finding candidate input files, and checking each path matches some, as ESLint does.     |
 | Configuration scoping         | Removing configuration patterns that cannot match the inputs.                           |
 | File configuration            | Selecting configured files and resolving their effective settings.                      |
 | Inline configuration          | Reading configuration comments in selected files.                                       |
