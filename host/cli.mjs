@@ -237,23 +237,15 @@ export async function runCli(options) {
   if (printConfig !== undefined) {
     // ESLint's --print-config: the file's calculated config, serialized by
     // ESLint's own Config#toJSON; `undefined` for an ignored or unmatched file.
-    const [{ loadConfig }, { rebaseOntoBasePath }] = await Promise.all([
-      import("./config.mjs"),
-      import("./engine.mjs"),
-    ]);
-    const cwd = process.cwd();
+    const { loadConfig } = await import("./config.mjs");
     // ESLint's CLI always adds an override config with `rules: {}`
     // (shared/translate-cli-options.js), so every printed config has `rules`.
     const { configs } = await loadConfig(config, undefined, {
       overrideConfig: [{ rules: {} }],
-      basePath: cwd,
+      basePath: process.cwd(),
     });
     console.log(
-      JSON.stringify(
-        configs.getConfig(rebaseOntoBasePath(printConfig, cwd)),
-        null,
-        "  ",
-      ),
+      JSON.stringify(configs.getConfig(resolve(printConfig)), null, "  "),
     );
     return;
   }
@@ -292,7 +284,9 @@ export async function runCli(options) {
   ) ?? import("./parallel.mjs"));
   const isFixing = fix || fixDryRun;
   const hasMaxWarningsLimit = maxWarnings !== undefined && maxWarnings >= 0;
-  const ruleQuiet = quiet && !hasMaxWarningsLimit;
+  // As ESLint's CLI: --quiet skips warning-level rules only when no
+  // --max-warnings is given (its default, -1), since a limit counts warnings.
+  const ruleQuiet = quiet && (maxWarnings ?? -1) === -1;
   let loadedConfig;
   const result = await lint({
     configPath: config,
@@ -304,8 +298,8 @@ export async function runCli(options) {
     quiet: ruleQuiet,
     fixQuiet: quiet,
     requireNative,
-    noWarnIgnored,
-    noErrorOnUnmatchedPattern,
+    warnIgnored: !noWarnIgnored,
+    errorOnUnmatchedPattern: !noErrorOnUnmatchedPattern,
     noInlineConfig,
     fix,
     fixDryRun,
@@ -338,11 +332,18 @@ export async function runCli(options) {
       const { outputFixes } = await import("./fix.mjs");
       outputFixes(results);
     }
-    if (filesReport !== undefined)
+    if (filesReport !== undefined) {
+      // Linted files only: an ignore result's file was not linted.
+      const { isIgnoreResult } = await import("./engine.mjs");
       writeFileSync(
         filesReport,
-        `${JSON.stringify(results.map(item => item.filePath))}\n`,
+        `${JSON.stringify(
+          results
+            .filter(item => !isIgnoreResult(item))
+            .map(item => item.filePath),
+        )}\n`,
       );
+    }
     const { evaluateMaxWarnings, getErrorResults } =
       await import("./results.mjs");
     const { hasErrors, tooManyWarnings, resultsMeta } = evaluateMaxWarnings(

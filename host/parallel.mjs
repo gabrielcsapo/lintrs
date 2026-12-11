@@ -22,11 +22,7 @@ import {
 
 import { loadConfig, resolveRules } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
-import {
-  checkRequireNative,
-  discoverFiles,
-  rebaseOntoBasePath,
-} from "./engine.mjs";
+import { checkRequireNative, findFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
 import { workerExecArgv } from "./ts-loader.mjs";
 
@@ -180,7 +176,7 @@ function estimateFileCount(paths, limit, basePath) {
     }
   };
   for (const path of paths) {
-    visit(rebaseOntoBasePath(path, basePath));
+    visit(resolve(basePath ?? process.cwd(), path));
     if (count >= limit) break;
   }
   return count;
@@ -338,7 +334,9 @@ async function lintFiles(options) {
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
       textOverrides: options.textOverrides,
-      allowEmpty: options.allowEmpty,
+      // Discovery's candidates may all lack a config (with
+      // --no-error-on-unmatched-pattern); that run lints nothing.
+      allowEmpty: true,
     });
     return result.alreadyFinalized || result.files.length === 0
       ? result.files
@@ -358,7 +356,9 @@ async function lintFiles(options) {
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
       textOverrides: options.textOverrides,
-      allowEmpty: options.allowEmpty,
+      // Discovery's candidates may all lack a config (with
+      // --no-error-on-unmatched-pattern); that run lints nothing.
+      allowEmpty: true,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -614,8 +614,8 @@ export async function lint({
   quiet,
   fixQuiet = quiet,
   requireNative,
-  noWarnIgnored = false,
-  noErrorOnUnmatchedPattern = false,
+  warnIgnored = true,
+  errorOnUnmatchedPattern = true,
   noInlineConfig = false,
   fix = false,
   fixDryRun = false,
@@ -627,12 +627,9 @@ export async function lint({
   keepSource: keepSourceOption,
   allowMultipleRegistrations = false,
   textOverrides,
-  allowEmpty = false,
   onConfig,
 }) {
   const isFixing = Boolean(fix || fixDryRun);
-  const effectiveAllowEmpty =
-    allowEmpty || noWarnIgnored || noErrorOnUnmatchedPattern;
   const profile = profiler();
   const ownerRef = { owner: undefined };
   let finalizer;
@@ -696,15 +693,25 @@ export async function lint({
     const { configs } = loadedConfig;
     warmRuntime(configs);
     const discover = () =>
-      discoverFiles(paths, configs, textOverrides, {
-        basePath,
-        noWarnIgnored,
-        noErrorOnUnmatchedPattern,
+      findFiles(paths, configs, {
+        cwd: basePath,
+        textOverrides,
+        warnIgnored,
+        errorOnUnmatchedPattern,
       });
-    const files = profile?.phase("File discovery", discover) ?? discover();
-    if (files.length === 0) {
-      if (effectiveAllowEmpty) return [];
-      throw new Error("No configured files selected");
+    const { files, ignored } =
+      profile?.phase("File discovery", discover) ?? discover();
+    if (files.length === 0) return ignored;
+    // Explicit files that are not linted report a warning each (ESLint's
+    // ignore results), sorted in with the linted files' results, so the
+    // report is written from the results rather than by the finalizer.
+    const withIgnored = results =>
+      ignored.length === 0 || results.written === true
+        ? results
+        : [...results, ...ignored].sort(compareUtf16);
+    if (ignored.length > 0 && directOutput !== undefined) {
+      keepSourceOption ??= directOutput.format === "json";
+      directOutput = undefined;
     }
     const workers = workerCount(
       files.length,
@@ -718,25 +725,27 @@ export async function lint({
         item.setOnAbort(undefined);
         item.worker.postMessage({ mode: "cancel" });
       }
-      return await lintFiles({
-        configPath,
-        files,
-        quiet,
-        fixQuiet,
-        requireNative,
-        noInlineConfig,
-        fix,
-        fixDryRun,
-        fixType,
-        directOutput,
-        keepSource: keepSourceOption,
-        allowMultipleRegistrations,
-        textOverrides,
-        allowEmpty: effectiveAllowEmpty,
-        loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
-          scopeConfig(loadedConfig, files),
-        ) ?? scopeConfig(loadedConfig, files)),
-      });
+      return withIgnored(
+        await lintFiles({
+          configPath,
+          files,
+          quiet,
+          fixQuiet,
+          requireNative,
+          noInlineConfig,
+          fix,
+          fixDryRun,
+          fixType,
+          directOutput,
+          keepSource: keepSourceOption,
+          allowMultipleRegistrations,
+          textOverrides,
+          loadedConfig: await (profile?.phaseAsync(
+            "Configuration scoping",
+            () => scopeConfig(loadedConfig, files),
+          ) ?? scopeConfig(loadedConfig, files)),
+        }),
+      );
     }
 
     if (workerEnv === undefined) {
@@ -929,11 +938,11 @@ export async function lint({
     );
     const allOutcomes = [ownOutcome, ...workerOutcomes];
     const totalSelected = checkStolenOutcomes(allOutcomes, orderedFiles.length);
-    if (totalSelected === 0 && !effectiveAllowEmpty)
-      throw new Error("No configured files selected");
     if (finalizer !== undefined) {
       const anyIllFormedFix = allOutcomes.some(item => item.hasIllFormedFix);
-      return finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix);
+      return withIgnored(
+        finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix),
+      );
     }
     const results = allOutcomes.flatMap(item => item.results);
     if (
@@ -941,8 +950,7 @@ export async function lint({
       new Set(results.map(result => result.filePath)).size !== totalSelected
     )
       throw new Error("lintrs did not return every input file exactly once");
-    results.sort(compareUtf16);
-    return results;
+    return withIgnored(results.sort(compareUtf16));
   } finally {
     if (cursor !== undefined) Atomics.store(cursor, 1, 1);
     await Promise.all(threads.map(worker => worker.terminate()));

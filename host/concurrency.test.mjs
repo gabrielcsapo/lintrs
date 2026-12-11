@@ -45,15 +45,46 @@ export default [{files:[file=>{appendFileSync(${JSON.stringify(trace)},threadId+
   );
   for (const file of ["a.ts", "b.ts", "c.ts", "d.ts"])
     writeFileSync(join(dir, file), "debugger;");
-  const result = spawnSync(
-    binary,
-    ["-f", "json", "--concurrency", "4", "a.ts", "b.ts", "c.ts", "d.ts"],
-    {
-      cwd: dir,
-      env: process.env,
-      encoding: "utf8",
-    },
+  const lint = flags =>
+    spawnSync(
+      binary,
+      [
+        "-f",
+        "json",
+        "--concurrency",
+        "4",
+        ...flags,
+        "a.ts",
+        "b.ts",
+        "c.ts",
+        "d.ts",
+      ],
+      {
+        cwd: dir,
+        env: process.env,
+        encoding: "utf8",
+      },
+    );
+  // As in ESLint, explicit files no config applies to get a warning each,
+  // which the main thread decides from their configs.
+  const warned = lint([]);
+  assert.equal(warned.status, 1, warned.stderr);
+  assert.deepEqual(
+    JSON.parse(warned.stdout).map(file => [
+      file.filePath,
+      file.messages[0].ruleId,
+      file.warningCount,
+    ]),
+    [
+      [join(dir, "a.ts"), null, 1],
+      [join(dir, "b.ts"), null, 1],
+      [join(dir, "c.ts"), "no-debugger", 0],
+      [join(dir, "d.ts"), null, 1],
+    ],
   );
+  // Without those warnings the workers alone select their files.
+  rmSync(trace);
+  const result = lint(["--no-warn-ignored"]);
   assert.equal(result.status, 1, result.stderr);
   const files = JSON.parse(result.stdout);
   assert.deepEqual(

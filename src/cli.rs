@@ -33,7 +33,7 @@ pub struct Cli {
     /// Run only error-level rules and report only errors.
     #[arg(long)]
     pub quiet: bool,
-    /// Number of warnings to trigger nonzero exit code. Default: `-1` (no limit).
+    /// Number of warnings to trigger a nonzero exit code. Default: `-1` (no limit).
     #[arg(
         long,
         value_name = "n",
@@ -102,13 +102,13 @@ pub struct Cli {
     /// directories for a configuration, so this changes nothing.
     #[arg(long)]
     pub no_config_lookup: bool,
-    /// Suppress warnings and empty-selection errors when explicit file paths are ignored.
+    /// Suppress warnings when the file list includes ignored files.
     #[arg(long, conflicts_with = "lsp")]
     pub no_warn_ignored: bool,
-    /// Prevent errors when explicit paths or directories match no lintable files.
+    /// Prevent errors when a pattern is unmatched.
     #[arg(long, conflicts_with = "lsp")]
     pub no_error_on_unmatched_pattern: bool,
-    /// Prevent inline comments from changing config or suppressing rules.
+    /// Prevent comments from changing config or rules.
     #[arg(long, conflicts_with = "lsp")]
     pub no_inline_config: bool,
     /// Accepted for ESLint compatibility (lintrs does not use a per-file result cache).
