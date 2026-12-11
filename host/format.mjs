@@ -183,7 +183,7 @@ export async function loadFormatter(name, { cwd = process.cwd() } = {}) {
   }
 
   return {
-    format(results, { cwd: formatCwd = cwd, loadedConfig } = {}) {
+    format(results, { cwd: formatCwd = cwd, loadedConfig, resultsMeta } = {}) {
       let cachedRulesMeta;
       return formatter(results, {
         cwd: formatCwd,
@@ -193,6 +193,7 @@ export async function loadFormatter(name, { cwd = process.cwd() } = {}) {
           }
           return cachedRulesMeta;
         },
+        ...resultsMeta,
       });
     },
   };
@@ -229,6 +230,7 @@ export async function writeFormattedOutput({
   outputFile,
   cwd = process.cwd(),
   loadedConfig,
+  resultsMeta,
 }) {
   if (isBuiltinFormat(format)) {
     // lintrs's stdout form ends with the newline console.log would add; a
@@ -243,7 +245,11 @@ export async function writeFormattedOutput({
   const loaded = formatter ?? (await loadFormatter(format, { cwd }));
   // ESLint's printResults: written as returned (a non-string fails the
   // write), or printed with console.log when truthy.
-  const output = await loaded.format(results, { cwd, loadedConfig });
+  const output = await loaded.format(results, {
+    cwd,
+    loadedConfig,
+    resultsMeta,
+  });
   if (outputFile !== undefined) writeOutputFile(outputFile, output, cwd);
   else if (output) process.stdout.write(`${format_(output)}\n`);
 }

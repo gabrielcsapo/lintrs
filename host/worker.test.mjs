@@ -770,6 +770,7 @@ test("ordinary request errors keep the warm thread, and a symlinked cwd resolves
   mkdirSync(project);
   writeFileSync(join(project, "sample.ts"), "debugger;\n");
   writeFileSync(join(project, "notes.txt"), "not linted\n");
+  mkdirSync(join(project, "empty"));
   const log = join(dir, "loads.log");
   writeFileSync(
     join(project, "eslint.config.mjs"),
@@ -793,8 +794,19 @@ export default [{
   assert.match(first.stdout, /no-debugger/u);
   const missing = await lint(2, ["missing.ts"]);
   assert.equal(missing.exitCode, 2);
+  const emptyDir = await lint(6, ["--no-warn-ignored", "empty"]);
+  assert.equal(emptyDir.exitCode, 2);
+  assert.match(emptyDir.stderr, /No files matching the pattern "empty"/u);
+  // As in ESLint, an explicit file no config applies to is a warning.
   const unconfigured = await lint(3, ["notes.txt"]);
-  assert.equal(unconfigured.exitCode, 2);
+  assert.equal(unconfigured.exitCode, 0, unconfigured.stderr);
+  assert.match(
+    unconfigured.stdout,
+    /notes\.txt:0:0: File ignored because no matching configuration was supplied\. \[Warning\]/u,
+  );
+  const quiet = await lint(7, ["--no-warn-ignored", "notes.txt"]);
+  assert.equal(quiet.exitCode, 0, quiet.stderr);
+  assert.doesNotMatch(quiet.stdout, /notes\.txt/u);
   const badFlag = await lint(4, ["--bogus"]);
   assert.equal(badFlag.exitCode, 2);
   const last = await lint(5, ["sample.ts"]);
@@ -1321,6 +1333,36 @@ test("worker requests negate only --quiet and --require-native", () => {
   assert.doesNotThrow(() => parseRequestArgs(["--no-config-lookup"]));
   assert.throws(() => parseRequestArgs(["--no-no-config-lookup"]), /Unknown/u);
   assert.throws(() => parseRequestArgs(["--no-format"]), /Unknown/u);
+  assert.equal(parseRequestArgs(["--max-warnings", "-1"]).maxWarnings, -1);
+  assert.equal(parseRequestArgs(["--max-warnings", "0"]).maxWarnings, 0);
+  assert.equal(
+    parseRequestArgs(["--warn-ignored"], { noWarnIgnored: true }).noWarnIgnored,
+    false,
+  );
+  assert.equal(
+    parseRequestArgs(["--inline-config"], { noInlineConfig: true })
+      .noInlineConfig,
+    false,
+  );
+  assert.equal(
+    parseRequestArgs(["--error-on-unmatched-pattern"], {
+      noErrorOnUnmatchedPattern: true,
+    }).noErrorOnUnmatchedPattern,
+    false,
+  );
+  assert.doesNotThrow(() =>
+    parseRequestArgs([
+      "--cache",
+      "--cache-location",
+      ".eslintcache",
+      "--cache-strategy",
+      "content",
+    ]),
+  );
+  assert.throws(
+    () => parseRequestArgs(["--cache-strategy", "bogus"]),
+    /cache-strategy/u,
+  );
 });
 
 test("a request env's LINTRS_MAX_CONCURRENCY applies unless --max-concurrency is given", () => {
@@ -1473,7 +1515,11 @@ test("--worker supports --fix, --fix-dry-run, --fix-type, and flag negations", a
       format: "unix",
       outputFile: undefined,
       quiet: false,
+      maxWarnings: undefined,
       requireNative: false,
+      noWarnIgnored: false,
+      noErrorOnUnmatchedPattern: false,
+      noInlineConfig: false,
       fix: true,
       fixDryRun: false,
       fixType: ["problem", "layout"],
@@ -1494,7 +1540,11 @@ test("--worker supports --fix, --fix-dry-run, --fix-type, and flag negations", a
       format: "unix",
       outputFile: undefined,
       quiet: false,
+      maxWarnings: undefined,
       requireNative: false,
+      noWarnIgnored: false,
+      noErrorOnUnmatchedPattern: false,
+      noInlineConfig: false,
       fix: false,
       fixDryRun: true,
       fixType: undefined,

@@ -2,41 +2,48 @@
 
 ```txt
 lintrs [--config <file>] [--format <name|path>] [--output-file <file>] [--quiet]
-       [--fix | --fix-dry-run] [--fix-type <type>[,<type>...]]
+       [--max-warnings <n>] [--fix | --fix-dry-run] [--fix-type <type>[,<type>...]]
+       [--no-warn-ignored] [--no-error-on-unmatched-pattern] [--no-inline-config]
        [--require-native] [--files-report <file>] [--concurrency <n|auto|off>]
-       [--max-concurrency <n>] [paths...]
+       [--max-concurrency <n>] [--cache] [--cache-location <path>]
+       [--cache-strategy <metadata|content>] [paths...]
 lintrs [--config <file>] --print-config <file>
 lintrs [--config <file>] --warm-cache [--cache-dir <dir>]
 lintrs --worker | --persistent_worker [--worker-max-rss <MB>] [startup flags]
 lintrs --lsp [--config <file>] [--quiet] [--require-native] [--cache-dir <dir>]
 ```
 
-| Flag                           | Meaning                                                                                                                                                                                                                                     |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-c`, `--config <file>`        | Flat-config module. Default: `eslint.config.mjs`.                                                                                                                                                                                           |
-| `-f`, `--format <fmt>`         | Output formatter: `unix` (default), `json` (`LintResult[]`), any ESLint built-in formatter (such as `stylish`, `html`, `json-with-metadata`), an `eslint-formatter-*` npm package, or a path to a formatter module (e.g. `./formatter.js`). |
-| `-o`, `--output-file <file>`   | Write the formatted report to `<file>` instead of stdout, creating parent directories as needed. Matches ESLint's `--output-file`.                                                                                                          |
-| `--quiet`                      | Run only error-level rules; report only errors.                                                                                                                                                                                             |
-| `--fix`                        | Fix problems and write the fixed files, as ESLint's `--fix`. See [Fixing problems](#fixing-problems).                                                                                                                                       |
-| `--fix-dry-run`                | Fix problems without writing any file; with `-f json`, each fixed result carries the fixed text as `output`. Cannot be combined with `--fix`.                                                                                               |
-| `--fix-type <type>`            | Apply only fixes of these types: `problem`, `suggestion`, `layout` (a rule's `meta.type`), `directive` (unused disable directives). Comma-separated or repeated. Requires `--fix` or `--fix-dry-run`.                                       |
-| `--require-native`             | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage).                                                                                     |
-| `--files-report <file>`        | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                                                                                                       |
-| `--concurrency <n\|auto\|off>` | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`. Default: `off`.                                         |
-| `--max-concurrency <n>`        | At most this many worker threads, for any `--concurrency` value; it only ever lowers the count `--concurrency` gives. Overrides `LINTRS_MAX_CONCURRENCY`.                                                                                   |
-| `--print-config <file>`        | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                                                                       |
-| `--warm-cache`                 | Load the host and configuration (and the TypeScript SDK for typed configs) to fill Node's compile cache, then exit without linting. Exit `2` if no cache was written.                                                                       |
-| `--cache-dir <dir>`            | Compile cache directory for this run, ahead of `NODE_COMPILE_CACHE`. See [Module compilation cache](/guide/configuration#module-compilation-cache).                                                                                         |
-| `--lsp`                        | Run as a Language Server Protocol server over stdio, for editors. See [Editor integration](#editor-integration).                                                                                                                            |
-| `--no-config-lookup`           | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories (only [`--lsp`](#editor-integration) looks configs up), so it changes nothing.                               |
-| `--version`                    | Print the version.                                                                                                                                                                                                                          |
-| `paths...`                     | Files or directories. Default: `.`.                                                                                                                                                                                                         |
+| Flag                                                                         | Meaning                                                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-c`, `--config <file>`                                                      | Flat-config module. Default: `eslint.config.mjs`.                                                                                                                                                                                           |
+| `-f`, `--format <fmt>`                                                       | Output formatter: `unix` (default), `json` (`LintResult[]`), any ESLint built-in formatter (such as `stylish`, `html`, `json-with-metadata`), an `eslint-formatter-*` npm package, or a path to a formatter module (e.g. `./formatter.js`). |
+| `-o`, `--output-file <file>`                                                 | Write the formatted report to `<file>` instead of stdout, creating parent directories as needed. Matches ESLint's `--output-file`.                                                                                                          |
+| `--quiet`                                                                    | Report only errors, and fix only errors. As in ESLint, it also skips warning-level rules unless `--max-warnings` is given, since the warnings must then be counted.                                                                         |
+| `--max-warnings <n>`                                                         | Exit `1` when there are more than `<n>` warnings, printing `ESLint found too many warnings (maximum: <n>).` to stderr when there are no errors. Custom formatters get ESLint's `maxWarningsExceeded`. Default: `-1` (no limit).             |
+| `--fix`                                                                      | Fix problems and write the fixed files, as ESLint's `--fix`. See [Fixing problems](#fixing-problems).                                                                                                                                       |
+| `--fix-dry-run`                                                              | Fix problems without writing any file; with `-f json`, each fixed result carries the fixed text as `output`. Cannot be combined with `--fix`.                                                                                               |
+| `--no-warn-ignored`                                                          | Do not report explicitly given files that are not linted. See [File selection](#file-selection).                                                                                                                                            |
+| `--no-error-on-unmatched-pattern`                                            | Do not fail on a path that matches no files or whose files are all ignored; skip it. See [File selection](#file-selection).                                                                                                                 |
+| `--no-inline-config`                                                         | Ignore configuration comments (`/* eslint */`, `/* global */`, `eslint-disable` and the like), as ESLint's `--no-inline-config`.                                                                                                            |
+| `--fix-type <type>`                                                          | Apply only fixes of these types: `problem`, `suggestion`, `layout` (a rule's `meta.type`), `directive` (unused disable directives). Comma-separated or repeated. Requires `--fix` or `--fix-dry-run`.                                       |
+| `--require-native`                                                           | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage).                                                                                     |
+| `--files-report <file>`                                                      | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                                                                                                       |
+| `--concurrency <n\|auto\|off>`                                               | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`. Default: `off`.                                         |
+| `--max-concurrency <n>`                                                      | At most this many worker threads, for any `--concurrency` value; it only ever lowers the count `--concurrency` gives. Overrides `LINTRS_MAX_CONCURRENCY`.                                                                                   |
+| `--print-config <file>`                                                      | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                                                                       |
+| `--warm-cache`                                                               | Load the host and configuration (and the TypeScript SDK for typed configs) to fill Node's compile cache, then exit without linting. Exit `2` if no cache was written.                                                                       |
+| `--cache-dir <dir>`                                                          | Compile cache directory for this run, ahead of `NODE_COMPILE_CACHE`. See [Module compilation cache](/guide/configuration#module-compilation-cache).                                                                                         |
+| `--lsp`                                                                      | Run as a Language Server Protocol server over stdio, for editors. See [Editor integration](#editor-integration).                                                                                                                            |
+| `--cache`, `--cache-location <path>`, `--cache-strategy <metadata\|content>` | Accepted for ESLint compatibility and ignored: lintrs keeps no per-file result cache, so every run lints every file. `--cache-strategy` must still be `metadata` or `content`.                                                              |
+| `--no-config-lookup`                                                         | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories (only [`--lsp`](#editor-integration) looks configs up), so it changes nothing.                               |
+| `--version`                                                                  | Print the version.                                                                                                                                                                                                                          |
+| `paths...`                                                                   | Files or directories. Default: `.`. See [File selection](#file-selection).                                                                                                                                                                  |
 
-| Exit code | Meaning                                                                                                                     |
-| --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `0`       | No error-severity messages.                                                                                                 |
-| `1`       | At least one error-severity message.                                                                                        |
-| `2`       | Engine failure (config, parse, transport, host), or `--require-native` found a JavaScript rule. Never falls back to ESLint. |
+| Exit code | Meaning                                                                                                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | No error-severity messages, and no more warnings than `--max-warnings` allows.                                                                                                                    |
+| `1`       | At least one error-severity message, or more warnings than `--max-warnings` allows.                                                                                                               |
+| `2`       | Engine failure (config, parse, transport, host), a path that matches no files (see [File selection](#file-selection)), or `--require-native` found a JavaScript rule. Never falls back to ESLint. |
 
 ```sh
 lintrs --config eslint.config.mjs src/**/*.ts
@@ -51,7 +58,52 @@ lintrs --print-config src/index.ts             # the rules and options that appl
 lintrs --fix src                               # fix what can be fixed, report the rest
 lintrs --fix-dry-run -f json src               # fixed text in each result's `output`
 lintrs --fix --fix-type problem,suggestion src # leave layout fixes alone
+lintrs --max-warnings 0 src                    # fail on any warning
 ```
+
+## File selection
+
+lintrs selects files from each path as ESLint does:
+
+- A **directory** yields the JavaScript, TypeScript and GraphQL files under
+  it that a config applies to, without entering ignored directories.
+- A **file** given explicitly is linted when a config applies to it.
+  Otherwise it is reported, as ESLint reports it, with one warning
+  (`ruleId: null`, no line or column, `0:0` in the `unix` format) saying why:
+
+  | Why the file is not linted                                                                        | Message                                                                                                                                                                                                       |
+  | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | An ignore pattern matches it.                                                                     | `File ignored because of a matching ignore pattern. Use "--no-ignore" to disable file ignore settings or use "--no-warn-ignored" to suppress this warning.`                                                   |
+  | It is under a `node_modules` directory.                                                           | `File ignored by default because it is located under the node_modules directory. Use ignore pattern "!**/node_modules/" to disable file ignore settings or use "--no-warn-ignored" to suppress this warning.` |
+  | No config's `files` matches it, such as `notes.txt`, or a `.ts` file without a TypeScript config. | `File ignored because no matching configuration was supplied.`                                                                                                                                                |
+  | It is outside the base path (the working directory).                                              | `File ignored because outside of base path.`                                                                                                                                                                  |
+
+  The messages are ESLint's, word for word, though lintrs has no
+  `--no-ignore`. The warning sorts with the other results by path, counts
+  toward `--max-warnings`, and is hidden by `--quiet`; `--no-warn-ignored`
+  drops it. A run whose files are all skipped this way exits `0`.
+
+- A path that does not exist, or a directory with no files at all, fails
+  the run (exit `2`) with ESLint's message:
+
+  ```txt
+  lintrs: Error: No files matching the pattern "src/missing.ts" were found.
+  Please check for typing mistakes in the pattern.
+  ```
+
+  A directory whose files are all ignored or have no config fails with
+  ESLint's explanation, which begins:
+
+  ```txt
+  lintrs: Error: You are linting "dist", but all of the files matching the glob pattern "dist" are ignored.
+  ```
+
+  `--no-error-on-unmatched-pattern` skips such paths instead.
+
+Paths are taken literally: lintrs does not expand glob patterns (shells
+usually do), and fails on a symlink rather than follow it. A path through a
+symlinked alias of the working directory, such as macOS's `/var/...` for a
+`/private/var/...` working directory, is outside the base path, as in ESLint.
 
 ## Fixing problems
 
@@ -105,14 +157,19 @@ A `--worker` request is one line:
 and its response is one line: `{ "id": 1, "exitCode": 1, "stdout": "…", "stderr": "…" }`.
 `id`, `cwd` and `env` are optional; an `env` value of `null` unsets the
 variable. `args` takes `--config`, `--format`, `--output-file`, `--quiet`,
-`--fix`, `--fix-dry-run`, `--fix-type`, `--require-native`, `--files-report`,
-`--concurrency`, `--max-concurrency`, `--print-config` and paths. A Bazel
-request's `sandboxDir` is its working directory.
+`--max-warnings`, `--fix`, `--fix-dry-run`, `--fix-type`, `--no-warn-ignored`,
+`--no-error-on-unmatched-pattern`, `--no-inline-config`, `--require-native`,
+`--files-report`, `--concurrency`, `--max-concurrency`, the ignored `--cache`
+flags, `--print-config` and paths. A Bazel request's `sandboxDir` is its
+working directory.
 
-- Flags given at startup (`--config`, `--format`, `--quiet`, `--fix`,
-  `--fix-dry-run`, `--fix-type`, `--require-native`, `--concurrency`,
+- Flags given at startup (`--config`, `--format`, `--quiet`,
+  `--max-warnings`, `--fix`, `--fix-dry-run`, `--fix-type`,
+  `--no-warn-ignored`, `--no-error-on-unmatched-pattern`,
+  `--no-inline-config`, `--require-native`, `--concurrency`,
   `--max-concurrency`) are defaults for every request, which may override
-  them; `--no-quiet`, `--no-fix`, `--no-fix-dry-run`, `--no-fix-type` and
+  them; `--no-quiet`, `--no-fix`, `--no-fix-dry-run`, `--no-fix-type`,
+  `--warn-ignored`, `--error-on-unmatched-pattern`, `--inline-config` and
   `--no-require-native` turn them off. A request that turns fixing off also
   drops the startup `--fix-type`. A relative `--config` or
   `--format` path resolves from each request's working directory. Paths,
@@ -157,7 +214,9 @@ inline configuration, and type information, which other files see too).
 
 It takes `-c`/`--config`, `--quiet`, `--require-native` and `--cache-dir`,
 and rejects paths, `--fix`, `--fix-dry-run`, `--fix-type`, `--output-file`,
-`--files-report`, `--print-config`, `--warm-cache` and the worker flags. The
+`--files-report`, `--print-config`, `--warm-cache`, `--max-warnings`,
+`--no-warn-ignored`, `--no-error-on-unmatched-pattern`, `--no-inline-config`,
+the `--cache` flags and the worker flags. The
 server exits `0` after `shutdown` and `exit`, and `1` when the client exits
 it (or closes stdin) without `shutdown`. Only
 protocol frames reach stdout; plugins' output and the server's log go to
@@ -171,7 +230,8 @@ config's directory (lintrs loads JavaScript config modules; a TypeScript one
 is reported as a config that fails to load). So monorepo packages with their own configs, a workspace
 opened below the config's directory, and several workspace folders all work
 with one server. A document no config applies to, or one its config
-ignores, gets no diagnostics. With `--config`, or the `config` setting, that
+ignores, gets no diagnostics: no `File ignored` warning either, as
+vscode-eslint lints with ESLint's `warnIgnored: false`. With `--config`, or the `config` setting, that
 file is used for every document instead, and patterns resolve from the
 document's workspace folder, as `lintrs -c` (and `eslint -c`) from that
 folder would. Configs load in warm threads, one per config (at most four,

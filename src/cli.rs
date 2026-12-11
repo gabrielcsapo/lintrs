@@ -33,6 +33,16 @@ pub struct Cli {
     /// Run only error-level rules and report only errors.
     #[arg(long)]
     pub quiet: bool,
+    /// Number of warnings to trigger a nonzero exit code. Default: `-1` (no limit).
+    #[arg(
+        long,
+        value_name = "n",
+        allow_hyphen_values = true,
+        value_parser = parse_safe_i64,
+        conflicts_with = "lsp"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_warnings: Option<i64>,
     /// Automatically fix problems.
     #[arg(long)]
     pub fix: bool,
@@ -92,6 +102,32 @@ pub struct Cli {
     /// directories for a configuration, so this changes nothing.
     #[arg(long)]
     pub no_config_lookup: bool,
+    /// Suppress warnings when the file list includes ignored files.
+    #[arg(long, conflicts_with = "lsp")]
+    pub no_warn_ignored: bool,
+    /// Prevent errors when a pattern is unmatched.
+    #[arg(long, conflicts_with = "lsp")]
+    pub no_error_on_unmatched_pattern: bool,
+    /// Prevent comments from changing config or rules.
+    #[arg(long, conflicts_with = "lsp")]
+    pub no_inline_config: bool,
+    /// Accepted for ESLint compatibility (lintrs does not use a per-file result cache).
+    #[arg(long, conflicts_with = "lsp")]
+    #[serde(skip)]
+    pub cache: bool,
+    /// Accepted for ESLint compatibility (lintrs does not use a per-file result cache).
+    #[arg(long, value_name = "path", conflicts_with = "lsp")]
+    #[serde(skip)]
+    pub cache_location: Option<PathBuf>,
+    /// Accepted for ESLint compatibility (`metadata` or `content`).
+    #[arg(
+        long,
+        value_name = "metadata|content",
+        value_parser = ["metadata", "content"],
+        conflicts_with = "lsp"
+    )]
+    #[serde(skip)]
+    pub cache_strategy: Option<String>,
     /// Files or directories to lint. Default: `.`.
     #[arg(conflicts_with = "daemon_mode")]
     pub paths: Vec<PathBuf>,
@@ -130,6 +166,16 @@ fn parse_positive_usize(value: &str) -> Result<usize, String> {
         .ok()
         .filter(|count| (1..=MAX_SAFE_INTEGER).contains(count))
         .ok_or_else(|| format!("expected a positive integer, found `{value}`"))
+}
+
+/// An integer the host (JavaScript) can represent exactly (`--max-warnings`).
+fn parse_safe_i64(value: &str) -> Result<i64, String> {
+    const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|count| (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(count))
+        .ok_or_else(|| format!("expected an integer, found `{value}`"))
 }
 
 fn parse_positive_f64(value: &str) -> Result<f64, String> {
@@ -503,9 +549,60 @@ mod tests {
                 "concurrency": "off",
                 "warmCache": false,
                 "noConfigLookup": false,
+                "noWarnIgnored": false,
+                "noErrorOnUnmatchedPattern": false,
+                "noInlineConfig": false,
                 "paths": ["."],
             })
         );
+    }
+
+    #[test]
+    fn parses_eslint_compat_flags() {
+        let compat = parsed(&[
+            "--max-warnings",
+            "0",
+            "--no-warn-ignored",
+            "--no-error-on-unmatched-pattern",
+            "--no-inline-config",
+            "--cache",
+            "--cache-location",
+            ".eslintcache",
+            "--cache-strategy",
+            "content",
+            "src",
+        ]);
+        assert_eq!(compat["mode"], "lint");
+        assert_eq!(compat["options"]["maxWarnings"], 0);
+        assert_eq!(compat["options"]["noWarnIgnored"], true);
+        assert_eq!(compat["options"]["noErrorOnUnmatchedPattern"], true);
+        assert_eq!(compat["options"]["noInlineConfig"], true);
+        assert!(compat["options"].get("cache").is_none());
+        assert!(compat["options"].get("cacheLocation").is_none());
+        assert!(compat["options"].get("cacheStrategy").is_none());
+
+        assert_eq!(
+            parsed(&["--max-warnings", "-1"])["options"]["maxWarnings"],
+            -1
+        );
+        assert_eq!(parsed(&["--max-warnings=+4"])["options"]["maxWarnings"], 4);
+
+        for bad in [
+            &["--max-warnings", "abc"][..],
+            &["--max-warnings", "1.5"],
+            &["--max-warnings", ""],
+            &["--max-warnings", "9007199254740992"],
+            &["--cache-strategy", "bogus"],
+            &["--lsp", "--max-warnings", "0"],
+            &["--lsp", "--no-warn-ignored"],
+            &["--lsp", "--no-error-on-unmatched-pattern"],
+            &["--lsp", "--no-inline-config"],
+            &["--lsp", "--cache"],
+        ] {
+            let err = parsed(bad);
+            assert_eq!(err["mode"], "exit", "expected `{bad:?}` to fail");
+            assert_eq!(err["exitCode"], 2, "expected exit code 2 for `{bad:?}`");
+        }
     }
 
     #[test]

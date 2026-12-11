@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
@@ -388,45 +388,224 @@ function parseFailure(filePath, text, config, rules, message, location = {}) {
   };
 }
 
-/** The lintable files under `paths`. A path `textOverrides` has text for is
- * linted from that text, so it need not exist on disk (an unsaved buffer). */
-export function discoverFiles(paths, configs, textOverrides) {
-  const files = new Set();
-  const visit = (path, stat = lstatSync(path)) => {
-    if (stat.isSymbolicLink())
-      throw new Error(`Symlink discovery is not implemented: ${path}`);
-    if (stat.isDirectory()) {
-      if (configs.isDirectoryIgnored(path)) return;
-      for (const entry of readdirSync(path, { withFileTypes: true })) {
-        const child = join(path, entry.name);
-        visit(
-          child,
-          entry.isFile() || entry.isDirectory() || entry.isSymbolicLink()
-            ? entry
-            : lstatSync(child),
-        );
-      }
-    } else if (/\.(?:[cm]?[jt]sx?|graphql)$/u.test(path)) {
-      files.add(path);
-    }
-  };
-  for (const path of paths) {
-    const resolved = resolve(path);
-    if (textOverrides?.has(resolved)) {
-      if (/\.(?:[cm]?[jt]sx?|graphql)$/u.test(resolved)) files.add(resolved);
-    } else visit(resolved);
+/** The files lintrs lints: JavaScript, TypeScript and GraphQL sources. */
+const LINTABLE_FILE = /\.(?:[cm]?[jt]sx?|graphql)$/u;
+
+const symlinkError = path =>
+  new Error(`Symlink discovery is not implemented: ${path}`);
+
+/** ESLint's NoFilesFoundError, with the text its CLI prints for it
+ * (messages/file-not-found.js). */
+export class NoFilesFoundError extends Error {
+  constructor(pattern) {
+    super(
+      `No files matching the pattern "${pattern}" were found.\nPlease check for typing mistakes in the pattern.`,
+    );
+    this.messageTemplate = "file-not-found";
+    this.messageData = { pattern, globDisabled: false };
   }
-  return [...files].sort();
 }
 
+/** ESLint's AllFilesIgnoredError, with the text its CLI prints for it
+ * (messages/all-matched-files-ignored.js). */
+export class AllFilesIgnoredError extends Error {
+  constructor(pattern) {
+    super(
+      `You are linting "${pattern}", but all of the files matching the glob pattern "${pattern}" are ignored.
+
+If you don't want to lint these files, remove the pattern "${pattern}" from the list of arguments passed to ESLint.
+
+If you do want to lint these files, explicitly list one or more of the files from this glob that you'd like to lint to see more details about why they are ignored.
+
+  * If the file is ignored because of a matching ignore pattern, check global ignores in your config file.
+    https://eslint.org/docs/latest/use/configure/ignore
+
+  * If the file is ignored because no matching configuration was supplied, check file patterns in your config file.
+    https://eslint.org/docs/latest/use/configure/configuration-files#specifying-files-with-arbitrary-extensions
+
+  * If the file is ignored because it is located outside of the base path, change the location of your config file to be in a parent directory.`,
+    );
+    this.messageTemplate = "all-matched-files-ignored";
+    this.messageData = { pattern };
+  }
+}
+
+const ignoreResults = new WeakSet();
+
+/** Whether `result` is an ignore result (`createIgnoreResult`): a file that
+ * was not linted, so `--files-report` leaves it out. */
+export function isIgnoreResult(result) {
+  return ignoreResults.has(result);
+}
+
+/** ESLint's `createIgnoreResult` (eslint-helpers.js): the one-warning result
+ * for an explicitly given file that is not linted, by `configStatus`
+ * ("ignored", "external" or "unconfigured"). */
+export function createIgnoreResult(filePath, cwd, configStatus) {
+  let message;
+  if (configStatus === "external")
+    message = "File ignored because outside of base path.";
+  else if (configStatus === "unconfigured")
+    message = "File ignored because no matching configuration was supplied.";
+  else if (dirname(relative(cwd, filePath)).split(sep).includes("node_modules"))
+    message =
+      'File ignored by default because it is located under the node_modules directory. Use ignore pattern "!**/node_modules/" to disable file ignore settings or use "--no-warn-ignored" to suppress this warning.';
+  else
+    message =
+      'File ignored because of a matching ignore pattern. Use "--no-ignore" to disable file ignore settings or use "--no-warn-ignored" to suppress this warning.';
+  const result = {
+    filePath,
+    messages: [
+      { ruleId: null, fatal: false, severity: 1, message, nodeType: null },
+    ],
+    suppressedMessages: [],
+    errorCount: 0,
+    warningCount: 1,
+    fatalErrorCount: 0,
+    fixableErrorCount: 0,
+    fixableWarningCount: 0,
+    usedDeprecatedRules: [],
+  };
+  ignoreResults.add(result);
+  return result;
+}
+
+/** Whether `directory` holds anything but directories, at any depth,
+ * ignores aside: ESLint's `globMatch`, which tells an all-ignored directory
+ * from one with no files. */
+function containsFile(directory) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) return true;
+    if (containsFile(join(directory, entry.name))) return true;
+  }
+  return false;
+}
+
+/**
+ * ESLint's file selection (eslint-helpers.js `findFiles` and the ignore
+ * results of `lintFile`), for paths relative to `cwd`:
+ *
+ * - an existing file is linted when a config applies to it; otherwise,
+ *   with `warnIgnored`, it gets an ignore result (`ignored`);
+ * - a directory yields the lintable files under it, outside ignored
+ *   directories; with `errorOnUnmatchedPattern`, one where no config applies
+ *   to any of them fails with AllFilesIgnoredError when it holds any file,
+ *   or NoFilesFoundError when it holds none;
+ * - a missing path fails with NoFilesFoundError under
+ *   `errorOnUnmatchedPattern`, before any directory is searched.
+ *
+ * `files` are sorted candidates: files found in directories, and explicit
+ * files without `warnIgnored`, are not all configured. The host skips those
+ * (`selectFiles`), so that work is not done serially here. A path
+ * `textOverrides` has text for is a file even when it is not on disk (an
+ * unsaved buffer). Symlinks are not followed: one fails the run. `ignored`
+ * holds the ignore results, in path order.
+ */
+export function findFiles(
+  paths,
+  configs,
+  {
+    cwd = process.cwd(),
+    textOverrides,
+    warnIgnored = true,
+    errorOnUnmatchedPattern = true,
+  } = {},
+) {
+  const explicit = [];
+  const missing = [];
+  // Directories to search with the patterns naming them, the working
+  // directory first as in ESLint, which reports its failures in this order.
+  const searches = new Map([[resolve(cwd), []]]);
+  for (const pattern of paths) {
+    const filePath = resolve(cwd, pattern);
+    if (textOverrides?.has(filePath)) {
+      explicit.push(filePath);
+      continue;
+    }
+    let stat;
+    try {
+      stat = lstatSync(filePath);
+    } catch {
+      missing.push(pattern.replace(/\\/gu, "/"));
+      continue;
+    }
+    if (stat.isSymbolicLink()) throw symlinkError(filePath);
+    if (stat.isFile()) explicit.push(filePath);
+    else if (stat.isDirectory()) {
+      const patterns = searches.get(filePath);
+      if (patterns === undefined)
+        searches.set(filePath, [pattern.replace(/\\/gu, "/")]);
+      else patterns.push(pattern.replace(/\\/gu, "/"));
+    }
+  }
+  if (errorOnUnmatchedPattern && missing.length > 0)
+    throw new NoFilesFoundError(missing[0]);
+
+  const files = new Set();
+  // Whether a config applies to any file found so far in this search; only
+  // looked for until one does, and only to tell an unmatched pattern.
+  let matched;
+  const visit = path => {
+    if (configs.isDirectoryIgnored(path)) return;
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      const child = join(path, entry.name);
+      const stat =
+        entry.isFile() || entry.isDirectory() || entry.isSymbolicLink()
+          ? entry
+          : lstatSync(child);
+      if (stat.isSymbolicLink()) throw symlinkError(child);
+      if (stat.isDirectory()) visit(child);
+      else if (stat.isFile() && LINTABLE_FILE.test(child)) {
+        files.add(child);
+        matched ||= configs.getConfig(child) !== undefined;
+      }
+    }
+  };
+  for (const [directory, patterns] of searches) {
+    if (patterns.length === 0) continue;
+    matched = !errorOnUnmatchedPattern;
+    visit(directory);
+    if (!matched)
+      throw containsFile(directory)
+        ? new AllFilesIgnoredError(patterns[0])
+        : new NoFilesFoundError(patterns[0]);
+  }
+
+  const ignored = new Map();
+  for (const filePath of explicit) {
+    if (!warnIgnored) {
+      if (LINTABLE_FILE.test(filePath)) files.add(filePath);
+    } else if (configs.getConfig(filePath) === undefined) {
+      if (!ignored.has(filePath))
+        ignored.set(
+          filePath,
+          createIgnoreResult(
+            filePath,
+            cwd,
+            configs.getConfigStatus?.(filePath) ?? "unconfigured",
+          ),
+        );
+    } else if (LINTABLE_FILE.test(filePath)) files.add(filePath);
+  }
+  return {
+    files: [...files].sort(),
+    ignored: [...ignored.keys()].sort().map(file => ignored.get(file)),
+  };
+}
+
+/** The configured lintable files under `paths`, for a host run given its
+ * paths directly: as `findFiles`, without ignore results, and with an empty
+ * selection an error unless `allowEmpty`. */
 export function selectFiles(
   paths,
   configs,
   { allowEmpty = false, textOverrides } = {},
 ) {
-  const files = discoverFiles(paths, configs, textOverrides).filter(
-    file => configs.getConfig(file) !== undefined,
-  );
+  const files = findFiles(paths, configs, {
+    textOverrides,
+    warnIgnored: false,
+    errorOnUnmatchedPattern: !allowEmpty,
+  }).files.filter(file => configs.getConfig(file) !== undefined);
   if (!allowEmpty && files.length === 0)
     throw new Error("No configured files selected");
   return files;
@@ -466,7 +645,9 @@ export async function runHost({
   paths,
   nextBatch,
   quiet = false,
+  fixQuiet = quiet,
   requireNative = false,
+  noInlineConfig = false,
   fix = false,
   fixDryRun = false,
   fixType,
@@ -550,12 +731,13 @@ export async function runHost({
       loaded,
       files.map(file => configs.getConfig(file)),
     );
-    const overrides =
-      inlineOverrides ??
-      profile?.phase("Inline configuration", () =>
-        inlineConfigs(files, configs, rules, undefined, sources),
-      ) ??
-      inlineConfigs(files, configs, rules, undefined, sources);
+    const overrides = noInlineConfig
+      ? new Map()
+      : (inlineOverrides ??
+        profile?.phase("Inline configuration", () =>
+          inlineConfigs(files, configs, rules, undefined, sources),
+        ) ??
+        inlineConfigs(files, configs, rules, undefined, sources));
     if (overrides.size > 0)
       configs = {
         getConfig: file => overrides.get(file) ?? baseConfigs.getConfig(file),
@@ -625,7 +807,7 @@ export async function runHost({
   };
   const shouldFix = isFixing
     ? createFixPredicate({
-        quiet,
+        quiet: fixQuiet,
         fixTypes: fixType,
         getRule: id => rules.get(id) ?? lookupRule?.(id),
       })
@@ -634,6 +816,7 @@ export async function runHost({
   // directives applied, messages in ESLint's order. Without directive
   // comments it is built here, sorted as `finalize_file` sorts.
   const finalizeOne = (config, entry) => {
+    if (noInlineConfig) entry.skipComments = true;
     if (entry.messages.length > 1) entry.messages.sort(compareMessages);
     const prefixes = entry.filePath.endsWith(".graphql")
       ? []
@@ -769,12 +952,13 @@ export async function runHost({
         current.text = text;
         current.hasBOM = context.sourceCode.hasBOM === true;
         const prefixes = current.cached.prefixes;
-        current.hasDirectiveComments = textMayHaveDirectives(text, prefixes)
-          ? commentsMayHaveDirectives(
-              context.sourceCode.getAllComments(),
-              prefixes,
-            )
-          : false;
+        current.hasDirectiveComments =
+          !noInlineConfig && textMayHaveDirectives(text, prefixes)
+            ? commentsMayHaveDirectives(
+                context.sourceCode.getAllComments(),
+                prefixes,
+              )
+            : false;
         if (current.cached.handledInlineGlobals)
           applyInlineGlobals(context.sourceCode, current.config);
         current.normalized = true;
@@ -1432,13 +1616,17 @@ export async function runHost({
         text,
         messages,
         usedDeprecatedRules: cached.usedDeprecatedRules,
-        noInlineConfig: cached.noInlineConfig,
+        noInlineConfig: !noInlineConfig && cached.noInlineConfig,
         handledInlineGlobals: cached.handledInlineGlobals,
-        reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-        reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+        reportUnusedDisableDirectives: noInlineConfig
+          ? 0
+          : cached.reportUnusedDisableDirectives,
+        reportUnusedInlineConfigs: noInlineConfig
+          ? 0
+          : cached.reportUnusedInlineConfigs,
         skippedRules: cached.skippedRules,
         directivePrefixes: cached.prefixes,
-        ...(current.hasDirectiveComments === false
+        ...(noInlineConfig || current.hasDirectiveComments === false
           ? { skipComments: true }
           : {}),
       };
@@ -1462,12 +1650,17 @@ export async function runHost({
       text,
       messages,
       usedDeprecatedRules: cached.usedDeprecatedRules,
-      noInlineConfig: cached.noInlineConfig,
+      noInlineConfig: !noInlineConfig && cached.noInlineConfig,
       handledInlineGlobals: cached.handledInlineGlobals,
-      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      reportUnusedDisableDirectives: noInlineConfig
+        ? 0
+        : cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: noInlineConfig
+        ? 0
+        : cached.reportUnusedInlineConfigs,
       skippedRules: cached.skippedRules,
       directivePrefixes: cached.prefixes,
+      ...(noInlineConfig ? { skipComments: true } : {}),
     };
   };
   let graphQLHost;
@@ -1481,15 +1674,21 @@ export async function runHost({
       text,
       messages: lintGraphQL()({ filePath, text, config, rules }),
       usedDeprecatedRules: cached.usedDeprecatedRules,
-      noInlineConfig: cached.noInlineConfig,
-      reportUnusedDisableDirectives: cached.reportUnusedDisableDirectives,
-      reportUnusedInlineConfigs: cached.reportUnusedInlineConfigs,
+      noInlineConfig: !noInlineConfig && cached.noInlineConfig,
+      reportUnusedDisableDirectives: noInlineConfig
+        ? 0
+        : cached.reportUnusedDisableDirectives,
+      reportUnusedInlineConfigs: noInlineConfig
+        ? 0
+        : cached.reportUnusedInlineConfigs,
       skippedRules: cached.skippedRules,
+      ...(noInlineConfig ? { skipComments: true } : {}),
     };
   };
   // Sends a linted entry to finalizing with only the text finalizing reads
   // (src/host.rs): its comments for directives, and `source` when kept.
   const emitLinted = (config, entry) => {
+    if (noInlineConfig) entry.skipComments = true;
     entry.text = entry.skipComments
       ? keepSource && entry.messages.length > 0
         ? entry.text
@@ -1546,7 +1745,11 @@ export async function runHost({
   const configForText = (filePath, text) => {
     const base = baseConfigs.getConfig(filePath);
     let config = base;
-    if (!base.linterOptions?.noInlineConfig && mayHaveInlineConfig(text)) {
+    if (
+      !noInlineConfig &&
+      !base.linterOptions?.noInlineConfig &&
+      mayHaveInlineConfig(text)
+    ) {
       const [source] = scanInlineComments([filePath], sources);
       if (source !== undefined) {
         config = inlineConfigFromSource(source, base, rules) ?? base;

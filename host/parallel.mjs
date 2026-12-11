@@ -22,7 +22,7 @@ import {
 
 import { loadConfig, resolveRules } from "./config.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
-import { checkRequireNative, discoverFiles } from "./engine.mjs";
+import { checkRequireNative, findFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
 import { workerExecArgv } from "./ts-loader.mjs";
 
@@ -144,7 +144,7 @@ function canEagerSpawn() {
 
 // Fast bounded walk (<1ms) to size eager worker spawning before `loadConfig`,
 // stopping as soon as enough candidate files are seen to saturate `limit`.
-function estimateFileCount(paths, limit) {
+function estimateFileCount(paths, limit, basePath) {
   let count = 0;
   const visit = target => {
     if (count >= limit) return;
@@ -176,7 +176,7 @@ function estimateFileCount(paths, limit) {
     }
   };
   for (const path of paths) {
-    visit(resolve(path));
+    visit(resolve(basePath ?? process.cwd(), path));
     if (count >= limit) break;
   }
   return count;
@@ -323,7 +323,9 @@ async function lintFiles(options) {
       configPath: options.configPath,
       paths: options.files,
       quiet: options.quiet,
+      fixQuiet: options.fixQuiet,
       requireNative: options.requireNative,
+      noInlineConfig: options.noInlineConfig,
       fix: options.fix,
       fixDryRun: options.fixDryRun,
       fixType: options.fixType,
@@ -332,7 +334,9 @@ async function lintFiles(options) {
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
       textOverrides: options.textOverrides,
-      allowEmpty: options.allowEmpty,
+      // Discovery's candidates may all lack a config (with
+      // --no-error-on-unmatched-pattern); that run lints nothing.
+      allowEmpty: true,
     });
     return result.alreadyFinalized || result.files.length === 0
       ? result.files
@@ -343,14 +347,18 @@ async function lintFiles(options) {
       configPath: options.configPath,
       paths: options.files,
       quiet: options.quiet,
+      fixQuiet: options.fixQuiet,
       requireNative: options.requireNative,
+      noInlineConfig: options.noInlineConfig,
       loadedConfig: options.loadedConfig,
       inlineOverrides: options.inlineOverrides,
       finalizer,
       keepSource,
       allowMultipleRegistrations: options.allowMultipleRegistrations,
       textOverrides: options.textOverrides,
-      allowEmpty: options.allowEmpty,
+      // Discovery's candidates may all lack a config (with
+      // --no-error-on-unmatched-pattern); that run lints nothing.
+      allowEmpty: true,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -381,7 +389,9 @@ async function lintIntoShared({
   files,
   nextBatch,
   quiet,
+  fixQuiet,
   requireNative,
+  noInlineConfig,
   fix,
   fixDryRun,
   fixType,
@@ -405,7 +415,9 @@ async function lintIntoShared({
     paths: files,
     nextBatch,
     quiet,
+    fixQuiet,
     requireNative,
+    noInlineConfig,
     fix,
     fixDryRun,
     fixType,
@@ -600,7 +612,11 @@ export async function lint({
   basePath,
   paths,
   quiet,
+  fixQuiet = quiet,
   requireNative,
+  warnIgnored = true,
+  errorOnUnmatchedPattern = true,
+  noInlineConfig = false,
   fix = false,
   fixDryRun = false,
   fixType,
@@ -611,7 +627,6 @@ export async function lint({
   keepSource: keepSourceOption,
   allowMultipleRegistrations = false,
   textOverrides,
-  allowEmpty = false,
   onConfig,
 }) {
   const isFixing = Boolean(fix || fixDryRun);
@@ -631,7 +646,7 @@ export async function lint({
     // parallel with the main thread instead of waiting serially behind it.
     const estimateCap = eagerEstimateLimit(concurrency, cpus, maxConcurrency);
     if (estimateCap > 0 && canEagerSpawn()) {
-      const estimated = estimateFileCount(paths, estimateCap);
+      const estimated = estimateFileCount(paths, estimateCap, basePath);
       const eagerWorkers = workerCount(
         estimated,
         concurrency,
@@ -652,7 +667,9 @@ export async function lint({
                 configPath,
                 basePath,
                 quiet,
+                fixQuiet,
                 requireNative,
+                noInlineConfig,
                 fix,
                 fixDryRun,
                 fixType,
@@ -675,11 +692,26 @@ export async function lint({
     onConfig?.(loadedConfig);
     const { configs } = loadedConfig;
     warmRuntime(configs);
-    const discover = () => discoverFiles(paths, configs, textOverrides);
-    const files = profile?.phase("File discovery", discover) ?? discover();
-    if (files.length === 0) {
-      if (allowEmpty) return [];
-      throw new Error("No configured files selected");
+    const discover = () =>
+      findFiles(paths, configs, {
+        cwd: basePath,
+        textOverrides,
+        warnIgnored,
+        errorOnUnmatchedPattern,
+      });
+    const { files, ignored } =
+      profile?.phase("File discovery", discover) ?? discover();
+    if (files.length === 0) return ignored;
+    // Explicit files that are not linted report a warning each (ESLint's
+    // ignore results), sorted in with the linted files' results, so the
+    // report is written from the results rather than by the finalizer.
+    const withIgnored = results =>
+      ignored.length === 0 || results.written === true
+        ? results
+        : [...results, ...ignored].sort(compareUtf16);
+    if (ignored.length > 0 && directOutput !== undefined) {
+      keepSourceOption ??= directOutput.format === "json";
+      directOutput = undefined;
     }
     const workers = workerCount(
       files.length,
@@ -693,23 +725,27 @@ export async function lint({
         item.setOnAbort(undefined);
         item.worker.postMessage({ mode: "cancel" });
       }
-      return await lintFiles({
-        configPath,
-        files,
-        quiet,
-        requireNative,
-        fix,
-        fixDryRun,
-        fixType,
-        directOutput,
-        keepSource: keepSourceOption,
-        allowMultipleRegistrations,
-        textOverrides,
-        allowEmpty,
-        loadedConfig: await (profile?.phaseAsync("Configuration scoping", () =>
-          scopeConfig(loadedConfig, files),
-        ) ?? scopeConfig(loadedConfig, files)),
-      });
+      return withIgnored(
+        await lintFiles({
+          configPath,
+          files,
+          quiet,
+          fixQuiet,
+          requireNative,
+          noInlineConfig,
+          fix,
+          fixDryRun,
+          fixType,
+          directOutput,
+          keepSource: keepSourceOption,
+          allowMultipleRegistrations,
+          textOverrides,
+          loadedConfig: await (profile?.phaseAsync(
+            "Configuration scoping",
+            () => scopeConfig(loadedConfig, files),
+          ) ?? scopeConfig(loadedConfig, files)),
+        }),
+      );
     }
 
     if (workerEnv === undefined) {
@@ -761,7 +797,9 @@ export async function lint({
               configPath,
               basePath,
               quiet,
+              fixQuiet,
               requireNative,
+              noInlineConfig,
               fix,
               fixDryRun,
               fixType,
@@ -798,10 +836,11 @@ export async function lint({
     for (const item of running) item.setOnAbort(abortAll);
 
     const { files: orderedFiles, sizes } = orderBySizeDescending(files);
-    const inlineSources =
-      profile?.phase("Inline configuration", () =>
-        scanInlineComments(orderedFiles, textOverrides),
-      ) ?? scanInlineComments(orderedFiles, textOverrides);
+    const inlineSources = noInlineConfig
+      ? []
+      : (profile?.phase("Inline configuration", () =>
+          scanInlineComments(orderedFiles, textOverrides),
+        ) ?? scanInlineComments(orderedFiles, textOverrides));
 
     // Workers scope their configs while this thread decides what may run
     // natively; they start linting on the second message.
@@ -872,7 +911,9 @@ export async function lint({
             0,
           ),
           quiet,
+          fixQuiet,
           requireNative,
+          noInlineConfig,
           fix,
           fixDryRun,
           fixType,
@@ -897,11 +938,11 @@ export async function lint({
     );
     const allOutcomes = [ownOutcome, ...workerOutcomes];
     const totalSelected = checkStolenOutcomes(allOutcomes, orderedFiles.length);
-    if (totalSelected === 0 && !allowEmpty)
-      throw new Error("No configured files selected");
     if (finalizer !== undefined) {
       const anyIllFormedFix = allOutcomes.some(item => item.hasIllFormedFix);
-      return finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix);
+      return withIgnored(
+        finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix),
+      );
     }
     const results = allOutcomes.flatMap(item => item.results);
     if (
@@ -909,8 +950,7 @@ export async function lint({
       new Set(results.map(result => result.filePath)).size !== totalSelected
     )
       throw new Error("lintrs did not return every input file exactly once");
-    results.sort(compareUtf16);
-    return results;
+    return withIgnored(results.sort(compareUtf16));
   } finally {
     if (cursor !== undefined) Atomics.store(cursor, 1, 1);
     await Promise.all(threads.map(worker => worker.terminate()));
@@ -983,7 +1023,9 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
           workerData.workerIndex,
         ),
         quiet: workerData.quiet,
+        fixQuiet: workerData.fixQuiet,
         requireNative: workerData.requireNative,
+        noInlineConfig: workerData.noInlineConfig,
         fix: workerData.fix,
         fixDryRun: workerData.fixDryRun,
         fixType: workerData.fixType,

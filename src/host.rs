@@ -216,7 +216,7 @@ impl StreamingFinalizer {
                 .with_context(|| format!("failed to write files report {}", path.display()))?;
         }
         if quiet {
-            results.retain(|result| result.error_count > 0);
+            results = results.into_iter().filter_map(error_result).collect();
         }
         let has_errors = results.iter().any(|result| result.error_count > 0);
         if let Some(path) = output_file {
@@ -256,6 +256,22 @@ impl StreamingFinalizer {
             let _ = worker.join();
         }
     }
+}
+
+/// ESLint's `ESLint.getErrorResults` (`--quiet`): each result with only its
+/// error-level messages and suppressed messages, for results that have any.
+fn error_result(mut result: LintResult) -> Option<LintResult> {
+    result.messages.retain(|message| message.severity == 2);
+    if result.messages.is_empty() {
+        return None;
+    }
+    result
+        .suppressed_messages
+        .retain(|message| message.severity == 2);
+    result.error_count = result.messages.len();
+    result.warning_count = 0;
+    result.fixable_warning_count = 0;
+    Some(result)
 }
 
 impl Drop for StreamingFinalizer {
@@ -1059,10 +1075,14 @@ pub struct WorkerOptions<'a> {
     pub default_config: Option<&'a Path>,
     pub max_rss_mb: Option<f64>,
     pub quiet: bool,
+    pub max_warnings: Option<i64>,
     pub fix: bool,
     pub fix_dry_run: bool,
     pub fix_type: &'a [String],
     pub require_native: bool,
+    pub no_warn_ignored: bool,
+    pub no_error_on_unmatched_pattern: bool,
+    pub no_inline_config: bool,
     pub format: &'a str,
     pub concurrency: &'a str,
     pub max_concurrency: Option<usize>,
@@ -1077,10 +1097,14 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
         default_config,
         max_rss_mb,
         quiet,
+        max_warnings,
         fix,
         fix_dry_run,
         fix_type,
         require_native,
+        no_warn_ignored,
+        no_error_on_unmatched_pattern,
+        no_inline_config,
         format,
         concurrency,
         max_concurrency,
@@ -1101,6 +1125,9 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
     if quiet {
         command.arg("--quiet");
     }
+    if let Some(max) = max_warnings {
+        command.arg(flag_value("max-warnings", max.to_string()));
+    }
     if fix {
         command.arg("--fix");
     }
@@ -1112,6 +1139,15 @@ pub fn run_worker(options: &WorkerOptions<'_>) -> anyhow::Result<bool> {
     }
     if require_native {
         command.arg("--require-native");
+    }
+    if no_warn_ignored {
+        command.arg("--no-warn-ignored");
+    }
+    if no_error_on_unmatched_pattern {
+        command.arg("--no-error-on-unmatched-pattern");
+    }
+    if no_inline_config {
+        command.arg("--no-inline-config");
     }
     if format != "unix" {
         command.args(["--format", format]);
@@ -1243,10 +1279,14 @@ pub struct RunOptions<'a> {
     pub config: &'a Path,
     pub paths: &'a [PathBuf],
     pub quiet: bool,
+    pub max_warnings: Option<i64>,
     pub fix: bool,
     pub fix_dry_run: bool,
     pub fix_type: &'a [String],
     pub require_native: bool,
+    pub no_warn_ignored: bool,
+    pub no_error_on_unmatched_pattern: bool,
+    pub no_inline_config: bool,
     pub files_report: Option<&'a Path>,
     pub format: &'a str,
     pub output_file: Option<&'a Path>,
@@ -1260,6 +1300,9 @@ pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
     if options.quiet {
         command.arg("--quiet");
     }
+    if let Some(max) = options.max_warnings {
+        command.arg(flag_value("max-warnings", max.to_string()));
+    }
     if options.fix {
         command.arg("--fix");
     }
@@ -1271,6 +1314,15 @@ pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
     }
     if options.require_native {
         command.arg("--require-native");
+    }
+    if options.no_warn_ignored {
+        command.arg("--no-warn-ignored");
+    }
+    if options.no_error_on_unmatched_pattern {
+        command.arg("--no-error-on-unmatched-pattern");
+    }
+    if options.no_inline_config {
+        command.arg("--no-inline-config");
     }
     if let Some(path) = options.files_report {
         command.arg(flag_value("files-report", path));

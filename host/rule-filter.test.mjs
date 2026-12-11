@@ -27,7 +27,8 @@ for (const relative of [false, true]) {
     );
     f.config = relative ? "tooling/eslint.config.mjs" : config;
     const eslint = new ESLint({ cwd: f.dir, overrideConfigFile: config });
-    const expected = (await eslint.lintFiles([f.file, ...extra.slice(0, 2)]))
+    // fourth.ts, given explicitly but ignored, gets ESLint's ignore result.
+    const expected = (await eslint.lintFiles([f.file, ...extra]))
       .map(({ filePath, messages }) => ({
         filePath,
         rules: messages.map(({ ruleId }) => ruleId),
@@ -35,7 +36,7 @@ for (const relative of [false, true]) {
       .sort((a, b) => a.filePath.localeCompare(b.filePath));
     assert.deepEqual(
       expected.map(({ rules }) => rules),
-      [["no-debugger"], ["no-debugger"], ["no-debugger"]],
+      [[null], ["no-debugger"], ["no-debugger"], ["no-debugger"]],
     );
     for (const concurrency of ["off", "2", "4"]) {
       const result = run(f, ["--concurrency", concurrency, ...extra]);

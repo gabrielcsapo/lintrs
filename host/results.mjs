@@ -22,6 +22,61 @@ export function formatUnix(results) {
   return `${output}\n`;
 }
 
+function isErrorMessage(message) {
+  return message.fatal === true || message.severity === 2;
+}
+
+/** ESLint's `ESLint.getErrorResults`: keeps only error-level messages and
+ * results that still have at least one error. */
+export function getErrorResults(results) {
+  const filtered = [];
+  for (const result of results) {
+    if (result.errorCount === 0) continue;
+    if (
+      result.warningCount === 0 &&
+      (result.suppressedMessages === undefined ||
+        result.suppressedMessages.every(isErrorMessage))
+    ) {
+      filtered.push(result);
+      continue;
+    }
+    const messages = result.messages.filter(isErrorMessage);
+    const suppressedMessages = (result.suppressedMessages ?? []).filter(
+      isErrorMessage,
+    );
+    if (messages.length > 0) {
+      filtered.push({
+        ...result,
+        messages,
+        suppressedMessages,
+        errorCount: messages.length,
+        warningCount: 0,
+        fixableWarningCount: 0,
+      });
+    }
+  }
+  return filtered;
+}
+
+export function evaluateMaxWarnings(results, maxWarnings) {
+  let errorCount = 0;
+  let warningCount = 0;
+  for (const result of results) {
+    errorCount += result.errorCount;
+    warningCount += result.warningCount;
+  }
+  const exceeded =
+    maxWarnings !== undefined && maxWarnings >= 0 && warningCount > maxWarnings;
+  return {
+    hasErrors: errorCount > 0,
+    warningCount,
+    tooManyWarnings: exceeded,
+    resultsMeta: exceeded
+      ? { maxWarningsExceeded: { maxWarnings, foundWarnings: warningCount } }
+      : undefined,
+  };
+}
+
 function toUtf16Fix(fix) {
   return {
     ...fix,

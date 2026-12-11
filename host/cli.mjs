@@ -20,6 +20,7 @@ import { parseArgs } from "node:util";
 import {
   parseConcurrencyArg,
   parseFixTypeArgs,
+  parseMaxWarningsArg,
   parsePositiveInteger,
   validateFixOptions,
 } from "./cli-args.mjs";
@@ -77,7 +78,11 @@ export async function runCli(options) {
   const {
     config,
     quiet = false,
+    maxWarnings: maxWarningsArg,
     requireNative = false,
+    noWarnIgnored = false,
+    noErrorOnUnmatchedPattern = false,
+    noInlineConfig = false,
     fix = false,
     fixDryRun = false,
     fixType: fixTypeArg,
@@ -95,6 +100,7 @@ export async function runCli(options) {
     workerMaxRss,
     paths = [],
   } = options;
+  const maxWarnings = parseMaxWarningsArg(maxWarningsArg);
   const fixType = parseFixTypeArgs(fixTypeArg);
   validateFixOptions({
     fix,
@@ -130,10 +136,14 @@ export async function runCli(options) {
       warmCache ||
       fix ||
       fixDryRun ||
-      fixType !== undefined)
+      fixType !== undefined ||
+      maxWarnings !== undefined ||
+      noWarnIgnored ||
+      noErrorOnUnmatchedPattern ||
+      noInlineConfig)
   )
     throw new Error(
-      "--lsp cannot be combined with file paths, --files-report, --output-file, --print-config, --warm-cache, --fix, --fix-dry-run or --fix-type",
+      "--lsp cannot be combined with file paths, --files-report, --output-file, --print-config, --warm-cache, --fix, --fix-dry-run, --fix-type, --max-warnings, --no-warn-ignored, --no-error-on-unmatched-pattern or --no-inline-config",
     );
   if (
     workerMode &&
@@ -181,7 +191,11 @@ export async function runCli(options) {
         config,
         format,
         quiet,
+        maxWarnings,
         requireNative,
+        noWarnIgnored,
+        noErrorOnUnmatchedPattern,
+        noInlineConfig,
         fix,
         fixDryRun,
         fixType,
@@ -269,6 +283,10 @@ export async function runCli(options) {
     () => import("./parallel.mjs"),
   ) ?? import("./parallel.mjs"));
   const isFixing = fix || fixDryRun;
+  const hasMaxWarningsLimit = maxWarnings !== undefined && maxWarnings >= 0;
+  // As ESLint's CLI: --quiet skips warning-level rules only when no
+  // --max-warnings is given (its default, -1), since a limit counts warnings.
+  const ruleQuiet = quiet && (maxWarnings ?? -1) === -1;
   let loadedConfig;
   const result = await lint({
     configPath: config,
@@ -277,8 +295,12 @@ export async function runCli(options) {
     // default config is ./eslint.config.mjs, so that root is unchanged.
     basePath: cwd,
     paths,
-    quiet,
+    quiet: ruleQuiet,
+    fixQuiet: quiet,
     requireNative,
+    warnIgnored: !noWarnIgnored,
+    errorOnUnmatchedPattern: !noErrorOnUnmatchedPattern,
+    noInlineConfig,
     fix,
     fixDryRun,
     fixType,
@@ -286,7 +308,7 @@ export async function runCli(options) {
     maxConcurrency,
     profiles,
     directOutput:
-      builtinFormat && !isFixing
+      builtinFormat && !isFixing && !hasMaxWarningsLimit
         ? {
             format,
             quiet,
@@ -305,28 +327,47 @@ export async function runCli(options) {
   if (result?.written === true) {
     process.exitCode = result.hasErrors ? 1 : 0;
   } else {
-    let results = result;
+    const results = result;
     if (fix) {
       const { outputFixes } = await import("./fix.mjs");
       outputFixes(results);
     }
-    if (filesReport !== undefined)
+    if (filesReport !== undefined) {
+      // Linted files only: an ignore result's file was not linted.
+      const { isIgnoreResult } = await import("./engine.mjs");
       writeFileSync(
         filesReport,
-        `${JSON.stringify(results.map(item => item.filePath))}\n`,
+        `${JSON.stringify(
+          results
+            .filter(item => !isIgnoreResult(item))
+            .map(item => item.filePath),
+        )}\n`,
       );
-    if (quiet) results = results.filter(item => item.errorCount > 0);
+    }
+    const { evaluateMaxWarnings, getErrorResults } =
+      await import("./results.mjs");
+    const { hasErrors, tooManyWarnings, resultsMeta } = evaluateMaxWarnings(
+      results,
+      maxWarnings,
+    );
+    const resultsToPrint = quiet ? getErrorResults(results) : results;
     const { writeFormattedOutput } =
       formatModule ?? (await import("./format.mjs"));
     await writeFormattedOutput({
-      results,
+      results: resultsToPrint,
       format,
       formatter,
       outputFile,
       cwd,
       loadedConfig,
+      resultsMeta,
     });
-    process.exitCode = results.some(item => item.errorCount > 0) ? 1 : 0;
+    if (!hasErrors && tooManyWarnings) {
+      process.stderr.write(
+        `ESLint found too many warnings (maximum: ${maxWarnings}).\n`,
+      );
+    }
+    process.exitCode = hasErrors || tooManyWarnings ? 1 : 0;
   }
   if (profile !== undefined)
     report(
@@ -377,7 +418,11 @@ export function hostOptions(argv) {
     options: {
       config: { type: "string" },
       quiet: { type: "boolean", default: false },
+      "max-warnings": { type: "string" },
       "require-native": { type: "boolean", default: false },
+      "no-warn-ignored": { type: "boolean", default: false },
+      "no-error-on-unmatched-pattern": { type: "boolean", default: false },
+      "no-inline-config": { type: "boolean", default: false },
       fix: { type: "boolean", default: false },
       "fix-dry-run": { type: "boolean", default: false },
       "fix-type": { type: "string", multiple: true },
@@ -398,7 +443,11 @@ export function hostOptions(argv) {
   return {
     config: values.config,
     quiet: values.quiet,
+    maxWarnings: values["max-warnings"],
     requireNative: values["require-native"],
+    noWarnIgnored: values["no-warn-ignored"],
+    noErrorOnUnmatchedPattern: values["no-error-on-unmatched-pattern"],
+    noInlineConfig: values["no-inline-config"],
     fix: values.fix,
     fixDryRun: values["fix-dry-run"],
     fixType: values["fix-type"],

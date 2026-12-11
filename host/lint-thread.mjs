@@ -148,7 +148,8 @@ syncBuiltinESMExports();
 const { loadConfig, scopeConfigLoads } = await import("./config.mjs");
 const { outputFixes } = await import("./fix.mjs");
 const { lint } = await import("./parallel.mjs");
-const { registeredRuleSlots } = await import("./engine.mjs");
+const { isIgnoreResult, registeredRuleSlots } = await import("./engine.mjs");
+const { evaluateMaxWarnings, getErrorResults } = await import("./results.mjs");
 const {
   assertOutputFilePath,
   isBuiltinFormat,
@@ -216,13 +217,21 @@ async function lintRequest(request) {
   const profile = profiler();
   const profiles = [];
   const started = performance.now();
+  // As ESLint's CLI: --quiet skips warning-level rules only without a
+  // --max-warnings (its default, -1).
+  const ruleQuiet =
+    Boolean(request.quiet) && (request.maxWarnings ?? -1) === -1;
   let loadedConfig;
-  let results = await lint({
+  const results = await lint({
     configPath: request.config,
     basePath: request.cwd,
     paths: request.paths.length === 0 ? ["."] : request.paths,
-    quiet: request.quiet,
+    quiet: ruleQuiet,
+    fixQuiet: request.quiet,
     requireNative: request.requireNative,
+    warnIgnored: !request.noWarnIgnored,
+    errorOnUnmatchedPattern: !request.noErrorOnUnmatchedPattern,
+    noInlineConfig: request.noInlineConfig,
     fix: request.fix,
     fixDryRun: request.fixDryRun,
     fixType: request.fixType,
@@ -243,21 +252,32 @@ async function lintRequest(request) {
   if (request.filesReport !== undefined) {
     writeFileSync(
       resolve(request.cwd, request.filesReport),
-      `${JSON.stringify(results.map(item => item.filePath))}\n`,
+      // Linted files only: an ignore result's file was not linted.
+      `${JSON.stringify(results.filter(item => !isIgnoreResult(item)).map(item => item.filePath))}\n`,
     );
   }
-  if (request.quiet) results = results.filter(item => item.errorCount > 0);
-  await writeFormattedOutput({
+  const { hasErrors, tooManyWarnings, resultsMeta } = evaluateMaxWarnings(
     results,
+    request.maxWarnings,
+  );
+  const resultsToPrint = request.quiet ? getErrorResults(results) : results;
+  await writeFormattedOutput({
+    results: resultsToPrint,
     format: request.format,
     formatter,
     outputFile: request.outputFile,
     cwd: request.cwd,
     loadedConfig,
+    resultsMeta,
   });
+  if (!hasErrors && tooManyWarnings) {
+    process.stderr.write(
+      `ESLint found too many warnings (maximum: ${request.maxWarnings}).\n`,
+    );
+  }
   if (profile !== undefined)
     reportTiming(merge([profile.snapshot(), ...profiles]));
-  return results.some(item => item.errorCount > 0) ? 1 : 0;
+  return hasErrors || tooManyWarnings ? 1 : 0;
 }
 
 /**
@@ -269,7 +289,9 @@ async function lintRequest(request) {
  * configuration, and type information, which other files see too. With
  * `fixDryRun` (or `fix`) and optionally `fixType`, the autofix passes run
  * on that text and each fixed result carries the fixed text as `output`;
- * nothing is written to disk. An ignored path lints to `[]`. The response
+ * nothing is written to disk. A path that is not linted (ignored,
+ * unconfigured or missing) lints to `[]`, without ESLint's ignore warning,
+ * as for `--no-warn-ignored --no-error-on-unmatched-pattern`. The response
  * carries `results`, `rulesMeta` (the `meta` of each rule the results name,
  * as ESLint's formatter context has it, limited to `type`, `fixable`,
  * `hasSuggestions` and `docs.url`/`docs.description`) and exit code 0, or
@@ -302,7 +324,10 @@ async function resultsRequest(request) {
     keepSource: false,
     allowMultipleRegistrations: true,
     textOverrides,
-    allowEmpty: true,
+    // As vscode-eslint lints (`warnIgnored: false`): a path that is not
+    // linted gets no result, and none fails the request.
+    warnIgnored: false,
+    errorOnUnmatchedPattern: false,
     onConfig: loaded => {
       loadedConfig = loaded;
     },

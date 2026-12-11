@@ -405,3 +405,76 @@ test("-o writes a formatter's output as returned, as ESLint's printResults does"
     /\[Error\/no-debugger\]/u,
   );
 });
+
+test("--max-warnings enforces warning thresholds, passes maxWarningsExceeded to formatters, and combines with --quiet and --cache flags as in ESLint", t => {
+  const f = fixture(t, {
+    rules: { "no-console": "warn", "no-debugger": "error" },
+    source: "console.log(1);\nconsole.log(2);\n",
+  });
+
+  // Exceeding --max-warnings 1 with zero errors prints ESLint's message to stderr and exits 1.
+  const exceeded = runLintrs(
+    [
+      "-c",
+      f.config,
+      "-f",
+      "json-with-metadata",
+      "--max-warnings",
+      "1",
+      "--cache",
+      "--cache-location",
+      ".eslintcache",
+      "--cache-strategy",
+      "content",
+      f.file,
+    ],
+    f.dir,
+  );
+  assert.equal(exceeded.status, 1, exceeded.stderr);
+  assert.equal(
+    exceeded.stderr,
+    "ESLint found too many warnings (maximum: 1).\n",
+  );
+  const metadataPayload = JSON.parse(exceeded.stdout);
+  assert.deepEqual(metadataPayload.metadata.maxWarningsExceeded, {
+    maxWarnings: 1,
+    foundWarnings: 2,
+  });
+
+  // Meeting threshold (--max-warnings 2) or --max-warnings -1 exits 0 with no stderr message.
+  for (const limit of ["2", "-1"]) {
+    const within = runLintrs(
+      ["-c", f.config, "-f", "json", "--max-warnings", limit, f.file],
+      f.dir,
+    );
+    assert.equal(within.status, 0, within.stderr);
+    assert.equal(within.stderr, "");
+  }
+
+  // With --quiet --max-warnings 0: warn rules still run for the exit threshold, while stdout omits warning-only files.
+  const quietExceeded = runLintrs(
+    ["-c", f.config, "-f", "json", "--quiet", "--max-warnings", "0", f.file],
+    f.dir,
+  );
+  assert.equal(quietExceeded.status, 1);
+  assert.equal(
+    quietExceeded.stderr,
+    "ESLint found too many warnings (maximum: 0).\n",
+  );
+  assert.deepEqual(JSON.parse(quietExceeded.stdout), []);
+
+  // When an error is also present, ESLint exits 1 without printing the max-warnings message, and --quiet strips warning messages from the error file.
+  const mixedFile = join(f.dir, "mixed.ts");
+  writeFileSync(mixedFile, "debugger;\nconsole.log(1);\n");
+  const mixedQuiet = runLintrs(
+    ["-c", f.config, "-f", "json", "--quiet", "--max-warnings", "0", mixedFile],
+    f.dir,
+  );
+  assert.equal(mixedQuiet.status, 1);
+  assert.equal(mixedQuiet.stderr, "");
+  const [mixedResult] = JSON.parse(mixedQuiet.stdout);
+  assert.equal(mixedResult.errorCount, 1);
+  assert.equal(mixedResult.warningCount, 0);
+  assert.equal(mixedResult.messages.length, 1);
+  assert.equal(mixedResult.messages[0].ruleId, "no-debugger");
+});
