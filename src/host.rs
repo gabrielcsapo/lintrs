@@ -216,7 +216,7 @@ impl StreamingFinalizer {
                 .with_context(|| format!("failed to write files report {}", path.display()))?;
         }
         if quiet {
-            results.retain(|result| result.error_count > 0);
+            results = results.into_iter().filter_map(error_result).collect();
         }
         let has_errors = results.iter().any(|result| result.error_count > 0);
         if let Some(path) = output_file {
@@ -256,6 +256,22 @@ impl StreamingFinalizer {
             let _ = worker.join();
         }
     }
+}
+
+/// ESLint's `ESLint.getErrorResults` (`--quiet`): each result with only its
+/// error-level messages and suppressed messages, for results that have any.
+fn error_result(mut result: LintResult) -> Option<LintResult> {
+    result.messages.retain(|message| message.severity == 2);
+    if result.messages.is_empty() {
+        return None;
+    }
+    result
+        .suppressed_messages
+        .retain(|message| message.severity == 2);
+    result.error_count = result.messages.len();
+    result.warning_count = 0;
+    result.fixable_warning_count = 0;
+    Some(result)
 }
 
 impl Drop for StreamingFinalizer {
