@@ -138,6 +138,7 @@ struct PreparedRule {
 #[cfg(feature = "typed-native")]
 struct PreparedRuleSet {
     rules: Vec<PreparedRule>,
+    listeners: ListenerTable,
 }
 
 /// Every distinct prepared set, with its id by content: hosts register one
@@ -155,51 +156,82 @@ static PREPARED_RULE_SETS: OnceLock<Mutex<PreparedRuleSets>> = OnceLock::new();
 
 #[cfg(feature = "typed-native")]
 const KIND_COUNT: usize = Kind::Count as usize + 1;
-#[cfg(feature = "typed-native")]
-const UNINIT_RANGE: u32 = u32::MAX;
 
 #[cfg(feature = "typed-native")]
 struct ListenerTable {
-    /// Indexed by `kind as usize`: `(start, len)` into `indices`, or
-    /// `(UNINIT_RANGE, 0)` before `listens_to(kind)` has been queried.
-    ranges: [(u32, u32); KIND_COUNT],
-    indices: Vec<u32>,
+    /// Indexed by `kind as usize`: rule indices whose `listens_to(kind)` is
+    /// true, populated once per `(PreparedRuleSet, Kind)` and shared across
+    /// files and worker threads.
+    slots: [OnceLock<Box<[u32]>>; KIND_COUNT],
 }
 
 #[cfg(feature = "typed-native")]
 impl ListenerTable {
     fn new() -> Self {
         Self {
-            ranges: [(UNINIT_RANGE, 0); KIND_COUNT],
-            indices: Vec::with_capacity(64),
+            slots: std::array::from_fn(|_| OnceLock::new()),
         }
     }
 
     #[inline]
-    fn get_or_init(&mut self, kind: Kind, rules: &[Box<dyn Rule>]) -> (usize, usize) {
+    fn get<'a>(&'a self, kind: Kind, rules: &[Box<dyn Rule>]) -> &'a [u32] {
         let k = kind as usize;
         if k < KIND_COUNT {
-            let slot = self.ranges[k];
-            if slot.0 != UNINIT_RANGE {
-                return (slot.0 as usize, slot.1 as usize);
-            }
-            let start = self.indices.len() as u32;
-            for (index, rule) in rules.iter().enumerate() {
-                if rule.listens_to(kind) {
-                    self.indices.push(index as u32);
-                }
-            }
-            let len = self.indices.len() as u32 - start;
-            self.ranges[k] = (start, len);
-            (start as usize, len as usize)
+            self.slots[k].get_or_init(|| {
+                rules
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, rule)| rule.listens_to(kind).then_some(index as u32))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
+            })
         } else {
-            let start = self.indices.len();
-            for (index, rule) in rules.iter().enumerate() {
-                if rule.listens_to(kind) {
-                    self.indices.push(index as u32);
-                }
+            &[]
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "typed-native"), allow(dead_code))]
+struct Utf16Offsets<'a> {
+    text: &'a str,
+    deltas: Option<Vec<(u32, u32)>>,
+}
+
+#[cfg_attr(not(feature = "typed-native"), allow(dead_code))]
+impl<'a> Utf16Offsets<'a> {
+    fn new(text: &'a str) -> Self {
+        let Some(first_non_ascii) = text.as_bytes().iter().position(|&b| b >= 0x80) else {
+            return Self { text, deltas: None };
+        };
+        let mut deltas = Vec::new();
+        let mut cumulative_delta = 0_u32;
+        for (rel_byte, ch) in text[first_non_ascii..].char_indices() {
+            let utf8_len = ch.len_utf8();
+            if utf8_len > 1 {
+                cumulative_delta += (utf8_len - ch.len_utf16()) as u32;
+                let end_byte = (first_non_ascii + rel_byte + utf8_len) as u32;
+                deltas.push((end_byte, cumulative_delta));
             }
-            (start, self.indices.len() - start)
+        }
+        Self {
+            text,
+            deltas: Some(deltas),
+        }
+    }
+
+    #[inline]
+    fn to_utf16(&self, offset: u32) -> u32 {
+        let Some(deltas) = &self.deltas else {
+            return offset;
+        };
+        if !self.text.is_char_boundary(offset as usize) {
+            return offset;
+        }
+        let idx = deltas.partition_point(|&(end_byte, _)| end_byte <= offset);
+        if idx == 0 {
+            offset
+        } else {
+            offset - deltas[idx - 1].1
         }
     }
 }
@@ -261,7 +293,10 @@ unsafe fn prepare_rule_set(
             cache_key,
         });
     }
-    Ok(PreparedRuleSet { rules })
+    Ok(PreparedRuleSet {
+        rules,
+        listeners: ListenerTable::new(),
+    })
 }
 
 #[cfg(feature = "typed-native")]
@@ -302,22 +337,21 @@ unsafe fn execute_prepared(
         rules.push(unsafe { (entry.create)(&entry.options) }?);
     }
     let mut diagnostics = Vec::new();
-    let mut listeners = ListenerTable::new();
+    let listeners = &prepared.listeners;
     let mut times = (PROFILERS.load(Ordering::Acquire) > 0).then(|| vec![(0.0, 0); rules.len()]);
     #[allow(clippy::too_many_arguments)]
     fn visit(
         node: P<Node>,
         rules: &[Box<dyn Rule>],
-        listeners: &mut ListenerTable,
+        listeners: &ListenerTable,
         call: &mut tsrs_api::native_rules::LintrsNativeCall<'_>,
         prepared: &[PreparedRule],
         diagnostics: &mut Vec<Diagnostic>,
         times: &mut Option<Vec<(f64, u64)>>,
     ) {
-        let (start, len) = listeners.get_or_init(node.kind(), rules);
-        let end = start + len;
-        for pos in start..end {
-            let index = listeners.indices[pos] as usize;
+        let active = listeners.get(node.kind(), rules);
+        for &raw_index in active {
+            let index = raw_index as usize;
             let entry = &prepared[index];
             let mut context = RuleContext::new(
                 call.source_file,
@@ -335,8 +369,8 @@ unsafe fn execute_prepared(
             visit(child, rules, listeners, call, prepared, diagnostics, times);
             false
         });
-        for pos in start..end {
-            let index = listeners.indices[pos] as usize;
+        for &raw_index in active {
+            let index = raw_index as usize;
             let entry = &prepared[index];
             let mut context = RuleContext::new(
                 call.source_file,
@@ -369,7 +403,7 @@ unsafe fn execute_prepared(
         visit(
             child,
             &rules,
-            &mut listeners,
+            listeners,
             call,
             &prepared.rules,
             &mut diagnostics,
@@ -392,16 +426,8 @@ unsafe fn execute_prepared(
     }
     // tsrs positions are UTF-8 byte offsets; everything past this boundary
     // (and every other lintrs path) uses UTF-16 code units, so convert here.
-    let text = call.source_file.text();
-    let ascii = text.is_ascii();
-    let utf16 = |offset: u32| -> u32 {
-        if ascii {
-            return offset;
-        }
-        text.get(..offset as usize)
-            .map(|prefix| prefix.chars().map(char::len_utf16).sum::<usize>() as u32)
-            .unwrap_or(offset)
-    };
+    let offsets = Utf16Offsets::new(call.source_file.text());
+    let utf16 = |offset: u32| -> u32 { offsets.to_utf16(offset) };
     Ok(diagnostics
         .into_iter()
         .map(
@@ -542,5 +568,68 @@ mod export_rules_tests {
             let result = unsafe { (entry.create)(&Value::from(42)) };
             assert_eq!(result.err().as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn utf16_offsets_match_char_scan_across_multibyte_and_invalid_boundaries() {
+        let samples = [
+            "",
+            "const ascii = 123;\n",
+            "const accented = 'café naïve'; // — dash 😀 emoji 𝄞 clef\nconst tail = 1;\n",
+            "😀aé—b",
+        ];
+        for text in samples {
+            let offsets = super::Utf16Offsets::new(text);
+            for raw in 0..=(text.len() as u32 + 4) {
+                let expected = text
+                    .get(..raw as usize)
+                    .map(|prefix| prefix.chars().map(char::len_utf16).sum::<usize>() as u32)
+                    .unwrap_or(raw);
+                assert_eq!(offsets.to_utf16(raw), expected, "offset {raw} in {text:?}");
+            }
+        }
+    }
+
+    #[cfg(feature = "typed-native")]
+    #[test]
+    fn listener_table_queries_each_kind_once_across_calls() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use tsrs_ast::{Kind, Node};
+        use tsrs_core::P;
+
+        struct CountingRule {
+            match_kind: Kind,
+            queries: Rc<Cell<usize>>,
+        }
+
+        impl crate::native::Rule for CountingRule {
+            fn listens_to(&self, kind: Kind) -> bool {
+                self.queries.set(self.queries.get() + 1);
+                kind == self.match_kind
+            }
+
+            fn visit(&self, _node: P<Node>, _context: &mut crate::native::RuleContext<'_>) {}
+        }
+
+        let queries = Rc::new(Cell::new(0));
+        let rules: Vec<Box<dyn crate::native::Rule>> = vec![
+            Box::new(CountingRule {
+                match_kind: Kind::Identifier,
+                queries: Rc::clone(&queries),
+            }),
+            Box::new(CountingRule {
+                match_kind: Kind::CallExpression,
+                queries: Rc::clone(&queries),
+            }),
+        ];
+        let table = super::ListenerTable::new();
+        assert_eq!(table.get(Kind::Identifier, &rules), &[0]);
+        assert_eq!(table.get(Kind::CallExpression, &rules), &[1]);
+        assert_eq!(table.get(Kind::BinaryExpression, &rules), &[] as &[u32]);
+        assert_eq!(queries.get(), 6);
+        assert_eq!(table.get(Kind::Identifier, &rules), &[0]);
+        assert_eq!(table.get(Kind::CallExpression, &rules), &[1]);
+        assert_eq!(queries.get(), 6);
     }
 }
