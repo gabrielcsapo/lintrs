@@ -144,3 +144,44 @@ test("later invocations resolve current libraries and failed preparation can ret
   assert.deepEqual(retry(config).libraries, ["/after.so"]);
   assert.equal(attempts, 2);
 });
+
+test("distinct RegExp and BigInt options stay separated in cache and prepareOptions errors name ruleId", () => {
+  const seen = [];
+  const prepare = createNativeRulePreparer(
+    new Map([
+      [
+        "demo/pattern",
+        rule("pattern", options => {
+          if (options.fail) throw new Error("invalid regex");
+          seen.push(options);
+          return {
+            source: options.pattern?.source ?? null,
+            limit:
+              typeof options.limit === "bigint" ? String(options.limit) : null,
+          };
+        }),
+      ],
+    ]),
+    { resolveLibrary: () => "/rules.so" },
+  );
+  const first = prepare({
+    rules: { "demo/pattern": [2, { pattern: /^foo/u, limit: 10n }] },
+  });
+  const second = prepare({
+    rules: { "demo/pattern": [2, { pattern: /^bar/iu, limit: 20n }] },
+  });
+  const repeatFirst = prepare({
+    rules: { "demo/pattern": [1, { pattern: /^foo/u, limit: 10n }] },
+  });
+  assert.equal(seen.length, 2);
+  assert.deepEqual(first.specs[0].options, { source: "^foo", limit: "10" });
+  assert.deepEqual(second.specs[0].options, { source: "^bar", limit: "20" });
+  assert.deepEqual(repeatFirst.specs[0].options, {
+    source: "^foo",
+    limit: "10",
+  });
+  assert.throws(
+    () => prepare({ rules: { "demo/pattern": [2, { fail: true }] } }),
+    /Failed to prepare options for native rule demo\/pattern: invalid regex/u,
+  );
+});
