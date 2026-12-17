@@ -27,6 +27,8 @@ pub struct RuleContext<'a> {
 
 impl RuleContext<'_> {
     pub fn cache<T: Default + Send + 'static>(&self) -> Arc<Mutex<T>>;
+    pub fn node_range(&self, node: P<Node>) -> (u32, u32);
+    pub fn node_text(&self, node: P<Node>) -> &'static str;
     pub fn report(&mut self, target: impl Into<ReportTarget>, message: impl Into<String>);
     pub fn report_at_location(&mut self, location: Location,
                               message: impl Into<String>) -> &mut Diagnostic;
@@ -84,6 +86,27 @@ independent of the diagnostic location.
 `symbol_has_jsdoc_tag(symbol: P<Symbol>, name: &str) -> bool` checks a symbol's
 JSDoc tags using the same symbol documentation lookup as the typed adapter.
 
+### AST, source, and type helpers
+
+- `unparen(node: P<Node>) -> P<Node>` — unwraps `ParenthesizedExpression`
+  wrappers around `node`.
+- `estree_parent(node: P<Node>) -> Option<P<Node>>` — returns the nearest
+  non-`ParenthesizedExpression` ancestor, matching ESTree's `node.parent`.
+- `token_range(node: P<Node>, source_file: P<SourceFile>) -> (u32, u32)` and
+  `context.node_range(node)` — `(start, end)` UTF-8 byte offsets skipping
+  leading trivia.
+- `node_text(node: P<Node>, source_file: P<SourceFile>) -> &'static str` and
+  `context.node_text(node)` — source slice of `node` without leading trivia.
+- `union_parts(ty: P<Type>) -> Vec<P<Type>>` — flattens union types into leaf
+  constituents (or `[ty]` for non-unions).
+- `type_has_flag(ty: P<Type>, flag: TypeFlags) -> bool` — checks `ty` or any
+  union constituent for `flag`.
+- `base_constraint_or_self(checker: &mut Checker, ty: P<Type>) -> P<Type>` —
+  resolves type parameters to their base constraint when present.
+- `is_default_library_symbol(program: &Program, symbol: P<Symbol>) -> bool` —
+  whether any declaration of `symbol` originates in a TypeScript `lib.*.d.ts`
+  file.
+
 `cache` shares state across files for the same library, rule id, options and
 cache type. It is isolated per snapshot, project and checker, cleared when a
 checker is replaced, and released with its snapshot. Use it for symbol or
@@ -100,9 +123,19 @@ pub fn simple<R: Rule + Default + 'static>(
     _options: &Value,
 ) -> Result<Box<dyn Rule>, String>;
 
+pub fn parse_options<T: serde::de::DeserializeOwned + Default>(
+    options: &Value,
+) -> Result<T, String>;
+
+pub fn configured<O, R>(options: &Value) -> Result<Box<dyn Rule>, String>
+where
+    O: serde::de::DeserializeOwned + Default,
+    R: Rule + From<O> + 'static;
+
 lintrs::export_rules! {
     "rule-name" => my_factory,      // fn(&Value) -> Result<Box<dyn Rule>, _>
     "plain-rule" => lintrs::native::simple::<PlainRule>,
+    "configured-rule" => lintrs::native::configured::<RuleOptions, ConfiguredRule>,
 }
 ```
 

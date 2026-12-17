@@ -99,10 +99,10 @@ impl Rule for RenameValue {
         if node.text() != self.target {
             return;
         }
+        let (pos, end) = context.node_range(node);
         let fix = Fix {
-            pos: lintrs::ts::scanner::get_token_pos_of_node(node, context.source_file, false).max(0)
-                as u32,
-            end: node.end().max(0) as u32,
+            pos,
+            end,
             text: self.replacement.clone(),
         };
         context.report_with_fix(
@@ -313,9 +313,63 @@ impl Rule for TaggedReference {
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct HelperProbeOptions {
+    prefix: String,
+}
+
+struct HelperProbe(HelperProbeOptions);
+
+impl From<HelperProbeOptions> for HelperProbe {
+    fn from(options: HelperProbeOptions) -> Self {
+        Self(options)
+    }
+}
+
+impl Rule for HelperProbe {
+    fn listens_to(&self, kind: Kind) -> bool {
+        kind == Kind::CallExpression
+    }
+
+    fn visit(&self, node: P<lintrs::ts::ast::Node>, context: &mut RuleContext<'_>) {
+        let call = node.as_call_expression();
+        let callee = lintrs::native::unparen(call.expression());
+        let parent_kind = lintrs::native::estree_parent(callee).map(|p| p.kind());
+        if parent_kind != Some(Kind::CallExpression) || context.node_text(callee) != "inspect" {
+            return;
+        }
+        let Some(&arg) = call.arguments.nodes().first() else {
+            return;
+        };
+        let unwrapped_arg = lintrs::native::unparen(arg);
+        let raw_ty = context.checker.get_type_at_location(unwrapped_arg);
+        let resolved_ty = lintrs::native::base_constraint_or_self(context.checker, raw_ty);
+        let parts = lintrs::native::union_parts(resolved_ty).len();
+        let has_number =
+            lintrs::native::type_has_flag(resolved_ty, lintrs::ts::checker::TypeFlags::NumberLike);
+        let default_lib = context
+            .checker
+            .get_symbol_at_location_exported(unwrapped_arg)
+            .is_some_and(|sym| lintrs::native::is_default_library_symbol(context.program, sym));
+        context.report(
+            node,
+            format!(
+                "{}text={} parts={} number={} defaultLib={}",
+                self.0.prefix,
+                context.node_text(unwrapped_arg),
+                parts,
+                has_number,
+                default_lib,
+            ),
+        );
+    }
+}
+
 lintrs::export_rules! {
     "tagged-reference" => tagged_reference,
     "banned-names" => banned_names,
+    "helper-probe" => lintrs::native::configured::<HelperProbeOptions, HelperProbe>,
     "utf16-replacement" => lintrs::native::simple::<Utf16Replacement>,
     "explicit-location" => lintrs::native::simple::<ExplicitLocation>,
     "exit-ordering" => lintrs::native::simple::<ExitOrdering>,
