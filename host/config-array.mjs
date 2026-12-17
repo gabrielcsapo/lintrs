@@ -13,6 +13,72 @@ const CONFIG_WITH_STATUS_UNCONFIGURED = Object.freeze({
   status: "unconfigured",
 });
 
+const MATCH_STATUS_EXTERNAL = -1;
+const MATCH_STATUS_IGNORED = -2;
+const MATCH_STATUS_UNCONFIGURED = -3;
+const MATCH_STATUS_UNKNOWN = -4;
+
+const recordedFileMatches = new WeakMap();
+const prematchedFileGroups = new WeakMap();
+
+/**
+ * Exports compact matched-config index groups already computed on `configs`
+ * for `files`, so worker threads with the same scoped `ConfigArray` skip
+ * compiling globs and re-matching files.
+ */
+export function exportMatchedGroups(configs, files) {
+  const recorded = recordedFileMatches.get(configs);
+  if (recorded === undefined || files.length === 0) return undefined;
+  const groups = [];
+  const groupIds = new Map();
+  const groupByFile = new Int32Array(files.length);
+  let hits = 0;
+  for (let i = 0; i < files.length; i++) {
+    const match = recorded.get(files[i]);
+    if (match === undefined) {
+      groupByFile[i] = MATCH_STATUS_UNKNOWN;
+    } else if (typeof match === "number") {
+      groupByFile[i] = match;
+      hits++;
+    } else {
+      const key = match.join(",");
+      let id = groupIds.get(key);
+      if (id === undefined) {
+        id = groups.length;
+        groupIds.set(key, id);
+        groups.push(match);
+      }
+      groupByFile[i] = id;
+      hits++;
+    }
+  }
+  if (hits === 0) return undefined;
+  return { configLength: configs.length, groups, groupByFile };
+}
+
+/**
+ * Attaches pre-matched config index groups exported by `exportMatchedGroups`
+ * to a worker's `configs` instance.
+ */
+export function applyMatchedGroups(configs, files, snapshot) {
+  if (
+    snapshot === undefined ||
+    configs === null ||
+    typeof configs !== "object" ||
+    configs.length !== snapshot.configLength ||
+    files.length !== snapshot.groupByFile.length
+  ) {
+    return;
+  }
+  const byFile = new Map();
+  const { groupByFile } = snapshot;
+  for (let i = 0; i < files.length; i++) {
+    const code = groupByFile[i];
+    if (code !== MATCH_STATUS_UNKNOWN) byFile.set(files[i], code);
+  }
+  prematchedFileGroups.set(configs, { groups: snapshot.groups, byFile });
+}
+
 function internals(eslintRequire) {
   try {
     const { ConfigArray, ConfigArraySymbol } = eslintRequire(
@@ -156,6 +222,8 @@ export function configArrayClass(eslintRequire) {
   function compilePlan(array) {
     const patternIds = new Map();
     const matchers = [];
+    const fnIds = new Map();
+    const fnMatchers = [];
     const intern = (pattern, flipNegate) => {
       const key = flipNegate ? `\0!${pattern}` : pattern;
       let id = patternIds.get(key);
@@ -166,10 +234,19 @@ export function configArrayClass(eslintRequire) {
       }
       return id;
     };
+    const internFn = fn => {
+      let id = fnIds.get(fn);
+      if (id === undefined) {
+        id = fnMatchers.length;
+        fnIds.set(fn, id);
+        fnMatchers.push(fn);
+      }
+      return -id - 1;
+    };
 
     const compileFilePattern = pattern => {
       if (typeof pattern === "string") return intern(pattern, false);
-      if (typeof pattern === "function") return pattern;
+      if (typeof pattern === "function") return internFn(pattern);
       throw new TypeError(`Unexpected matcher type ${pattern}.`);
     };
 
@@ -184,7 +261,7 @@ export function configArrayClass(eslintRequire) {
       const items = [];
       for (const matcher of list) {
         if (typeof matcher === "function") {
-          items.push({ kind: 2, fn: matcher });
+          items.push({ kind: 2, id: -internFn(matcher) - 1 });
         } else if (typeof matcher === "string") {
           if (matcher.startsWith("!")) {
             items.push({ kind: 1, id: intern(matcher, true) });
@@ -281,6 +358,8 @@ export function configArrayClass(eslintRequire) {
       posixFastPrefix,
       matchers,
       memo: new Int8Array(matchers.length),
+      fnMatchers,
+      fnMemo: new Int8Array(fnMatchers.length),
       inCall: false,
       globalIgnores,
       entries,
@@ -317,7 +396,27 @@ export function configArrayClass(eslintRequire) {
     return matchers[id](relPath);
   }
 
-  function evalIgnoreChain(items, filePath, relPath, matchers, memo, initial) {
+  function evalFn(id, filePath, fnMatchers, fnMemo) {
+    if (fnMemo !== null) {
+      const cached = fnMemo[id];
+      if (cached !== -1) return cached === 1;
+      const result = Boolean(fnMatchers[id](filePath));
+      fnMemo[id] = result ? 1 : 0;
+      return result;
+    }
+    return Boolean(fnMatchers[id](filePath));
+  }
+
+  function evalIgnoreChain(
+    items,
+    filePath,
+    relPath,
+    matchers,
+    memo,
+    fnMatchers,
+    fnMemo,
+    initial,
+  ) {
     let ignored = initial;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -325,7 +424,7 @@ export function configArrayClass(eslintRequire) {
         if (item.kind === 0) {
           if (evalPattern(item.id, relPath, matchers, memo)) ignored = true;
         } else if (item.kind === 2) {
-          if (item.fn(filePath)) ignored = true;
+          if (evalFn(item.id, filePath, fnMatchers, fnMemo)) ignored = true;
         }
       } else if (item.kind === 1) {
         if (evalPattern(item.id, relPath, matchers, memo)) ignored = false;
@@ -340,6 +439,7 @@ export function configArrayClass(eslintRequire) {
     relativeFilePath,
     plan,
     memo,
+    fnMemo,
   ) {
     let shouldIgnore = false;
     const trailingSlash = relativeFilePath.endsWith("/");
@@ -362,28 +462,40 @@ export function configArrayClass(eslintRequire) {
         rel,
         plan.matchers,
         blockMemo,
+        plan.fnMatchers,
+        fnMemo,
         shouldIgnore,
       );
     }
     return shouldIgnore;
   }
 
-  function matchesFileList(list, filePath, relPath, matchers, memo) {
+  function matchesFileList(
+    list,
+    filePath,
+    relPath,
+    matchers,
+    memo,
+    fnMatchers,
+    fnMemo,
+  ) {
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
       if (typeof item === "number") {
-        if (evalPattern(item, relPath, matchers, memo)) return true;
-      } else if (typeof item === "function") {
-        if (item(filePath)) return true;
+        const matched =
+          item >= 0
+            ? evalPattern(item, relPath, matchers, memo)
+            : evalFn(-item - 1, filePath, fnMatchers, fnMemo);
+        if (matched) return true;
       } else {
         // AND group
         let all = true;
         for (let j = 0; j < item.length; j++) {
           const part = item[j];
           const matched =
-            typeof part === "number"
+            part >= 0
               ? evalPattern(part, relPath, matchers, memo)
-              : part(filePath);
+              : evalFn(-part - 1, filePath, fnMatchers, fnMemo);
           if (!matched) {
             all = false;
             break;
@@ -454,6 +566,9 @@ export function configArrayClass(eslintRequire) {
           const memo = plan.inCall
             ? new Int8Array(plan.matchers.length).fill(-1)
             : plan.memo.fill(-1);
+          const fnMemo = plan.inCall
+            ? new Int8Array(plan.fnMatchers.length).fill(-1)
+            : plan.fnMemo.fill(-1);
           const wasInCall = plan.inCall;
           plan.inCall = true;
           try {
@@ -463,6 +578,7 @@ export function configArrayClass(eslintRequire) {
               current,
               plan,
               memo,
+              fnMemo,
             );
           } finally {
             plan.inCall = wasInCall;
@@ -475,160 +591,7 @@ export function configArrayClass(eslintRequire) {
       return result;
     }
 
-    getConfigWithStatus(filePath) {
-      if (!canFastMatch || !this[ConfigArraySymbol.isNormalized])
-        return super.getConfigWithStatus(filePath);
-      const cache = this[ConfigArraySymbol.configCache];
-      const hit = cache.get(filePath);
-      if (hit !== undefined) return hit;
-
-      const plan = compiledPlans.get(this) ?? compilePlan(this);
-      const relativeToBaseFilePath = fastRelative(filePath, plan);
-      if (EXTERNAL_PATH_REGEX.test(relativeToBaseFilePath)) {
-        cache.set(filePath, CONFIG_WITH_STATUS_EXTERNAL);
-        return CONFIG_WITH_STATUS_EXTERNAL;
-      }
-
-      if (this.isDirectoryIgnored(path.dirname(filePath))) {
-        cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
-        return CONFIG_WITH_STATUS_IGNORED;
-      }
-
-      const memo = plan.inCall
-        ? new Int8Array(plan.matchers.length).fill(-1)
-        : plan.memo.fill(-1);
-      const wasInCall = plan.inCall;
-      plan.inCall = true;
-      let matchingConfigIndices;
-      let matchFound = false;
-      try {
-        if (
-          plan.globalIgnores.length > 0 &&
-          evalGlobalIgnores(
-            plan.globalIgnores,
-            filePath,
-            relativeToBaseFilePath,
-            plan,
-            memo,
-          )
-        ) {
-          cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
-          return CONFIG_WITH_STATUS_IGNORED;
-        }
-
-        matchingConfigIndices = [];
-        const entries = plan.entries;
-        const matchers = plan.matchers;
-        for (let index = 0; index < entries.length; index++) {
-          const entry = entries[index];
-          if (entry.isGlobalIgnore) continue;
-          let rel = relativeToBaseFilePath;
-          let entryMemo = memo;
-          if (entry.basePath !== undefined) {
-            rel = toRelativePath(
-              path.resolve(plan.namespacedBasePath, filePath),
-              entry.basePath,
-            );
-            if (EXTERNAL_PATH_REGEX.test(rel)) continue;
-            entryMemo = null;
-          }
-
-          if (!entry.hasFiles) {
-            if (
-              entry.ignores === null ||
-              !evalIgnoreChain(
-                entry.ignores,
-                filePath,
-                rel,
-                matchers,
-                entryMemo,
-                false,
-              )
-            ) {
-              matchingConfigIndices.push(index);
-            }
-            continue;
-          }
-
-          if (entry.universal !== null) {
-            if (
-              entry.nonUniversal !== null &&
-              matchesFileList(
-                entry.nonUniversal,
-                filePath,
-                rel,
-                matchers,
-                entryMemo,
-              ) &&
-              (entry.ignores === null ||
-                !evalIgnoreChain(
-                  entry.ignores,
-                  filePath,
-                  rel,
-                  matchers,
-                  entryMemo,
-                  false,
-                ))
-            ) {
-              matchingConfigIndices.push(index);
-              matchFound = true;
-              continue;
-            }
-            if (
-              matchesFileList(
-                entry.universal,
-                filePath,
-                rel,
-                matchers,
-                entryMemo,
-              ) &&
-              (entry.ignores === null ||
-                !evalIgnoreChain(
-                  entry.ignores,
-                  filePath,
-                  rel,
-                  matchers,
-                  entryMemo,
-                  false,
-                ))
-            ) {
-              matchingConfigIndices.push(index);
-            }
-            continue;
-          }
-
-          if (
-            entry.nonUniversal !== null &&
-            matchesFileList(
-              entry.nonUniversal,
-              filePath,
-              rel,
-              matchers,
-              entryMemo,
-            ) &&
-            (entry.ignores === null ||
-              !evalIgnoreChain(
-                entry.ignores,
-                filePath,
-                rel,
-                matchers,
-                entryMemo,
-                false,
-              ))
-          ) {
-            matchingConfigIndices.push(index);
-            matchFound = true;
-          }
-        }
-      } finally {
-        plan.inCall = wasInCall;
-      }
-
-      if (!matchFound) {
-        cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
-        return CONFIG_WITH_STATUS_UNCONFIGURED;
-      }
-
+    #mergeAndFinalize(filePath, matchingConfigIndices, cache) {
       const indicesKey = matchingConfigIndices.join(",");
       let configWithStatus = cache.get(indicesKey);
       if (configWithStatus !== undefined) {
@@ -656,6 +619,217 @@ export function configArrayClass(eslintRequire) {
       cache.set(filePath, configWithStatus);
       cache.set(indicesKey, configWithStatus);
       return configWithStatus;
+    }
+
+    getConfigWithStatus(filePath) {
+      if (!canFastMatch || !this[ConfigArraySymbol.isNormalized])
+        return super.getConfigWithStatus(filePath);
+      const cache = this[ConfigArraySymbol.configCache];
+      const hit = cache.get(filePath);
+      if (hit !== undefined) return hit;
+
+      const prematched = prematchedFileGroups.get(this);
+      if (prematched !== undefined) {
+        const groupCode = prematched.byFile.get(filePath);
+        if (groupCode !== undefined) {
+          if (groupCode === MATCH_STATUS_EXTERNAL) {
+            cache.set(filePath, CONFIG_WITH_STATUS_EXTERNAL);
+            return CONFIG_WITH_STATUS_EXTERNAL;
+          }
+          if (groupCode === MATCH_STATUS_IGNORED) {
+            cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
+            return CONFIG_WITH_STATUS_IGNORED;
+          }
+          if (groupCode === MATCH_STATUS_UNCONFIGURED) {
+            cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
+            return CONFIG_WITH_STATUS_UNCONFIGURED;
+          }
+          return this.#mergeAndFinalize(
+            filePath,
+            prematched.groups[groupCode],
+            cache,
+          );
+        }
+      }
+
+      let recorded = recordedFileMatches.get(this);
+      if (recorded === undefined) {
+        recorded = new Map();
+        recordedFileMatches.set(this, recorded);
+      }
+
+      const plan = compiledPlans.get(this) ?? compilePlan(this);
+      const relativeToBaseFilePath = fastRelative(filePath, plan);
+      if (EXTERNAL_PATH_REGEX.test(relativeToBaseFilePath)) {
+        recorded.set(filePath, MATCH_STATUS_EXTERNAL);
+        cache.set(filePath, CONFIG_WITH_STATUS_EXTERNAL);
+        return CONFIG_WITH_STATUS_EXTERNAL;
+      }
+
+      if (this.isDirectoryIgnored(path.dirname(filePath))) {
+        recorded.set(filePath, MATCH_STATUS_IGNORED);
+        cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
+        return CONFIG_WITH_STATUS_IGNORED;
+      }
+
+      const memo = plan.inCall
+        ? new Int8Array(plan.matchers.length).fill(-1)
+        : plan.memo.fill(-1);
+      const fnMemo = plan.inCall
+        ? new Int8Array(plan.fnMatchers.length).fill(-1)
+        : plan.fnMemo.fill(-1);
+      const wasInCall = plan.inCall;
+      plan.inCall = true;
+      let matchingConfigIndices;
+      let matchFound = false;
+      try {
+        if (
+          plan.globalIgnores.length > 0 &&
+          evalGlobalIgnores(
+            plan.globalIgnores,
+            filePath,
+            relativeToBaseFilePath,
+            plan,
+            memo,
+            fnMemo,
+          )
+        ) {
+          recorded.set(filePath, MATCH_STATUS_IGNORED);
+          cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
+          return CONFIG_WITH_STATUS_IGNORED;
+        }
+
+        matchingConfigIndices = [];
+        const entries = plan.entries;
+        const matchers = plan.matchers;
+        const fnMatchers = plan.fnMatchers;
+        for (let index = 0; index < entries.length; index++) {
+          const entry = entries[index];
+          if (entry.isGlobalIgnore) continue;
+          let rel = relativeToBaseFilePath;
+          let entryMemo = memo;
+          if (entry.basePath !== undefined) {
+            rel = toRelativePath(
+              path.resolve(plan.namespacedBasePath, filePath),
+              entry.basePath,
+            );
+            if (EXTERNAL_PATH_REGEX.test(rel)) continue;
+            entryMemo = null;
+          }
+
+          if (!entry.hasFiles) {
+            if (
+              entry.ignores === null ||
+              !evalIgnoreChain(
+                entry.ignores,
+                filePath,
+                rel,
+                matchers,
+                entryMemo,
+                fnMatchers,
+                fnMemo,
+                false,
+              )
+            ) {
+              matchingConfigIndices.push(index);
+            }
+            continue;
+          }
+
+          if (entry.universal !== null) {
+            if (
+              entry.nonUniversal !== null &&
+              matchesFileList(
+                entry.nonUniversal,
+                filePath,
+                rel,
+                matchers,
+                entryMemo,
+                fnMatchers,
+                fnMemo,
+              ) &&
+              (entry.ignores === null ||
+                !evalIgnoreChain(
+                  entry.ignores,
+                  filePath,
+                  rel,
+                  matchers,
+                  entryMemo,
+                  fnMatchers,
+                  fnMemo,
+                  false,
+                ))
+            ) {
+              matchingConfigIndices.push(index);
+              matchFound = true;
+              continue;
+            }
+            if (
+              matchesFileList(
+                entry.universal,
+                filePath,
+                rel,
+                matchers,
+                entryMemo,
+                fnMatchers,
+                fnMemo,
+              ) &&
+              (entry.ignores === null ||
+                !evalIgnoreChain(
+                  entry.ignores,
+                  filePath,
+                  rel,
+                  matchers,
+                  entryMemo,
+                  fnMatchers,
+                  fnMemo,
+                  false,
+                ))
+            ) {
+              matchingConfigIndices.push(index);
+            }
+            continue;
+          }
+
+          if (
+            entry.nonUniversal !== null &&
+            matchesFileList(
+              entry.nonUniversal,
+              filePath,
+              rel,
+              matchers,
+              entryMemo,
+              fnMatchers,
+              fnMemo,
+            ) &&
+            (entry.ignores === null ||
+              !evalIgnoreChain(
+                entry.ignores,
+                filePath,
+                rel,
+                matchers,
+                entryMemo,
+                fnMatchers,
+                fnMemo,
+                false,
+              ))
+          ) {
+            matchingConfigIndices.push(index);
+            matchFound = true;
+          }
+        }
+      } finally {
+        plan.inCall = wasInCall;
+      }
+
+      if (!matchFound) {
+        recorded.set(filePath, MATCH_STATUS_UNCONFIGURED);
+        cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
+        return CONFIG_WITH_STATUS_UNCONFIGURED;
+      }
+
+      recorded.set(filePath, matchingConfigIndices);
+      return this.#mergeAndFinalize(filePath, matchingConfigIndices, cache);
     }
   };
 }
