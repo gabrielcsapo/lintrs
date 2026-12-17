@@ -21,6 +21,7 @@ import {
 } from "node:worker_threads";
 
 import { loadConfig, resolveRules } from "./config.mjs";
+import { applyMatchedGroups, exportMatchedGroups } from "./config-array.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { checkRequireNative, findFiles } from "./engine.mjs";
 import { profiler } from "./profile.mjs";
@@ -895,8 +896,16 @@ export async function lint({
         remaining[index] = counts.get(keys[index]);
       sharedProjects = { keys, buffer };
     }
+    const prematchedGroups = exportMatchedGroups(
+      scopedConfig.configs,
+      orderedFiles,
+    );
     for (const item of running)
-      item.worker.postMessage({ sharedProjects, resolvedNativeLibraries });
+      item.worker.postMessage({
+        sharedProjects,
+        resolvedNativeLibraries,
+        prematchedGroups,
+      });
 
     let ownOutcome;
     try {
@@ -1007,7 +1016,9 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         "Configuration scoping",
         () => scopeConfig(loaded, files),
       ) ?? scopeConfig(loaded, files));
-      const { sharedProjects, resolvedNativeLibraries } = await startPromise;
+      const { sharedProjects, resolvedNativeLibraries, prematchedGroups } =
+        await startPromise;
+      applyMatchedGroups(scopedConfig.configs, files, prematchedGroups);
       attachedFinalizer = attachStreamingFinalizer(work.finalizerToken);
       if (work.finalizerToken !== undefined && attachedFinalizer === undefined)
         throw new Error(

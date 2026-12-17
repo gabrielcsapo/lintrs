@@ -3,7 +3,11 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { test } from "node:test";
 
-import { configArrayClass } from "./config-array.mjs";
+import {
+  applyMatchedGroups,
+  configArrayClass,
+  exportMatchedGroups,
+} from "./config-array.mjs";
 import { scopeConfig } from "./config-scope.mjs";
 
 const require = createRequire(import.meta.url);
@@ -343,4 +347,108 @@ test("comment patterns and ${...} stay literal, as in minimatch", async () => {
         `scoped ${JSON.stringify(entries)} ${name}`,
       );
   }
+});
+
+test("repeated function matchers are evaluated at most once per file", async () => {
+  let fileMatcherCalls = 0;
+  let ignoreMatcherCalls = 0;
+  const isTsx = target => {
+    fileMatcherCalls++;
+    return target.endsWith(".tsx");
+  };
+  const isHidden = target => {
+    ignoreMatcherCalls++;
+    return target.includes(".hidden");
+  };
+
+  const entries = [
+    { ignores: [isHidden] },
+    { files: [isTsx, "**/*.ts"], rules: { "no-debugger": "warn" } },
+    { files: [[isTsx, "src/**"]], rules: { "no-console": "error" } },
+    { files: [isTsx], ignores: [isHidden], settings: { matched: true } },
+  ];
+
+  const stock = await configs(FlatConfigArray, entries);
+  const expectedTsx = stock.getConfigWithStatus(file("src/App.tsx"));
+  const expectedHidden = stock.getConfigWithStatus(file("src/.hidden.tsx"));
+  fileMatcherCalls = 0;
+  ignoreMatcherCalls = 0;
+
+  const fast = await configs(OptimizedConfigArray, entries);
+  const tsxStatus = fast.getConfigWithStatus(file("src/App.tsx"));
+  // `isTsx` appears in 3 config entries and evaluates once; `isHidden` runs
+  // once for `src/` directory ignore and once for `src/App.tsx` across 2 entries.
+  assert.equal(fileMatcherCalls, 1);
+  assert.equal(ignoreMatcherCalls, 2);
+  assert.deepEqual(tsxStatus, expectedTsx);
+
+  const hiddenStatus = fast.getConfigWithStatus(file("src/.hidden.tsx"));
+  assert.equal(fileMatcherCalls, 1);
+  assert.equal(ignoreMatcherCalls, 3);
+  assert.deepEqual(hiddenStatus, expectedHidden);
+});
+
+test("exportMatchedGroups lets worker configs skip glob and function re-matching", async () => {
+  let workerFnCalls = 0;
+  const makeEntries = onCall => [
+    { ignores: ["ignored/**"] },
+    {
+      files: [
+        target => {
+          onCall?.();
+          return target.endsWith(".js");
+        },
+      ],
+      rules: { "no-debugger": "warn" },
+    },
+    { files: ["special/**"], rules: { "no-console": "error" } },
+  ];
+
+  const mainConfigs = await configs(OptimizedConfigArray, makeEntries());
+  const files = [
+    file("a.js"),
+    file("special/a.js"),
+    file("ignored/a.js"),
+    file("unconfigured.ts"),
+    resolve("/tmp/outside-project/a.js"),
+  ];
+
+  // Match all except one file on the main thread to exercise partial snapshots too.
+  for (const target of files.slice(0, -1)) {
+    mainConfigs.getConfigWithStatus(target);
+  }
+  const allTargets = [...files, file("special/unseen.js")];
+  for (const target of files) {
+    mainConfigs.getConfigWithStatus(target);
+  }
+  const snapshot = exportMatchedGroups(mainConfigs, allTargets);
+  assert.ok(snapshot !== undefined);
+
+  const workerConfigs = await configs(
+    OptimizedConfigArray,
+    makeEntries(() => {
+      workerFnCalls++;
+    }),
+  );
+  // Clone via structuredClone to match worker postMessage semantics.
+  applyMatchedGroups(workerConfigs, allTargets, structuredClone(snapshot));
+
+  for (const target of files) {
+    assert.deepEqual(
+      workerConfigs.getConfigWithStatus(target),
+      mainConfigs.getConfigWithStatus(target),
+    );
+  }
+  assert.equal(
+    workerFnCalls,
+    0,
+    "pre-matched files should not invoke worker matchers",
+  );
+
+  // An unseen file falls back cleanly to normal matching.
+  assert.deepEqual(
+    workerConfigs.getConfigWithStatus(file("special/unseen.js")),
+    mainConfigs.getConfigWithStatus(file("special/unseen.js")),
+  );
+  assert.equal(workerFnCalls, 1);
 });
