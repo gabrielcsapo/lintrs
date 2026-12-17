@@ -1569,3 +1569,37 @@ export default [{files:["*.ts"],plugins:{demo},languageOptions:{parserOptions:{p
     }
   },
 );
+
+test(
+  "native helper primitives unwrap parens, constraints, unions, default-lib symbols and configured options",
+  { skip: skipNative },
+  t => {
+    const { dir, cache } = project(t, {
+      files: {
+        "case.ts": `declare function inspect(value: unknown): void;
+export function sample<T extends string | number>(param: T) {
+  ((inspect))(((param)));
+  ((inspect))(Promise);
+}
+`,
+      },
+      config: ({ crateDir }) => `
+import {nativePlugin} from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
+export default [{
+  files:['**/*.ts'],
+  plugins:{demo:nativePlugin({name:'demo',rules:['helper-probe'],crate:${JSON.stringify(crateDir)}})},
+  languageOptions:{parserOptions:{projectService:true}},
+  rules:{'demo/helper-probe':['error',{prefix:'probe: '}]}
+}];`,
+    });
+    const result = run(dir, cache, ["-f", "json", "case.ts"]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(
+      JSON.parse(result.stdout)[0].messages.map(message => message.message),
+      [
+        "probe: text=param parts=2 number=true defaultLib=false",
+        "probe: text=Promise parts=1 number=false defaultLib=true",
+      ],
+    );
+  },
+);

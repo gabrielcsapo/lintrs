@@ -14,7 +14,7 @@
 pub use serde;
 pub use serde_json::{self, Value};
 use tsrs_ast::{Kind, Node, NodeFlags, SourceFile, Symbol};
-use tsrs_checker::Checker;
+use tsrs_checker::{Checker, Type, TypeFlags};
 use tsrs_compiler::Program;
 use tsrs_core::P;
 
@@ -68,6 +68,105 @@ fn declaration_jsdoc_tags(node: P<Node>) -> &'static [P<Node>] {
         current = tsrs_ast::get_next_jsdoc_comment_location(node);
     }
     &[]
+}
+
+/// Unwraps `ParenthesizedExpression` wrappers around `node`, matching ESTree's
+/// default parenthesization-transparent expression hierarchy.
+#[inline]
+pub fn unparen(mut node: P<Node>) -> P<Node> {
+    while node.kind() == Kind::ParenthesizedExpression {
+        node = node.as_parenthesized_expression().expression();
+    }
+    node
+}
+
+/// Returns `node`'s nearest non-`ParenthesizedExpression` ancestor, matching
+/// ESTree's `node.parent`.
+#[inline]
+pub fn estree_parent(node: P<Node>) -> Option<P<Node>> {
+    let mut parent = node.parent();
+    while let Some(current) = parent {
+        if current.kind() != Kind::ParenthesizedExpression {
+            return Some(current);
+        }
+        parent = current.parent();
+    }
+    None
+}
+
+/// Returns `(start, end)` UTF-8 byte offsets of `node` in `source_file`,
+/// skipping leading trivia so `start` aligns with ESLint's token start.
+#[inline]
+pub fn token_range(node: P<Node>, source_file: P<SourceFile>) -> (u32, u32) {
+    let pos = tsrs_scanner::get_token_pos_of_node(node, source_file, false);
+    (pos.max(0) as u32, node.end().max(0) as u32)
+}
+
+/// Returns `node`'s source slice in `source_file` without leading trivia.
+#[inline]
+pub fn node_text(node: P<Node>, source_file: P<SourceFile>) -> &'static str {
+    let (start, end) = token_range(node, source_file);
+    source_file
+        .text()
+        .get(start as usize..end as usize)
+        .unwrap_or("")
+}
+
+/// Flattens `ty` into its leaf union constituents (or `[ty]` when `ty` is not a
+/// union type).
+pub fn union_parts(ty: P<Type>) -> Vec<P<Type>> {
+    if !ty.flags().intersects(TypeFlags::Union) {
+        return vec![ty];
+    }
+    let mut out = Vec::new();
+    fn collect(current: P<Type>, out: &mut Vec<P<Type>>) {
+        if current.flags().intersects(TypeFlags::Union) {
+            for &part in current.types() {
+                collect(part, out);
+            }
+        } else {
+            out.push(current);
+        }
+    }
+    collect(ty, &mut out);
+    out
+}
+
+/// Whether `ty` (or any constituent when `ty` is a union) intersects `flag`.
+pub fn type_has_flag(ty: P<Type>, flag: TypeFlags) -> bool {
+    if ty.flags().intersects(flag) {
+        return true;
+    }
+    if ty.flags().intersects(TypeFlags::Union) {
+        return ty
+            .types()
+            .iter()
+            .copied()
+            .any(|part| type_has_flag(part, flag));
+    }
+    false
+}
+
+/// Resolves a type parameter to its base constraint when present, otherwise
+/// returns `ty` unchanged.
+#[inline]
+pub fn base_constraint_or_self(checker: &mut Checker, ty: P<Type>) -> P<Type> {
+    if ty.flags().intersects(TypeFlags::TypeParameter) {
+        checker
+            .get_base_constraint_of_type_exported(ty)
+            .unwrap_or(ty)
+    } else {
+        ty
+    }
+}
+
+/// Whether `symbol` has at least one declaration in a TypeScript default
+/// library file (`lib.*.d.ts`).
+pub fn is_default_library_symbol(program: &Program, symbol: P<Symbol>) -> bool {
+    symbol.declarations().iter().any(|&decl| {
+        tsrs_ast::get_source_file_of_node(decl)
+            .is_some_and(|sf| program.is_source_file_default_library(sf.path()))
+    })
 }
 
 /// tsrs types re-exported so rule libraries name them through this crate.
@@ -298,14 +397,21 @@ impl<'a> RuleContext<'a> {
         });
     }
 
+    /// Returns `(start, end)` UTF-8 byte offsets of `node` without leading trivia.
+    #[inline]
+    pub fn node_range(&self, node: P<Node>) -> (u32, u32) {
+        token_range(node, self.source_file)
+    }
+
+    /// Returns `node`'s source slice without leading trivia.
+    #[inline]
+    pub fn node_text(&self, node: P<Node>) -> &'static str {
+        node_text(node, self.source_file)
+    }
+
     fn range(&self, target: impl Into<ReportTarget>) -> (u32, u32) {
         match target.into() {
-            ReportTarget::Node(node) => {
-                // Skip leading trivia so columns match ESLint's node-start
-                // convention (tsrs `pos` includes preceding whitespace/comments).
-                let pos = tsrs_scanner::get_token_pos_of_node(node, self.source_file, false);
-                (pos.max(0) as u32, node.end().max(0) as u32)
-            }
+            ReportTarget::Node(node) => token_range(node, self.source_file),
             ReportTarget::Range { pos, end } => (pos, end),
         }
     }
@@ -332,6 +438,32 @@ pub struct RulesBundle {
 /// Constructor for option-less rules: `export_rules!("id" => simple::<R>)`.
 pub fn simple<R: Rule + Default + 'static>(_options: &Value) -> Result<Box<dyn Rule>, String> {
     Ok(Box::new(R::default()))
+}
+
+/// Deserializes ESLint rule options into `T`, returning `T::default()` when no
+/// option was supplied (`null` or `[]`) and unwrapping a single-element option
+/// tuple (`[opts]`) when `T` deserializes from that inner value.
+pub fn parse_options<T: serde::de::DeserializeOwned + Default>(
+    options: &Value,
+) -> Result<T, String> {
+    match options {
+        Value::Null => Ok(T::default()),
+        Value::Array(items) if items.is_empty() => Ok(T::default()),
+        Value::Array(items) if items.len() == 1 => serde_json::from_value(items[0].clone())
+            .or_else(|_| serde_json::from_value(options.clone()))
+            .map_err(|error| error.to_string()),
+        _ => serde_json::from_value(options.clone()).map_err(|error| error.to_string()),
+    }
+}
+
+/// Constructor for rules whose options deserialize with `serde` into `O`:
+/// `export_rules!("id" => configured::<MyOptions, MyRule>)`.
+pub fn configured<O, R>(options: &Value) -> Result<Box<dyn Rule>, String>
+where
+    O: serde::de::DeserializeOwned + Default,
+    R: Rule + From<O> + 'static,
+{
+    parse_options::<O>(options).map(|parsed| Box::new(R::from(parsed)) as Box<dyn Rule>)
 }
 
 #[macro_export]
@@ -370,3 +502,69 @@ macro_rules! export_rules {
 }
 
 pub use crate::export_rules;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct SampleOptions {
+        allow: bool,
+        names: Vec<String>,
+    }
+
+    struct SampleRule(SampleOptions);
+
+    impl From<SampleOptions> for SampleRule {
+        fn from(options: SampleOptions) -> Self {
+            Self(options)
+        }
+    }
+
+    impl Rule for SampleRule {
+        fn listens_to(&self, _kind: Kind) -> bool {
+            self.0.allow
+        }
+        fn visit(&self, _node: P<Node>, _context: &mut RuleContext<'_>) {}
+    }
+
+    #[test]
+    fn parse_options_and_configured_support_empty_object_and_single_item_tuple_forms() {
+        assert_eq!(
+            parse_options::<SampleOptions>(&Value::Null).unwrap(),
+            SampleOptions::default()
+        );
+        assert_eq!(
+            parse_options::<SampleOptions>(&serde_json::json!([])).unwrap(),
+            SampleOptions::default()
+        );
+        assert_eq!(
+            parse_options::<SampleOptions>(&serde_json::json!({"allow": true, "names": ["a"]}))
+                .unwrap(),
+            SampleOptions {
+                allow: true,
+                names: vec!["a".into()],
+            }
+        );
+        assert_eq!(
+            parse_options::<SampleOptions>(&serde_json::json!([{"allow": true, "names": ["b"]}]))
+                .unwrap(),
+            SampleOptions {
+                allow: true,
+                names: vec!["b".into()],
+            }
+        );
+        assert_eq!(
+            parse_options::<Vec<String>>(&serde_json::json!(["only"])).unwrap(),
+            vec!["only".to_string()]
+        );
+        assert!(parse_options::<SampleOptions>(&serde_json::json!({"unknown": 1})).is_err());
+
+        let default_rule = configured::<SampleOptions, SampleRule>(&serde_json::json!([])).unwrap();
+        assert!(!default_rule.listens_to(Kind::Identifier));
+        let enabled_rule =
+            configured::<SampleOptions, SampleRule>(&serde_json::json!([{"allow": true}])).unwrap();
+        assert!(enabled_rule.listens_to(Kind::Identifier));
+    }
+}
