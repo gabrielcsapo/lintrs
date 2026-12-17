@@ -124,3 +124,31 @@ test(
     );
   },
 );
+
+test(
+  "hostCommand resolves the in-process binding when LINTRS_BINARY and LINTRS_IN_PROCESS_BINDING are unset",
+  { skip: bindingPath === undefined },
+  async () => {
+    const { spawnSync } = await import("node:child_process");
+    const { dirname } = await import("node:path");
+    const env = {
+      ...process.env,
+      LINTRS_NATIVE_HOME: dirname(dirname(bindingPath)),
+    };
+    delete env.LINTRS_BINARY;
+    delete env.LINTRS_IN_PROCESS_BINDING;
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { hostCommand } from "./host/host-command.mjs";
+const out = JSON.parse(hostCommand("directive-rule-ids", JSON.stringify({ filePath: "sample.js", text: "// eslint-disable-next-line no-debugger\\n" })));
+process.stdout.write(JSON.stringify(out));`,
+      ],
+      { cwd: join(import.meta.dirname, ".."), env, encoding: "utf8" },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), ["no-debugger"]);
+  },
+);

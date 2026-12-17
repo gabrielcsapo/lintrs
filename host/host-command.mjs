@@ -12,6 +12,8 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { isAbsolute } from "node:path";
 
+import { pinNativeBinding } from "./native/home.mjs";
+
 // The binary prints failures with these prefixes; keep them in process.
 const prefixes = {
   "finalize-host": "lintrs",
@@ -44,9 +46,16 @@ export function useEngineBinding(binding) {
 function inProcess() {
   const binding = inProcessBinding();
   if (typeof binding?.hostCommand === "function") return binding.hostCommand;
-  return typeof engineBinding?.hostCommand === "function"
-    ? engineBinding.hostCommand
-    : undefined;
+  if (typeof engineBinding?.hostCommand === "function")
+    return engineBinding.hostCommand;
+  if (process.env.LINTRS_BINARY === undefined) {
+    const fallback = pinNativeBinding();
+    if (typeof fallback?.hostCommand === "function") {
+      engineBinding = fallback;
+      return fallback.hostCommand;
+    }
+  }
+  return undefined;
 }
 
 /** Runs helper `mode` on `input` (a JSON string); returns its JSON output. */

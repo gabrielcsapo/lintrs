@@ -1,5 +1,17 @@
 import { createNativeLibraryResolver } from "./resolve.mjs";
 
+function serializeOptionKey(options) {
+  try {
+    return JSON.stringify(options, (_key, value) => {
+      if (value instanceof RegExp) return { $regexp: value.toString() };
+      if (typeof value === "bigint") return { $bigint: value.toString() };
+      return value;
+    });
+  } catch {
+    return undefined;
+  }
+}
+
 export function createNativeRulePreparer(
   nativeRules,
   { quiet = false, resolveLibrary = createNativeLibraryResolver() } = {},
@@ -29,10 +41,23 @@ export function createNativeRulePreparer(
           variants = new Map();
           preparedOptions.set(rule, variants);
         }
-        const key = JSON.stringify(normalized);
-        if (!variants.has(key))
-          variants.set(key, rule.meta.lintrs.prepareOptions(normalized));
-        prepared = variants.get(key);
+        const key = serializeOptionKey(normalized);
+        const invoke = () => {
+          try {
+            return rule.meta.lintrs.prepareOptions(normalized);
+          } catch (error) {
+            throw new Error(
+              `Failed to prepare options for native rule ${ruleId}: ${error?.message ?? String(error)}`,
+              { cause: error },
+            );
+          }
+        };
+        if (key === undefined) {
+          prepared = invoke();
+        } else {
+          if (!variants.has(key)) variants.set(key, invoke());
+          prepared = variants.get(key);
+        }
       }
       specs.push({
         name: rule.meta.lintrs.rule,
