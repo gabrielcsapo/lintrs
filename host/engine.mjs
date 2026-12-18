@@ -658,6 +658,8 @@ export async function runHost({
   finalizer,
   keepSource = true,
   isAborted,
+  // With `nextBatch`: called after each claimed file is linted.
+  afterFile,
   sharedProjects,
   resolvedNativeLibraries,
   allowMultipleRegistrations = false,
@@ -2042,6 +2044,7 @@ export async function runHost({
                 } finally {
                   fileConfigs.delete(filePath);
                 }
+                afterFile?.();
                 if (failures.length > 0 || isAborted?.()) break;
               }
             } finally {
@@ -2095,6 +2098,7 @@ export async function runHost({
           } finally {
             fileConfigs.delete(filePath);
           }
+          afterFile?.();
           if (failures.length > 0) break;
         } else if (pendingNativeHead < nativeOnlyFiles.length) {
           const filePath = nativeOnlyFiles[pendingNativeHead++];
@@ -2111,6 +2115,7 @@ export async function runHost({
           } finally {
             fileConfigs.delete(filePath);
           }
+          afterFile?.();
           if (failures.length > 0) break;
         } else {
           break;
