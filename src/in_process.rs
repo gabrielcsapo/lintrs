@@ -40,6 +40,7 @@ const FINALIZER_TAG: TypeTag = TypeTag {
 unsafe extern "C" {
     fn napi_get_value_bool(env: Env, value: Value, result: *mut bool) -> i32;
     fn napi_get_boolean(env: Env, value: bool, result: *mut Value) -> i32;
+    fn napi_create_double(env: Env, value: f64, result: *mut Value) -> i32;
     fn napi_get_cb_info(
         env: Env,
         info: CallbackInfo,
@@ -1161,6 +1162,46 @@ unsafe extern "C" fn native_abi(env: Env, info: CallbackInfo) -> Value {
     })
 }
 
+/// The process's physical memory footprint in bytes where the platform
+/// reports one (macOS: what Activity Monitor shows, which, unlike resident
+/// memory, includes pages the system compressed or swapped out), else
+/// `undefined`, and callers use resident memory. `--concurrency auto` keeps
+/// the process under a memory budget with it.
+unsafe extern "C" fn memory_footprint(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let (_, _this) = arguments::<0>(env, info)?;
+        let Some(bytes) = phys_footprint() else {
+            return undefined(env);
+        };
+        let mut result = ptr::null_mut();
+        // SAFETY: Node writes the number to a live output slot.
+        checked(unsafe { napi_create_double(env, bytes as f64, &mut result) })?;
+        Ok(result)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn phys_footprint() -> Option<u64> {
+    unsafe extern "C" {
+        // libproc (libSystem): `int proc_pid_rusage(int pid, int flavor, rusage_info_t *buffer)`.
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    }
+    const RUSAGE_INFO_V0: i32 = 0;
+    // `struct rusage_info_v0` (sys/resource.h): a 16-byte UUID, then ten
+    // `uint64_t` fields, of which `ri_phys_footprint` is the eighth.
+    const PHYS_FOOTPRINT: usize = 2 + 7;
+    let mut info = [0u64; 12];
+    let pid = i32::try_from(std::process::id()).ok()?;
+    // SAFETY: `info` is a live, writable, 8-byte-aligned buffer the size of `rusage_info_v0`.
+    let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V0, info.as_mut_ptr()) };
+    (status == 0).then_some(info[PHYS_FOOTPRINT])
+}
+
+#[cfg(not(target_os = "macos"))]
+fn phys_footprint() -> Option<u64> {
+    None
+}
+
 unsafe extern "C" fn reset_timing(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
         let (_, this) = arguments::<0>(env, info)?;
@@ -1187,6 +1228,7 @@ pub unsafe extern "C" fn lintrs_napi_register_module_v1(env: Env, exports: Value
         method(env, exports, c"createSession", create_session)?;
         method(env, exports, c"attachSession", attach_session)?;
         method(env, exports, c"nativeAbi", native_abi)?;
+        method(env, exports, c"memoryFootprint", memory_footprint)?;
         method(env, exports, c"hostCommand", host_command)?;
         method(env, exports, c"parseCli", parse_cli)?;
         method(env, exports, c"createFinalizer", create_finalizer)?;

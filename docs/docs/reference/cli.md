@@ -28,7 +28,7 @@ lintrs --lsp [--config <file>] [--quiet] [--require-native] [--cache-dir <dir>]
 | `--fix-type <type>`                                                          | Apply only fixes of these types: `problem`, `suggestion`, `layout` (a rule's `meta.type`), `directive` (unused disable directives). Comma-separated or repeated. Requires `--fix` or `--fix-dry-run`.                                       |
 | `--require-native`                                                           | Fail (exit `2`) if any enabled rule would run in JavaScript. See [Enforcing native rule coverage](/guide/configuration#enforcing-native-rule-coverage).                                                                                     |
 | `--files-report <file>`                                                      | Write every linted file's path to `<file>` as a JSON array, including clean files `--quiet` hides. Relative to the working directory.                                                                                                       |
-| `--concurrency <n\|auto\|off>`                                               | Lint in parallel worker threads that share one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`. Default: `off`.                                         |
+| `--concurrency <n\|auto\|off>`                                               | Worker threads sharing one TypeScript program, each with a type checker of its own. As in ESLint, `auto` uses `ceil(files / 50)` threads, capped at `cpus / 2`, within a [memory budget](#memory). Default: `off`.                          |
 | `--max-concurrency <n>`                                                      | At most this many worker threads, for any `--concurrency` value; it only ever lowers the count `--concurrency` gives. Overrides `LINTRS_MAX_CONCURRENCY`.                                                                                   |
 | `--print-config <file>`                                                      | Print the configuration ESLint calculates for `<file>` as JSON, exactly as `eslint --print-config` does (`undefined` if no config applies), and exit.                                                                                       |
 | `--warm-cache`                                                               | Load the host and configuration (and the TypeScript SDK for typed configs) to fill Node's compile cache, then exit without linting. Exit `2` if no cache was written.                                                                       |
@@ -135,6 +135,33 @@ keep their own state in every worker: a rule that builds a whole-project
 index, such as `import-x/no-cycle`'s module graph, builds it once per worker,
 which can cost more CPU than the workers save. Compare `--concurrency off`
 against a few worker counts on your project before choosing one.
+
+### Memory
+
+Each worker's checker and JavaScript heap cost memory of their own: about
+175 MB per worker on date-fns, but about 4.5 GB on n8n's `packages/cli`,
+where seven workers need more memory than a 24 GB machine has. So
+`--concurrency auto` keeps the process within a memory budget, 60% of the
+machine's memory (or of a container's limit, on Linux):
+
+- Two threads start at once. Once one has linted a file, the others start
+  too if every thread could use as much memory as the whole process does
+  then. Otherwise lintrs waits until both have linted a few files, then
+  counts how many threads fit if each grows to twice the largest heap so
+  far, and starts that many.
+- Every thread checks the process's memory as it lints. Past the budget,
+  the highest-numbered threads stop.
+
+A thread that stops finishes the files it has and exits, and the rest take
+over its share, so the results are the same whatever the thread count. The
+main thread always continues. The process's memory is its physical
+footprint on macOS, which includes memory the system has compressed, and its
+resident memory elsewhere.
+
+`LINTRS_AUTO_MEMORY_LIMIT` sets the budget in megabytes, and `0` turns it
+off, so every thread starts at once as before. `--max-concurrency` still
+caps the thread count, and an explicit `--concurrency <n>` runs exactly that
+many threads with no budget.
 
 ## Persistent workers
 

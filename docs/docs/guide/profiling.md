@@ -107,6 +107,10 @@ request and `Crossing` shows `-`.
 With `--concurrency`, rule and phase times are summed across worker threads,
 so they can exceed the wall time.
 
+`--concurrency auto` can run fewer threads when memory is tight (see
+[Memory](/reference/cli#memory)), so pass an explicit thread count when
+comparing variants.
+
 Project teardown remains part of lint wall time. A large snapshot can take
 substantial time to release even when its rules finish quickly. Compare
 `Project build`, `Project release`, and rule time before choosing a hotspot.

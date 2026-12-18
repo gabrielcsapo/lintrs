@@ -11,7 +11,8 @@ import {
   flushCompileCache,
   getCompileCacheDir,
 } from "node:module";
-import { availableParallelism } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
+import { getHeapStatistics } from "node:v8";
 import { dirname, join, resolve } from "node:path";
 import {
   isMainThread,
@@ -24,6 +25,7 @@ import { loadConfig, resolveRules } from "./config.mjs";
 import { applyMatchedGroups, exportMatchedGroups } from "./config-array.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import { checkRequireNative, findFiles } from "./engine.mjs";
+import { pinNativeBinding } from "./native/home.mjs";
 import { profiler } from "./profile.mjs";
 import { workerExecArgv } from "./ts-loader.mjs";
 
@@ -105,6 +107,214 @@ export function workerCount(
   return maxConcurrency === undefined
     ? count
     : Math.max(1, Math.min(count, maxConcurrency));
+}
+
+const MB = 2 ** 20;
+// `--concurrency auto` keeps the process under this share of the memory it
+// may use, unless LINTRS_AUTO_MEMORY_LIMIT sets the budget.
+const AUTO_MEMORY_SHARE = 0.6;
+// Threads are sized to fit, and stopped to get back to, this share of it,
+// leaving room to grow.
+const AUTO_MEMORY_TARGET = 0.9;
+// AUTO_FIRST_THREADS threads start at once. The others start as soon as a
+// thread has linted a file if the budget fits every thread using as much
+// memory as the whole process does then. Otherwise, once each started
+// thread has linted AUTO_PROBE_FILES files, the thread count becomes what
+// the budget fits with every thread at AUTO_HEAP_GROWTH times the largest
+// heap so far, since a thread's heap goes on growing as it checks more of
+// the program.
+const AUTO_FIRST_THREADS = 2;
+const AUTO_PROBE_FILES = 4;
+// A thread measures memory at most this often (milliseconds), and after its
+// AUTO_PROBE_FILES-th file.
+const AUTO_MEMORY_SAMPLE_MS = 20;
+const AUTO_HEAP_GROWTH = 2;
+
+// The memory this process may use: the machine's, or a container's (cgroup)
+// limit when that is smaller.
+export function memoryLimit(
+  total = totalmem(),
+  constrained = process.constrainedMemory(),
+) {
+  return constrained > 0 && constrained < total ? constrained : total;
+}
+
+// LINTRS_AUTO_MEMORY_LIMIT: the megabytes `--concurrency auto` keeps the
+// process under, 0 for no limit, or undefined (unset or empty) for the
+// default, `autoMemoryBudget`.
+export function parseAutoMemoryLimit(setting) {
+  if (setting === undefined || setting === "") return undefined;
+  if (!/^\d+$/u.test(setting))
+    throw new Error(
+      `LINTRS_AUTO_MEMORY_LIMIT: expected megabytes, or 0 for no limit, found \`${setting}\``,
+    );
+  return Number(setting);
+}
+
+// The default budget in megabytes.
+export function autoMemoryBudget(limit = memoryLimit()) {
+  return Math.floor((limit / MB) * AUTO_MEMORY_SHARE);
+}
+
+// The process's memory in megabytes once threads that stop have given back
+// their heaps. `used` is the process's memory, `heaps[i]` thread i's V8 heap
+// (0 once it exited) and `heapPeak` the most the heaps ever held together.
+// V8 keeps the pages a heap gives back, an exited thread's too, and reuses
+// them for any heap, so memory below that peak is free for the heaps to
+// grow into. Threads at or above `allowed` are stopping: their heaps are as
+// good as free.
+export function projectedMemory(used, heaps, allowed, heapPeak = 0) {
+  let live = 0;
+  for (const heap of heaps) live += heap;
+  let projected = used - Math.max(0, heapPeak - live);
+  for (let index = allowed; index < heaps.length; index++)
+    projected -= heaps[index];
+  return projected;
+}
+
+// How many threads fit the budget, each at AUTO_HEAP_GROWTH times the
+// largest heap, on top of the memory that is not the heaps'.
+export function threadsThatFit(projected, heaps, budget) {
+  let live = 0;
+  let largest = 0;
+  for (const heap of heaps) {
+    live += heap;
+    largest = Math.max(largest, heap);
+  }
+  const room = budget * AUTO_MEMORY_TARGET - (projected - live);
+  return Math.max(1, Math.floor(room / (largest * AUTO_HEAP_GROWTH)));
+}
+
+// How many threads may go on claiming work (threads below that index do).
+// Over `budget`, the highest-indexed threads stop until the rest fit
+// `budget * AUTO_MEMORY_TARGET`; the main thread (0) always stays.
+export function threadsToKeep(projected, heaps, allowed, budget) {
+  if (projected <= budget) return allowed;
+  let keep = allowed;
+  while (keep > 1 && projected > budget * AUTO_MEMORY_TARGET) {
+    keep--;
+    projected -= heaps[keep];
+  }
+  return keep;
+}
+
+// The process's memory in bytes: its physical footprint where the native
+// binding reports one (macOS, where it counts compressed pages that
+// resident memory leaves out), else resident memory, covering every thread.
+function processMemorySampler() {
+  const footprint = pinNativeBinding()?.memoryFootprint;
+  if (typeof footprint === "function" && footprint() !== undefined)
+    return footprint;
+  return process.memoryUsage.rss;
+}
+
+// Shared Int32 slots of the `--concurrency auto` memory governor, then each
+// thread's V8 heap in megabytes.
+const ALLOWED = 0; // threads below this index may claim work
+const HEAP_PEAK = 1; // the most the heaps held together, in megabytes
+const SETTLED = 2; // 1 once no more threads will start
+const PROBED = 3; // threads that linted AUTO_PROBE_FILES files
+const GOVERNOR_SLOTS = 4;
+
+// The threads that start at once, each with a one-file seed; a memory
+// governor starts the others later, if at all.
+export function startingThreads(workers, governor) {
+  return governor === undefined
+    ? workers
+    : Math.min(workers, AUTO_FIRST_THREADS);
+}
+
+function createGovernorState(workers, budget) {
+  const buffer = new SharedArrayBuffer(4 * (GOVERNOR_SLOTS + workers));
+  const state = { buffer, budget };
+  new Int32Array(buffer, 0, GOVERNOR_SLOTS)[ALLOWED] = startingThreads(
+    workers,
+    state,
+  );
+  return state;
+}
+
+// One thread's view of the `--concurrency auto` memory budget. Threads
+// check the process's memory after each file and before each claim, and
+// start the waiting threads that fit (see AUTO_FIRST_THREADS). Past the
+// budget at any time, the highest-indexed threads claim no more. A thread
+// that stops finishes its batch and exits, and the others take over its
+// share of the files.
+function createMemoryGovernor({ buffer, budget }, index) {
+  const shared = new Int32Array(buffer, 0, GOVERNOR_SLOTS);
+  const heaps = new Int32Array(buffer, 4 * GOVERNOR_SLOTS);
+  const sample = processMemorySampler();
+  let files = 0;
+  let sampled = -Infinity;
+  const setHeap = megabytes => {
+    Atomics.store(heaps, index, megabytes);
+    let live = 0;
+    for (let thread = 0; thread < heaps.length; thread++)
+      live += Atomics.load(heaps, thread);
+    for (let peak = Atomics.load(shared, HEAP_PEAK); live > peak;) {
+      const seen = Atomics.compareExchange(shared, HEAP_PEAK, peak, live);
+      if (seen === peak) break;
+      peak = seen;
+    }
+  };
+  const settle = (from, to) => {
+    if (to !== from) Atomics.compareExchange(shared, ALLOWED, from, to);
+    Atomics.store(shared, SETTLED, 1);
+    Atomics.notify(shared, ALLOWED);
+  };
+  return {
+    // Whether this thread, once started, may go on claiming work; `linted`
+    // after each file.
+    check(linted = false) {
+      const allowed = Atomics.load(shared, ALLOWED);
+      if (index >= allowed) return false;
+      const probed = linted && ++files === AUTO_PROBE_FILES;
+      if (probed) Atomics.add(shared, PROBED, 1);
+      const now = performance.now();
+      if (!probed && now - sampled < AUTO_MEMORY_SAMPLE_MS) return true;
+      sampled = now;
+      setHeap(Math.ceil(getHeapStatistics().total_heap_size / MB));
+      const projected = projectedMemory(
+        sample() / MB,
+        heaps,
+        allowed,
+        Atomics.load(shared, HEAP_PEAK),
+      );
+      const keep = threadsToKeep(projected, heaps, allowed, budget);
+      if (keep < allowed) settle(allowed, keep);
+      else if (!Atomics.load(shared, SETTLED)) {
+        // Every thread at what the whole process uses now fits: start them
+        // all without waiting.
+        if (
+          files > 0 &&
+          projected * heaps.length <= budget * AUTO_MEMORY_TARGET
+        )
+          settle(allowed, heaps.length);
+        else if (Atomics.load(shared, PROBED) >= allowed)
+          settle(
+            allowed,
+            Math.min(heaps.length, threadsThatFit(projected, heaps, budget)),
+          );
+      }
+      return index < Atomics.load(shared, ALLOWED);
+    },
+    // Blocks a thread that did not start at once until it may (true) or
+    // never will, or `done()` (false).
+    waitToStart(done) {
+      for (;;) {
+        if (done()) return false;
+        const allowed = Atomics.load(shared, ALLOWED);
+        if (index < allowed) return true;
+        if (Atomics.load(shared, SETTLED))
+          return index < Atomics.load(shared, ALLOWED);
+        Atomics.wait(shared, ALLOWED, allowed, 100);
+      }
+    },
+    // This thread's heap is about to be given back.
+    exited() {
+      setHeap(0);
+    },
+  };
 }
 
 // How many files `estimateFileCount` needs to see before `loadConfig` to
@@ -196,6 +406,20 @@ function hasAnyNativeRules(loadedConfig, inlineSources) {
   return false;
 }
 
+// Moves the last `count` files, the smallest of the smallest directories,
+// to the front to be the seeds of the threads that start at once. A memory
+// governor starts the others once a thread has linted a file, so this
+// keeps that first file quick.
+export function seedSmallestFirst(files, sizes, count) {
+  const tail = Math.min(count, files.length);
+  if (tail === 0) return;
+  const moved = files.splice(files.length - tail, tail);
+  files.unshift(...moved);
+  const movedSizes = sizes.slice(sizes.length - tail);
+  sizes.copyWithin(tail, 0, sizes.length - tail);
+  sizes.set(movedSizes, 0);
+}
+
 // Directory-preserving LPT scheduling: groups files by directory (so sibling
 // files stay together on the same type-checker lane and module-resolver
 // cache), orders directories by total byte size descending so heavy areas
@@ -242,9 +466,20 @@ function orderBySizeDescending(files) {
 
 // Each thread starts with its own 1-file seed (`files[workerIndex]`) so every
 // thread participates even on small inputs, then claims dynamic chunks whose
-// size adapts to both file bytes and remaining work via `Atomics.add`.
-function createBatchClaimer(files, sizes, cursor, workers, workerIndex) {
+// size adapts to both file bytes and remaining work via `Atomics.add`, for
+// as long as the memory `governor`, when there is one, lets it. Under a
+// governor only the threads that start at once have seeds.
+function createBatchClaimer(
+  files,
+  sizes,
+  cursor,
+  workers,
+  workerIndex,
+  governor,
+) {
   let seeded = false;
+  let started = workerIndex < startingThreads(workers, governor);
+  let stopped = false;
   const total = files.length;
   const claim = () => {
     const batch = next();
@@ -259,7 +494,18 @@ function createBatchClaimer(files, sizes, cursor, workers, workerIndex) {
     if (Atomics.load(cursor, 1) !== 0) return undefined;
     if (!seeded) {
       seeded = true;
-      if (workerIndex < total) return [files[workerIndex]];
+      if (started && workerIndex < total) return [files[workerIndex]];
+    }
+    if (stopped || Atomics.load(cursor, 0) >= total) return undefined;
+    if (!started) {
+      started = governor.waitToStart(
+        () => Atomics.load(cursor, 0) >= total || Atomics.load(cursor, 1) !== 0,
+      );
+      stopped = !started;
+    }
+    if (stopped || (governor !== undefined && !governor.check())) {
+      stopped = true;
+      return undefined;
     }
     const pos = Atomics.load(cursor, 0);
     if (pos >= total) return undefined;
@@ -402,6 +648,7 @@ async function lintIntoShared({
   finalizer,
   keepSource = true,
   isAborted,
+  afterFile,
   sharedProjects,
   resolvedNativeLibraries,
   allowMultipleRegistrations,
@@ -428,6 +675,7 @@ async function lintIntoShared({
     finalizer,
     keepSource,
     isAborted,
+    afterFile,
     sharedProjects,
     resolvedNativeLibraries,
     allowMultipleRegistrations,
@@ -581,7 +829,6 @@ function finishSharedFinalizer(finalizer, directOutput, anyIllFormedFix) {
 
 async function prepareWorkerEnv(ownerRef) {
   // Workers load the native binding; this thread must hold it first.
-  const { pinNativeBinding } = await import("./native/home.mjs");
   pinNativeBinding();
   const env = { ...process.env };
   // Locating the tsrs SDK in a source checkout runs rustc and cargo. Do it
@@ -642,6 +889,11 @@ export async function lint({
 
   try {
     const cpus = availableParallelism();
+    // 0: no budget, as for any count but `auto`.
+    const memoryLimitSetting =
+      concurrency === "auto"
+        ? parseAutoMemoryLimit(process.env.LINTRS_AUTO_MEMORY_LIMIT)
+        : 0;
     // When the compile cache is warm (or disabled), spawn workers BEFORE
     // `loadConfig` so every worker isolate boots and loads ESLint plugins in
     // parallel with the main thread instead of waiting serially behind it.
@@ -833,10 +1085,24 @@ export async function lint({
       }
     }
 
-    Atomics.store(cursor, 0, workers);
+    const governor =
+      memoryLimitSetting === 0
+        ? undefined
+        : createGovernorState(
+            workers,
+            memoryLimitSetting ?? autoMemoryBudget(),
+          );
+    // Past the seeds of the threads that start at once.
+    Atomics.store(cursor, 0, startingThreads(workers, governor));
     for (const item of running) item.setOnAbort(abortAll);
 
     const { files: orderedFiles, sizes } = orderBySizeDescending(files);
+    if (governor !== undefined)
+      seedSmallestFirst(
+        orderedFiles,
+        sizes,
+        startingThreads(workers, governor),
+      );
     const inlineSources = noInlineConfig
       ? []
       : (profile?.phase("Inline configuration", () =>
@@ -852,6 +1118,7 @@ export async function lint({
         sizes,
         inlineSources,
         workers,
+        governor,
         finalizerToken,
         keepSource,
       });
@@ -907,6 +1174,8 @@ export async function lint({
         prematchedGroups,
       });
 
+    const mainGovernor =
+      governor === undefined ? undefined : createMemoryGovernor(governor, 0);
     let ownOutcome;
     try {
       ownOutcome = await attached(workerEnv.LINTRS_SHARED_SESSION, () =>
@@ -918,6 +1187,7 @@ export async function lint({
             cursor,
             workers,
             0,
+            mainGovernor,
           ),
           quiet,
           fixQuiet,
@@ -931,6 +1201,7 @@ export async function lint({
           finalizer,
           keepSource,
           isAborted: () => Atomics.load(cursor, 1) !== 0,
+          afterFile: mainGovernor && (() => mainGovernor.check(true)),
           sharedProjects,
           resolvedNativeLibraries,
           allowMultipleRegistrations,
@@ -978,6 +1249,7 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
       ? undefined
       : new Int32Array(workerData.cursorBuffer);
   let attachedFinalizer;
+  let governor;
   // Only a worker given files may stop the others. Before that (and for a
   // cancelled spare), the parent hears of a failure and decides itself.
   let claimsWork = false;
@@ -1012,6 +1284,8 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
       parentPort.postMessage({ outcome: { cancelled: true } });
     } else {
       const { files, sizes, inlineSources, workers } = work;
+      if (work.governor !== undefined)
+        governor = createMemoryGovernor(work.governor, workerData.workerIndex);
       const scopedConfig = await (profile?.phaseAsync(
         "Configuration scoping",
         () => scopeConfig(loaded, files),
@@ -1032,6 +1306,7 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
           workerCursor,
           workers,
           workerData.workerIndex,
+          governor,
         ),
         quiet: workerData.quiet,
         fixQuiet: workerData.fixQuiet,
@@ -1045,6 +1320,7 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         finalizer: attachedFinalizer,
         keepSource: work.keepSource,
         isAborted: () => Atomics.load(workerCursor, 1) !== 0,
+        afterFile: governor && (() => governor.check(true)),
         sharedProjects,
         resolvedNativeLibraries,
         textOverrides: workerData.textOverrides,
@@ -1057,5 +1333,6 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
     parentPort.postMessage({ failure: describeFailure(error) });
   } finally {
     attachedFinalizer?.close();
+    governor?.exited();
   }
 }

@@ -23,8 +23,16 @@ import { temporaryDirectory } from "./test-support/temporary.mjs";
 import { tsrsSdkRoot } from "./type-services/sdk.mjs";
 
 import {
+  autoMemoryBudget,
   checkStolenOutcomes,
   eagerEstimateLimit,
+  memoryLimit,
+  parseAutoMemoryLimit,
+  projectedMemory,
+  seedSmallestFirst,
+  startingThreads,
+  threadsThatFit,
+  threadsToKeep,
   workerCount,
 } from "./parallel.mjs";
 import { countProjectFiles } from "./type-services.mjs";
@@ -201,6 +209,174 @@ test("eagerEstimateLimit bounds pre-config walks to the worker cap", () => {
   assert.equal(eagerEstimateLimit(4, 14), 4);
   assert.equal(eagerEstimateLimit(4, 14, 2), 2);
   assert.equal(eagerEstimateLimit(1, 14), 0);
+});
+
+test("memoryLimit uses a container's limit only when it is below the machine's memory", () => {
+  const GB = 2 ** 30;
+  assert.equal(memoryLimit(24 * GB, 0), 24 * GB); // no cgroup limit
+  assert.equal(memoryLimit(24 * GB, 4 * GB), 4 * GB);
+  assert.equal(memoryLimit(24 * GB, 64 * GB), 24 * GB);
+  assert.equal(memoryLimit(24 * GB, undefined), 24 * GB);
+});
+
+test("LINTRS_AUTO_MEMORY_LIMIT takes megabytes, 0 for no limit, or nothing for the default", () => {
+  assert.equal(parseAutoMemoryLimit(undefined), undefined);
+  assert.equal(parseAutoMemoryLimit(""), undefined);
+  assert.equal(parseAutoMemoryLimit("4096"), 4096);
+  assert.equal(parseAutoMemoryLimit("0"), 0);
+  for (const value of ["-1", "1.5", "4G", "lots"])
+    assert.throws(() => parseAutoMemoryLimit(value), {
+      message: `LINTRS_AUTO_MEMORY_LIMIT: expected megabytes, or 0 for no limit, found \`${value}\``,
+    });
+});
+
+test("autoMemoryBudget is 60% of the memory limit", () => {
+  const GB = 2 ** 30;
+  assert.equal(autoMemoryBudget(24 * GB), 14745);
+  assert.equal(autoMemoryBudget(4 * GB), 2457);
+});
+
+test("two threads start at once under a memory budget", () => {
+  assert.equal(startingThreads(7, {}), 2);
+  assert.equal(startingThreads(2, {}), 2);
+  assert.equal(startingThreads(1, {}), 1);
+  assert.equal(startingThreads(7, undefined), 7); // no budget: all of them
+});
+
+test("seedSmallestFirst moves the smallest files to the front, keeping the rest in order", () => {
+  const files = ["a", "b", "c", "d", "e"];
+  const sizes = Int32Array.from([50, 40, 30, 20, 10]);
+  seedSmallestFirst(files, sizes, 2);
+  assert.deepEqual(files, ["d", "e", "a", "b", "c"]);
+  assert.deepEqual([...sizes], [20, 10, 50, 40, 30]);
+  const few = ["a"];
+  const fewSizes = Int32Array.from([1]);
+  seedSmallestFirst(few, fewSizes, 2);
+  assert.deepEqual(few, ["a"]);
+  assert.deepEqual([...fewSizes], [1]);
+});
+
+test("threadsThatFit sizes every thread at twice the largest heap", () => {
+  // 1900 MB is not the heaps'; 9000 MB (90% of the budget) leaves 7100 MB,
+  // room for three threads of 2 * 1100 MB.
+  assert.equal(threadsThatFit(4000, [1000, 1100, 0, 0], 10000), 3);
+  assert.equal(threadsThatFit(2400, [100, 100, 0, 0], 10000), 34);
+  // At least the main thread.
+  assert.equal(threadsThatFit(12000, [5000, 0], 10000), 1);
+});
+
+test("threadsToKeep stops the highest threads until the process fits under its budget", () => {
+  const keep = (used, heaps, allowed, budget, heapPeak) =>
+    threadsToKeep(
+      projectedMemory(used, heaps, allowed, heapPeak),
+      heaps,
+      allowed,
+      budget,
+    );
+  const heaps = [1000, 1000, 1000, 1000];
+  // Under the budget: every thread goes on.
+  assert.equal(keep(9000, heaps, 4, 10000), 4);
+  assert.equal(keep(10000, heaps, 4, 10000), 4);
+  // Over it: stop threads until what is left is at most 90% of the budget.
+  assert.equal(keep(10500, heaps, 4, 10000), 2);
+  assert.equal(keep(9500, [500, 400, 300, 1200], 4, 9000), 2);
+  // The main thread never stops.
+  assert.equal(keep(50000, heaps, 4, 10000), 1);
+  assert.equal(keep(50000, [1000], 1, 10000), 1);
+  // Threads already stopping count as freed, so they stop no more threads.
+  assert.equal(keep(10500, heaps, 3, 10000), 3);
+  assert.equal(keep(11500, [1000, 1000, 2000, 1000], 3, 10000), 2);
+  // A thread that exited reports no heap.
+  assert.equal(keep(10500, [1000, 1000, 2000, 0], 3, 10000), 2);
+  // V8 keeps the pages heaps gave back for the heaps to reuse: memory under
+  // the heaps' peak total is free for them.
+  assert.equal(keep(10500, [1000, 1000, 0, 0], 2, 10000, 4000), 2);
+  assert.equal(keep(10500, [1000, 1000, 0, 0], 2, 10000, 2400), 1);
+  assert.equal(keep(10500, [1000, 1000, 1000, 1000], 4, 10000, 3000), 2);
+});
+
+test("--concurrency auto starts and stops workers by its memory budget with output identical to off", t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "lintrs-auto-memory-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  const trace = join(dir, "files.log");
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `import {appendFileSync} from 'node:fs';
+import {threadId} from 'node:worker_threads';
+const trace = {create(context) {
+  appendFileSync(${JSON.stringify(trace)}, threadId + '\\n');
+  return {};
+}};
+export default [{files:['src/**/*.ts'], plugins:{t:{rules:{trace}}}, rules:{'t/trace':'error','no-debugger':'error'}}];
+`,
+  );
+  mkdirSync(join(dir, "src"));
+  const fileCount = 200;
+  for (let i = 0; i < fileCount; i += 1)
+    writeFileSync(
+      join(dir, "src", `f${String(i).padStart(3, "0")}.ts`),
+      i % 10 === 0 ? "debugger;\n" : `export const v${i} = ${i};\n`,
+    );
+  const run = (args, extraEnv = {}) => {
+    rmSync(trace, { force: true });
+    const result = spawnSync(binary, ["-f", "json", ...args, "src"], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        NODE_DISABLE_COMPILE_CACHE: "1",
+        LINTRS_MAX_CONCURRENCY: undefined,
+        LINTRS_AUTO_MEMORY_LIMIT: undefined,
+        ...extraEnv,
+      },
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const perThread = new Map();
+    const lines = existsSync(trace) ? readFileSync(trace, "utf8") : "";
+    for (const thread of lines.trim().split("\n").filter(Boolean))
+      perThread.set(thread, (perThread.get(thread) ?? 0) + 1);
+    return { result, perThread };
+  };
+
+  const baseline = run(["--concurrency", "off"]);
+  assert.equal(baseline.result.status, 1, baseline.result.stderr);
+  const auto = ["--concurrency", "auto", "--max-concurrency", "4"];
+  const workers = workerCount(fileCount, "auto", availableParallelism(), 4);
+  // A 1 MB budget is always exceeded: the first worker lints only the one
+  // file it starts with, the others never start, and the main thread lints
+  // everything else.
+  const starved = run(auto, { LINTRS_AUTO_MEMORY_LIMIT: "1" });
+  assert.equal(starved.result.status, 1, starved.result.stderr);
+  assert.equal(starved.result.stdout, baseline.result.stdout);
+  const started = startingThreads(workers, {});
+  assert.equal(starved.perThread.size, started);
+  for (const [thread, files] of starved.perThread)
+    assert.equal(
+      files,
+      thread === "0" ? fileCount - (started - 1) : 1,
+      `thread ${thread}`,
+    );
+  // A budget that fits every thread.
+  const roomy = run(auto, { LINTRS_AUTO_MEMORY_LIMIT: "1000000" });
+  assert.equal(roomy.result.status, 1, roomy.result.stderr);
+  assert.equal(roomy.result.stdout, baseline.result.stdout);
+  // An explicit count ignores the budget, and 0 turns it off.
+  for (const [args, env] of [
+    [["--concurrency", String(workers)], { LINTRS_AUTO_MEMORY_LIMIT: "1" }],
+    [auto, { LINTRS_AUTO_MEMORY_LIMIT: "0" }],
+  ]) {
+    const { result } = run(args, env);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, baseline.result.stdout);
+  }
+  const invalid = run(auto, { LINTRS_AUTO_MEMORY_LIMIT: "4G" });
+  assert.equal(invalid.result.status, 2);
+  assert.match(
+    invalid.result.stderr,
+    /LINTRS_AUTO_MEMORY_LIMIT: expected megabytes, or 0 for no limit, found `4G`/u,
+  );
 });
 
 test("bounded --concurrency auto stays single-threaded on small packages without eager workers", t => {
