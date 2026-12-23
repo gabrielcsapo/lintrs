@@ -427,3 +427,118 @@ test("brace alternations, unrelated basePath blocks, and empty global ignore blo
       file,
     );
 });
+
+test("scopeConfig prunes @(a|b) extglobs and >64-branch brace globs while preserving lazy-off options", async () => {
+  const { configArrayClass, enableLazyOffRules } =
+    await import("./config-array.mjs");
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const FastConfigArray = configArrayClass(
+    createRequire(require.resolve("eslint")),
+  );
+  const root = resolve("/tmp/scoped-extglob-config");
+  let offRuleLoaded = false;
+  const lazyPlugin = {
+    rules: {
+      get disabled() {
+        offRuleLoaded = true;
+        return { meta: { schema: [] }, create: () => ({}) };
+      },
+      enabled: { meta: { schema: [] }, create: () => ({}) },
+    },
+  };
+  const configs = enableLazyOffRules(
+    new FastConfigArray(
+      [
+        {
+          files: ["**/*.ts"],
+          plugins: { lazy: lazyPlugin },
+          rules: { "lazy/disabled": "off", "lazy/enabled": "error" },
+        },
+        {
+          files: ["**/*.stories.@(ts|tsx|js|jsx|mjs|cjs)"],
+          settings: { stories: true },
+        },
+        {
+          files: [
+            "{apps,packages,scripts}/**/*.{sandbox,e2e,smoke}.spec.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+          ],
+          settings: { heavySpecs: true },
+        },
+      ],
+      { basePath: root },
+    ),
+  );
+  await configs.normalize();
+  const target = resolve(root, "packages/core/src/index.ts");
+  const scoped = await scopeConfig({ configs, root }, [target]);
+  assert.equal(
+    scoped.configs.some(c => c.settings?.stories || c.settings?.heavySpecs),
+    false,
+  );
+  const resolved = scoped.configs.getConfig(target);
+  assert.equal(resolved.rules["lazy/enabled"][0], 2);
+  assert.deepEqual(resolved.rules["lazy/disabled"], [0]);
+  assert.equal(offRuleLoaded, false);
+});
+
+test("scopeConfig prunes impossible AND-groups containing function matchers and FastFlatConfigArray short-circuits shared conjuncts", async () => {
+  const { configArrayClass } = await import("./config-array.mjs");
+  const FastConfigArray = configArrayClass(eslintRequire);
+  const root = resolve("/tmp/scoped-and-fn");
+  const primaryA = resolve(root, "packages/core/src/primary.ts");
+  const syntaxB = resolve(root, "packages/core/src/syntax-only.ts");
+  let primaryCalls = 0;
+  const isPrimary = file => {
+    primaryCalls++;
+    return resolve(file) === primaryA;
+  };
+  const configs = new FastConfigArray(
+    [
+      { files: ["**/*.ts"], rules: { "no-debugger": "error" } },
+      {
+        files: [
+          ["packages/unrelated/**/*.ts", isPrimary],
+          ["{apps,services}/**/*.spec.{ts,tsx}", isPrimary],
+        ],
+        settings: { impossibleEntry: true },
+      },
+      {
+        files: [
+          ["packages/other/**/*.ts", isPrimary],
+          ["packages/core/**/*.ts", isPrimary],
+          ["packages/core/**/*.ts", isPrimary],
+        ],
+        settings: { primaryOnly: true },
+      },
+      {
+        files: [
+          ["packages/core/**/*.ts", isPrimary],
+          ["**/*.tsx", isPrimary],
+        ],
+        settings: { secondPrimaryEntry: true },
+      },
+    ],
+    { basePath: root },
+  );
+  await configs.normalize();
+  const scoped = await scopeConfig({ configs, root }, [primaryA, syntaxB]);
+  assert.equal(
+    scoped.configs.some(c => c.settings?.impossibleEntry),
+    false,
+  );
+  const primaryEntry = scoped.configs.find(c => c.settings?.primaryOnly);
+  assert.equal(primaryEntry.files.length, 1);
+
+  primaryCalls = 0;
+  const cfgPrimary = scoped.configs.getConfig(primaryA);
+  const cfgSyntax = scoped.configs.getConfig(syntaxB);
+  // Memoized once per file even across multiple entries and duplicate AND-groups.
+  assert.equal(primaryCalls, 2);
+  assert.deepEqual(cfgPrimary, configs.getConfig(primaryA));
+  assert.deepEqual(cfgSyntax, configs.getConfig(syntaxB));
+  assert.equal(cfgPrimary.settings?.primaryOnly, true);
+  assert.equal(cfgPrimary.settings?.secondPrimaryEntry, true);
+  assert.equal(cfgSyntax.settings?.primaryOnly, undefined);
+  assert.equal(cfgSyntax.settings?.secondPrimaryEntry, undefined);
+});

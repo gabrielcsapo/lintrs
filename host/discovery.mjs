@@ -1,10 +1,11 @@
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { configArrayClass } from "./config-array.mjs";
 
 const require = createRequire(import.meta.url);
 const eslintRequire = createRequire(require.resolve("eslint"));
-const { FlatConfigArray } = eslintRequire("./config/flat-config-array.js");
+const FastFlatConfigArray = configArrayClass(eslintRequire);
 
 export async function createDiscoveryFilter(configs, basePath) {
   const globals = configs.filter(
@@ -31,9 +32,12 @@ export async function createDiscoveryFilter(configs, basePath) {
     };
     patterns.set(JSON.stringify(entry), entry);
   }
-  const membership = new FlatConfigArray([...globals, ...patterns.values()], {
-    basePath,
-  });
+  const membership = new FastFlatConfigArray(
+    [...globals, ...patterns.values()],
+    {
+      basePath,
+    },
+  );
   await membership.normalize();
   const stats = {
     matched: 0,
@@ -56,7 +60,9 @@ export async function createDiscoveryFilter(configs, basePath) {
         return true;
       }
       stats.fallback++;
-      return configs.getConfig(file) === undefined;
+      return typeof configs.getConfigStatus === "function"
+        ? configs.getConfigStatus(file) !== "matched"
+        : configs.getConfig(file) === undefined;
     },
   };
 }

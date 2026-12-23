@@ -243,6 +243,7 @@ export async function runCli(options) {
     const { configs } = await loadConfig(config, undefined, {
       overrideConfig: [{ rules: {} }],
       basePath: process.cwd(),
+      deferLazyOffRules: false,
     });
     console.log(
       JSON.stringify(configs.getConfig(resolve(printConfig)), null, "  "),

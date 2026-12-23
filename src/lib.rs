@@ -3,6 +3,8 @@
 pub mod cli;
 pub mod diagnostic;
 pub mod directives;
+#[cfg(any(feature = "in-process-node", test))]
+mod glob_set;
 pub mod host;
 #[cfg(feature = "in-process-node")]
 pub mod in_process;
