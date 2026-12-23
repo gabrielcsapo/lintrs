@@ -562,6 +562,10 @@ export function configArrayClass(eslintRequire) {
       }
     }
 
+    const hasGlobalIgnoreFn = globalIgnores.some(block =>
+      block.items.some(item => item.kind === 2),
+    );
+
     const plan = {
       namespacedBasePath,
       posixFastPrefix,
@@ -571,6 +575,7 @@ export function configArrayClass(eslintRequire) {
       fnMemo: new Int8Array(fnMatchers.length),
       inCall: false,
       globalIgnores,
+      hasGlobalIgnoreFn,
       entries,
       directoryMatches: new Map(),
       regexSources,
@@ -1133,7 +1138,7 @@ export function configArrayClass(eslintRequire) {
         return;
       }
       const plan = compiledPlans.get(this) ?? compilePlan(this);
-      if (plan.inCall || plan.fnMatchers.length > 0) return;
+      if (plan.inCall) return;
       const regexSet = ensureNativeRegexSet(plan);
       if (regexSet === null) return;
 
@@ -1146,11 +1151,11 @@ export function configArrayClass(eslintRequire) {
 
       const { regexToMatcherId, fallbackIds } = plan;
       const memo = plan.baseMemoTemplate.slice();
-      const emptyFnMemo = plan.fnMemo;
+      const fnMemo = new Int8Array(plan.fnMatchers.length).fill(-1);
 
       // 1. Batch-evaluate uncached ancestor directories for global ignores.
       const dirCache = plan.directoryMatches;
-      if (plan.globalIgnores.length > 0) {
+      if (plan.globalIgnores.length > 0 && !plan.hasGlobalIgnoreFn) {
         const uncachedLeafDirs = [];
         const uncachedPrefixes = [];
         const seenPrefixes = new Set();
@@ -1216,7 +1221,7 @@ export function configArrayClass(eslintRequire) {
                 current,
                 plan,
                 memo,
-                emptyFnMemo,
+                fnMemo,
               );
               rawPrefixIgnored.set(current, ignored);
               for (let k = start; k < end; k++) {
@@ -1327,74 +1332,79 @@ export function configArrayClass(eslintRequire) {
             }
           }
 
-          const globallyIgnored =
-            simpleRootGlobalIgnoreMask !== null
-              ? hitSimpleGlobalIgnore
-              : plan.globalIgnores.length > 0 &&
-                evalGlobalIgnores(
-                  plan.globalIgnores,
+          try {
+            const globallyIgnored =
+              simpleRootGlobalIgnoreMask !== null
+                ? hitSimpleGlobalIgnore
+                : plan.globalIgnores.length > 0 &&
+                  evalGlobalIgnores(
+                    plan.globalIgnores,
+                    filePath,
+                    rel,
+                    plan,
+                    memo,
+                    fnMemo,
+                  );
+
+            if (globallyIgnored) {
+              recorded.set(filePath, MATCH_STATUS_IGNORED);
+              cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
+            } else {
+              stamp++;
+              candidateIndices.length = 0;
+              for (let a = 0; a < alwaysCheckEntries.length; a++) {
+                const idx = alwaysCheckEntries[a];
+                seenEntryStamp[idx] = stamp;
+                candidateIndices.push(idx);
+              }
+              for (let k = start; k < end; k++) {
+                const bucket = entriesByPatternId[regexToMatcherId[words[k]]];
+                for (let b = 0; b < bucket.length; b++) {
+                  const idx = bucket[b];
+                  if (seenEntryStamp[idx] !== stamp) {
+                    seenEntryStamp[idx] = stamp;
+                    candidateIndices.push(idx);
+                  }
+                }
+              }
+              if (candidateIndices.length > 1) {
+                candidateIndices.sort((a, b) => a - b);
+              }
+
+              const matchingConfigIndices = [];
+              let matchFound = false;
+              for (let c = 0; c < candidateIndices.length; c++) {
+                const index = candidateIndices[c];
+                matchFound = this.#evalEntryAtIndex(
+                  index,
+                  entries[index],
                   filePath,
                   rel,
                   plan,
                   memo,
-                  emptyFnMemo,
+                  fnMemo,
+                  matchingConfigIndices,
+                  matchFound,
                 );
+              }
 
-          if (globallyIgnored) {
-            recorded.set(filePath, MATCH_STATUS_IGNORED);
-            cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
-          } else {
-            stamp++;
-            candidateIndices.length = 0;
-            for (let a = 0; a < alwaysCheckEntries.length; a++) {
-              const idx = alwaysCheckEntries[a];
-              seenEntryStamp[idx] = stamp;
-              candidateIndices.push(idx);
-            }
-            for (let k = start; k < end; k++) {
-              const bucket = entriesByPatternId[regexToMatcherId[words[k]]];
-              for (let b = 0; b < bucket.length; b++) {
-                const idx = bucket[b];
-                if (seenEntryStamp[idx] !== stamp) {
-                  seenEntryStamp[idx] = stamp;
-                  candidateIndices.push(idx);
-                }
+              if (!matchFound) {
+                recorded.set(filePath, MATCH_STATUS_UNCONFIGURED);
+                cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
+              } else {
+                recorded.set(filePath, matchingConfigIndices);
               }
             }
-            if (candidateIndices.length > 1) {
-              candidateIndices.sort((a, b) => a - b);
+          } catch {
+            // Leave unrecorded so single-file getConfig surfaces the exact error at call time.
+          } finally {
+            for (let k = start; k < end; k++) {
+              memo[regexToMatcherId[words[k]]] = 0;
             }
-
-            const matchingConfigIndices = [];
-            let matchFound = false;
-            for (let c = 0; c < candidateIndices.length; c++) {
-              const index = candidateIndices[c];
-              matchFound = this.#evalEntryAtIndex(
-                index,
-                entries[index],
-                filePath,
-                rel,
-                plan,
-                memo,
-                emptyFnMemo,
-                matchingConfigIndices,
-                matchFound,
-              );
+            for (let f = 0; f < fallbackIds.length; f++) {
+              memo[fallbackIds[f]] = -1;
             }
-
-            if (!matchFound) {
-              recorded.set(filePath, MATCH_STATUS_UNCONFIGURED);
-              cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
-            } else {
-              recorded.set(filePath, matchingConfigIndices);
-            }
-          }
-
-          for (let k = start; k < end; k++) {
-            memo[regexToMatcherId[words[k]]] = 0;
-          }
-          for (let f = 0; f < fallbackIds.length; f++) {
-            memo[fallbackIds[f]] = -1;
+            if (fnMemo.length > 0) fnMemo.fill(-1);
           }
         }
       } finally {

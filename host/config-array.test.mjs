@@ -618,14 +618,31 @@ test("disableTypeChecked and null overrides clear inherited lintrsProjects and p
   );
 });
 
-test("prematchFiles batch-matches chunked RegexSet globs and directory ignores with exact ESLint parity", async () => {
+test("prematchFiles batch-matches chunked RegexSet globs, function matchers, and directory ignores with exact ESLint parity", async () => {
   const { exportMatchedGroups, prematchFiles } =
     await import("./config-array.mjs");
+  let gatedFnCalls = 0;
   const entries = [
     {
       ignores: ["vendor/", "!vendor/keep/", "**/generated/**", "!**/*.keep.ts"],
     },
     { files: ["**/*.{ts,tsx,js}"], settings: { base: true } },
+    {
+      files: [target => target.endsWith("mod-0.ts")],
+      settings: { specialFn: true },
+    },
+    {
+      files: [
+        [
+          "packages/pkg-5/**/*.ts",
+          target => {
+            gatedFnCalls++;
+            return target.includes("mod-1");
+          },
+        ],
+      ],
+      settings: { gatedAndGroup: true },
+    },
   ];
   // Exceed the 500-pattern RegexSet chunk threshold to exercise parallel Rayon compilation.
   for (let i = 0; i < 650; i++) {
@@ -653,6 +670,10 @@ test("prematchFiles batch-matches chunked RegexSet globs and directory ignores w
   }
 
   prematchFiles(fast, targets);
+  assert.ok(
+    gatedFnCalls > 0 && gatedFnCalls <= 4,
+    `AND-group function matcher should only run on files matching lead glob, got ${gatedFnCalls}`,
+  );
   const exported = exportMatchedGroups(fast, targets);
   assert.notEqual(exported, undefined);
   assert.equal(
