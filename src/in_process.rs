@@ -100,6 +100,11 @@ unsafe extern "C" {
     fn napi_create_reference(env: Env, value: Value, count: u32, result: *mut Value) -> i32;
     fn napi_delete_reference(env: Env, reference: Value) -> i32;
     fn napi_get_reference_value(env: Env, reference: Value, result: *mut Value) -> i32;
+    fn napi_add_env_cleanup_hook(
+        env: Env,
+        fun: Option<unsafe extern "C" fn(*mut c_void)>,
+        arg: *mut c_void,
+    ) -> i32;
     #[link_name = "napi_typeof"]
     fn clock_typeof(env: Env, value: Value, result: *mut i32) -> i32;
     #[link_name = "napi_get_typedarray_info"]
@@ -319,12 +324,27 @@ fn checked(status: i32) -> Result<(), String> {
     }
 }
 
+fn panic_detail(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        Some(text)
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        Some(text.as_str())
+    } else {
+        None
+    }
+}
+
 fn boundary(env: Env, action: impl FnOnce() -> Result<Value, String>) -> Value {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action));
     let message = match result {
         Ok(Ok(value)) => return value,
         Ok(Err(message)) => message,
-        Err(_) => "Rust panicked in the in-process type bridge".to_owned(),
+        Err(payload) => match panic_detail(payload.as_ref()) {
+            Some(detail) if !detail.is_empty() => {
+                format!("Rust panicked in the in-process type bridge: {detail}")
+            }
+            _ => "Rust panicked in the in-process type bridge".to_owned(),
+        },
     };
     let message = CString::new(message.replace('\0', "\\0")).unwrap_or_default();
     // SAFETY: Node supplied this environment, and CString remains live through the call.

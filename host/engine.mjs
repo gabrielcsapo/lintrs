@@ -328,7 +328,7 @@ async function loadJsRuntime() {
       `${path} cannot parse for JavaScript rules; rebuild it with npm run build:native`,
     );
   const runtime = await import("../vendor/oxlint-runtime/runtime.js");
-  const { oxc, constants, parserBuffers } = JSON.parse(
+  const { oxc, constants, parserBuffers, sharedEnvPool } = JSON.parse(
     binding.rawTransferLayout(),
   );
   const mismatched = Object.entries(constants)
@@ -342,7 +342,12 @@ async function loadJsRuntime() {
   // Helper modes (finalizing, inline comments) then run in this process
   // too: forking once a parser holds raw-transfer buffers fails on Linux.
   useEngineBinding(binding);
-  jsRuntime = { binding, runtime, parserBuffers };
+  jsRuntime = {
+    binding,
+    runtime,
+    parserBuffers,
+    sharedEnvPool: sharedEnvPool === true,
+  };
   return jsRuntime;
 }
 
@@ -1520,12 +1525,17 @@ export async function runHost({
       );
     }
     const [bufferId, buffer] = parsed;
+    const actualBufferId = bufferId + bufferIdOffset;
+    const runtimeBuffer =
+      buffer !== null && runtime.buffers[actualBufferId] === buffer
+        ? null
+        : buffer;
     current = { config, cached, filePath, reports: [] };
     try {
       const result = runtime.lintFile(
         filePath,
-        bufferId + bufferIdOffset,
-        buffer,
+        actualBufferId,
+        runtimeBuffer,
         cached.enabled,
         cached.optionsIds,
         cached.settingsJSON,
@@ -1711,7 +1721,7 @@ export async function runHost({
   // pool can hand out (src/raw_transfer.rs PARSER_BUFFERS).
   let fixParser;
   const parseSource = (filePath, cached) => {
-    const { parserBuffers } = jsRuntime;
+    const { parserBuffers, sharedEnvPool } = jsRuntime;
     if (!Number.isSafeInteger(parserBuffers) || parserBuffers < 1)
       throw new Error(
         "The native binding does not report its parser buffers; rebuild it with npm run build:native",
@@ -1726,7 +1736,7 @@ export async function runHost({
     ]);
     let parsed;
     if (typeof binding.rawParseStream === "function") {
-      fixParser ??= binding.rawParseStream();
+      fixParser ??= binding.rawParseStream(true);
       fixParser.push(job);
       parsed = fixParser.next();
     } else {
@@ -1737,9 +1747,14 @@ export async function runHost({
         oneShot.close();
       }
     }
-    if (typeof parsed !== "string" && parsed[0] >= parserBuffers)
+    if (
+      typeof parsed !== "string" &&
+      (!Number.isSafeInteger(parsed[0]) ||
+        parsed[0] < 0 ||
+        (!sharedEnvPool && parsed[0] >= parserBuffers))
+    )
       throw new Error(`Parser buffer ${parsed[0]} is out of range`);
-    return { parsed, offset: parserBuffers };
+    return { parsed, offset: sharedEnvPool ? 0 : parserBuffers };
   };
   // A file's config for text it holds now: its base config with the inline
   // configuration this text has, as ESLint reads it again on every pass,
@@ -1834,7 +1849,7 @@ export async function runHost({
     }
   };
   // `parsed` is `[bufferId, buffer]`, or the file's parsing error as JSON.
-  const lintFileBody = (filePath, parsed) => {
+  const lintFileBody = (filePath, parsed, releaseParserBeforeFix = false) => {
     const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
     if (config.processor !== undefined)
       throw new Error(
@@ -1842,6 +1857,10 @@ export async function runHost({
       );
     try {
       const entry = lintJsPass(filePath, config, parsed);
+      if (releaseParserBeforeFix) {
+        parser?.close();
+        parser = undefined;
+      }
       if (entry === undefined) return;
       lastFileBytes = entry.text.length;
       emitResult(
@@ -2142,10 +2161,12 @@ export async function runHost({
           }),
         ),
       );
-      for (const filePath of jsFiles) {
+      for (let index = 0; index < jsFiles.length; index++) {
+        const filePath = jsFiles[index];
         const parsed = parser.next();
+        const releaseParserBeforeFix = isFixing && index === jsFiles.length - 1;
         try {
-          lintFile(filePath, parsed);
+          lintFile(filePath, parsed, releaseParserBeforeFix);
         } catch (error) {
           failures.push(
             new Error(`${filePath}: ${String(error)}`, { cause: error }),

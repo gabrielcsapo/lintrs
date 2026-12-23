@@ -304,3 +304,40 @@ export default [
   assert.match(result.stderr, /rule failed on purpose/u);
   assert.equal(result.stdout, "");
 });
+
+test("shared raw-transfer pool reuses slot 0 across sequential parsers and singleBuffer streams", t => {
+  const dir = directory(t);
+  const fileA = join(dir, "a.ts");
+  const fileB = join(dir, "b.ts");
+  writeFileSync(fileA, "export const a: number = 1;\n");
+  writeFileSync(fileB, "export const b: number = 2;\n");
+  const script = `
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { nativeBinding } from ${JSON.stringify(join(import.meta.dirname, "native/home.mjs"))};
+const require = createRequire(import.meta.url);
+const binding = require(process.env.LINTRS_IN_PROCESS_BINDING ?? nativeBinding());
+const layout = JSON.parse(binding.rawTransferLayout());
+assert.equal(layout.sharedEnvPool, true);
+
+const p1 = binding.rawParse(JSON.stringify([{ path: ${JSON.stringify(fileA)}, sourceType: "module", earlyErrors: false }]));
+const [id1, buf1] = p1.next();
+assert.equal(id1, 0);
+p1.close();
+
+const s1 = binding.rawParseStream(true);
+s1.push(JSON.stringify([{ path: ${JSON.stringify(fileB)}, sourceType: "module", earlyErrors: false }]));
+const [id2, buf2] = s1.next();
+assert.equal(id2, 0);
+assert.equal(buf2, buf1);
+s1.close();
+process.stdout.write("ok");
+`;
+  const result = spawnSync(
+    process.execPath,
+    ["--input-type=module", "--eval", script],
+    { cwd: root, encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "ok");
+});
