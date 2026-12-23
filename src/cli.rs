@@ -264,6 +264,95 @@ pub const FIX_TYPE_REQUIRES_FIX: &str =
 pub const WARM_CACHE_WITH_FIX: &str =
     "The --warm-cache option cannot be used with --fix, --fix-dry-run, or --fix-type.";
 
+/// Expands `@flagfile` response files (one argument per line, `@@x` escaping a
+/// literal `@x`), matching `expandFlagFiles` in `host/persistent-worker.mjs` so
+/// CLI callers can pass arbitrarily large file lists without hitting `E2BIG`.
+/// Existing `@scope/...` paths on disk and values of options like `-f @scope/x`
+/// are preserved verbatim.
+fn expand_response_files(args: Vec<OsString>) -> Result<Vec<OsString>, clap::Error> {
+    const VALUE_FLAGS: &[&str] = &[
+        "-c",
+        "--config",
+        "-f",
+        "--format",
+        "-o",
+        "--output-file",
+        "--max-warnings",
+        "--fix-type",
+        "--files-report",
+        "--concurrency",
+        "--max-concurrency",
+        "--print-config",
+        "--cache-dir",
+        "--worker-max-rss",
+        "--cache-location",
+        "--cache-strategy",
+    ];
+    let mut expanded = Vec::with_capacity(args.len());
+    let mut iter = args.into_iter();
+    if let Some(program) = iter.next() {
+        expanded.push(program);
+    }
+    let mut takes_value = false;
+    let mut after_double_dash = false;
+    for arg in iter {
+        if takes_value {
+            takes_value = false;
+            expanded.push(arg);
+            continue;
+        }
+        let Some(text) = arg.to_str() else {
+            expanded.push(arg);
+            continue;
+        };
+        if !after_double_dash {
+            if text == "--" {
+                after_double_dash = true;
+                expanded.push(arg);
+                continue;
+            }
+            if VALUE_FLAGS.contains(&text) {
+                takes_value = true;
+                expanded.push(arg);
+                continue;
+            }
+        }
+        if let Some(escaped) = text.strip_prefix("@@") {
+            if std::path::Path::new(text).exists() {
+                expanded.push(arg);
+            } else {
+                expanded.push(OsString::from(format!("@{escaped}")));
+            }
+            continue;
+        }
+        if let Some(flagfile) = text.strip_prefix('@')
+            && !flagfile.is_empty()
+            && !std::path::Path::new(text).exists()
+        {
+            let path = std::path::Path::new(flagfile);
+            if path.is_file() {
+                let content = std::fs::read_to_string(path).map_err(|error| {
+                    clap::Error::raw(
+                        clap::error::ErrorKind::Io,
+                        format!("cannot read response file `{}`: {error}\n", path.display()),
+                    )
+                })?;
+                let mut lines: Vec<&str> = content.split('\n').collect();
+                if lines.last() == Some(&"") {
+                    lines.pop();
+                }
+                for line in lines {
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    expanded.push(OsString::from(line));
+                }
+                continue;
+            }
+        }
+        expanded.push(arg);
+    }
+    Ok(expanded)
+}
+
 /// Parses `args` (including the program name) as the binary does.
 pub fn parse<I, T>(args: I) -> Result<Invocation, clap::Error>
 where
@@ -282,6 +371,7 @@ where
             return Ok(Invocation::Helper(helper));
         }
     }
+    let args = expand_response_files(args)?;
     Cli::try_parse_from(args).map(|cli| Invocation::Cli(Box::new(cli)))
 }
 
@@ -784,5 +874,36 @@ mod tests {
                 "expected `{args:?}` to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn expands_response_files_while_preserving_scoped_paths_and_option_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = dir.path().join("files.params");
+        std::fs::write(&params, "--quiet\r\nsrc/a.ts\nsrc/b.ts\n").unwrap();
+        let scoped_dir = dir.path().join("@scope/pkg");
+        std::fs::create_dir_all(&scoped_dir).unwrap();
+        let scoped_file = scoped_dir.join("index.ts");
+        std::fs::write(&scoped_file, "export {};\n").unwrap();
+
+        let flag_arg = format!("@{}", params.display());
+        let value = parsed(&["-f", "@scope/formatter", &flag_arg, "@@literal.ts"]);
+        assert_eq!(value["mode"], "lint");
+        assert_eq!(value["options"]["format"], "@scope/formatter");
+        assert_eq!(value["options"]["quiet"], true);
+        assert_eq!(
+            value["options"]["paths"],
+            serde_json::json!(["src/a.ts", "src/b.ts", "@literal.ts"])
+        );
+
+        // An existing `@scope/...` path on disk is treated as a literal path, not a response file.
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let scoped_parsed = parsed(&["@scope/pkg/index.ts"]);
+        std::env::set_current_dir(prev).unwrap();
+        assert_eq!(
+            scoped_parsed["options"]["paths"],
+            serde_json::json!(["@scope/pkg/index.ts"])
+        );
     }
 }

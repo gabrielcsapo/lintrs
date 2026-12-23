@@ -371,3 +371,48 @@ process.stdout.write(JSON.stringify(hostOptions(process.argv.slice(2))));
     }
   },
 );
+
+test(
+  "@flagfile response files expand in both parseCli and CLI execution while preserving @@ and @scope values",
+  { skip: binding === undefined && "LINTRS_IN_PROCESS_BINDING is unset" },
+  t => {
+    const dir = mkdtempSync(join(import.meta.dirname, ".fixture-flagfile-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+    writeFileSync(
+      join(dir, "eslint.config.mjs"),
+      'export default [{ files: ["**/*.js"], rules: { "no-debugger": "error" } }];\n',
+    );
+    writeFileSync(join(dir, "bad.js"), "debugger;\n");
+    writeFileSync(
+      join(dir, "lint.args"),
+      "--quiet\n-f\njson\n--config=eslint.config.mjs\nbad.js\n",
+    );
+
+    const parsed = JSON.parse(
+      binding.parseCli(
+        JSON.stringify([`@${join(dir, "lint.args")}`, "@@literal.js"]),
+      ),
+    );
+    assert.equal(parsed.mode, "lint");
+    assert.equal(parsed.options.quiet, true);
+    assert.equal(parsed.options.format, "json");
+    assert.deepEqual(parsed.options.paths, ["bad.js", "@literal.js"]);
+
+    // `-f @scope/formatter` treats `@scope/formatter` as `-f`'s value, not a flagfile.
+    const scopedFmt = JSON.parse(
+      binding.parseCli(JSON.stringify(["-f", "@scope/formatter", "bad.js"])),
+    );
+    assert.equal(scopedFmt.options.format, "@scope/formatter");
+
+    const run = spawnSync(binary, ["@lint.args"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 1, run.stderr);
+    const results = JSON.parse(run.stdout);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].errorCount, 1);
+    assert.equal(results[0].messages[0].ruleId, "no-debugger");
+  },
+);
