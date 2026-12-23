@@ -61,6 +61,24 @@ lintrs --fix --fix-type problem,suggestion src # leave layout fixes alone
 lintrs --max-warnings 0 src                    # fail on any warning
 ```
 
+## Response files
+
+An `@<file>` argument is replaced by the arguments in `<file>`, one per line,
+so a file list too long for the operating system's command line still fits in
+one run:
+
+```sh
+git ls-files '*.ts' > files.txt
+lintrs --quiet @files.txt
+```
+
+- Each line is one argument, taken literally: no quoting, no comments, and an
+  `@` line is not expanded again. An option and its value go on two lines, or
+  on one as `--config=<file>`.
+- `@@name` passes the literal argument `@name`.
+- An `@` path that exists, such as `@scope/pkg/index.ts`, is linted as that
+  path, and an option's value (`-f @scope/formatter`) is never expanded.
+
 ## File selection
 
 lintrs selects files from each path as ESLint does:
