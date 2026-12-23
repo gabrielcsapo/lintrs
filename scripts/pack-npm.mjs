@@ -7,6 +7,7 @@
 // Run `npm run build:native` first so target/lintrs-native exists.
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -48,18 +49,30 @@ for (const artifact of [
 
 const target = /^host: (.+)$/mu.exec(command("rustc", ["-vV"]))?.[1];
 if (target === undefined) throw new Error("Cannot determine Rust host target");
-const metadata = JSON.parse(
-  command("cargo", [
+const metadataArgs = [
+  "metadata",
+  "--filter-platform",
+  target,
+  "--format-version",
+  "1",
+  "--manifest-path",
+  join(root, "Cargo.toml"),
+];
+let metadataRaw;
+try {
+  metadataRaw = command("cargo", [
     "metadata",
     "--offline",
-    "--filter-platform",
-    target,
-    "--format-version",
-    "1",
-    "--manifest-path",
-    join(root, "Cargo.toml"),
-  ]),
-);
+    ...metadataArgs.slice(1),
+  ]);
+} catch {
+  metadataRaw = command("cargo", [
+    "metadata",
+    "--locked",
+    ...metadataArgs.slice(1),
+  ]);
+}
+const metadata = JSON.parse(metadataRaw);
 const sibling = metadata.packages.find(
   item =>
     item.name.startsWith("tsrs_") &&
@@ -91,6 +104,7 @@ rmSync(out, { recursive: true, force: true });
 const main = join(out, "lintrs");
 mkdirSync(join(main, "bin"), { recursive: true });
 cpSync(join(root, "bin/lintrs.js"), join(main, "bin/lintrs.js"));
+chmodSync(join(main, "bin/lintrs.js"), 0o755);
 cpSync(join(root, "host"), join(main, "host"), {
   recursive: true,
   filter: source =>
@@ -163,6 +177,7 @@ const platform = join(out, platformDir);
 mkdirSync(join(platform, "bin"), { recursive: true });
 mkdirSync(join(platform, "lib"), { recursive: true });
 cpSync(join(native, "bin/lintrs"), join(platform, "bin/lintrs"));
+chmodSync(join(platform, "bin/lintrs"), 0o755);
 cpSync(join(native, "lib"), join(platform, "lib"), { recursive: true });
 cpSync(join(root, "LICENSE"), join(platform, "LICENSE"));
 const platformManifest = {

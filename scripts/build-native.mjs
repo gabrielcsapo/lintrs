@@ -211,23 +211,39 @@ const host = /^host: (.+)$/mu.exec(
   execFileSync("rustc", ["-vV"], { encoding: "utf8" }),
 )?.[1];
 if (host === undefined) throw new Error("Cannot determine Rust host target");
-const metadata = JSON.parse(
-  execFileSync(
+const metadataArgs = [
+  "metadata",
+  "--locked",
+  "--format-version",
+  "1",
+  "--filter-platform",
+  host,
+  "--manifest-path",
+  manifest,
+];
+let metadataJson;
+try {
+  metadataJson = execFileSync(
     "cargo",
-    [
-      "metadata",
-      "--locked",
-      "--offline",
-      "--format-version",
-      "1",
-      "--filter-platform",
-      host,
-      "--manifest-path",
-      manifest,
-    ],
-    { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
-  ),
-);
+    ["metadata", "--locked", "--offline", ...metadataArgs.slice(2)],
+    {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    },
+  );
+} catch {
+  // Clean-room builds that ran `cargo build -p lintrs -p lintrs-node` without
+  // `cargo fetch` may not have dev-only crates cached yet; retry online while
+  // keeping `--locked` strict.
+  metadataJson = execFileSync("cargo", metadataArgs, {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+}
+const metadata = JSON.parse(metadataJson);
 const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
 const procMacros = new Set(
   metadata.packages

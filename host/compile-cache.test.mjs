@@ -228,6 +228,10 @@ test(
     const f = fixture(t);
     const cacheDir = join(f.dir, "read-only-cache");
     // Node enables the cache here but silently drops every entry.
+    const cleanNodeEnv = { ...process.env };
+    delete cleanNodeEnv.NODE_COMPILE_CACHE;
+    delete cleanNodeEnv.NODE_DISABLE_COMPILE_CACHE;
+    delete cleanNodeEnv.NODE_V8_COVERAGE;
     const versioned = spawnSync(
       "node",
       [
@@ -235,7 +239,7 @@ test(
         "const m = require('node:module'); m.enableCompileCache(process.argv[1]); m.getCompileCacheDir()",
         cacheDir,
       ],
-      { encoding: "utf8" },
+      { encoding: "utf8", env: cleanNodeEnv },
     ).stdout.trim();
     assert.ok(versioned.startsWith(cacheDir), versioned);
     chmodSync(versioned, 0o555);
