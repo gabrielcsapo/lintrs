@@ -14,14 +14,18 @@
 //! `--concurrency` workers, which share this process, never share a buffer:
 //! each has its own runtime and buffer cache.
 
-use std::collections::VecDeque;
-use std::mem::{offset_of, size_of};
+use std::alloc::Layout;
+use std::cmp::Reverse;
+use std::collections::{HashSet, VecDeque};
+use std::mem::{ManuallyDrop, offset_of, size_of};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::ptr;
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
-use oxc_allocator::{Allocator, AllocatorGuard, AllocatorPool};
+use oxc_allocator::Allocator;
 use oxc_ast::ast::{Comment, CommentContent, CommentKind, Program};
 use oxc_ast_visit::utf8_to_utf16::Utf8ToUtf16;
 use oxc_diagnostics::OxcDiagnostic;
@@ -42,6 +46,7 @@ pub(crate) const OXC_VERSION: &str = "0.161.0";
 // first `ACTIVE_SIZE` bytes, and `RawTransferMetadata` the rest of that.
 // Tests check these against the allocator and against the runtime's copy.
 pub(crate) const BLOCK_ALIGN: usize = 1 << 32;
+const BLOCK_SIZE: usize = 2_147_483_632;
 pub(crate) const BUFFER_SIZE: usize = 2_147_483_576;
 const ACTIVE_SIZE: usize = 2_147_483_560;
 
@@ -147,7 +152,476 @@ pub(crate) struct Job {
     pub early_errors: bool,
 }
 
-pub(crate) type Parsed = Result<AllocatorGuard<'static>, Failure>;
+#[cfg(all(
+    any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ),
+    target_pointer_width = "64",
+    target_endian = "little"
+))]
+mod sys_mmap {
+    use std::ffi::c_void;
+    use std::ptr::{self, NonNull};
+
+    use super::BLOCK_ALIGN;
+
+    const MAP_LEN: usize = 1 << 31;
+    const PROT_NONE: i32 = 0x0;
+    const PROT_READ: i32 = 0x1;
+    const PROT_WRITE: i32 = 0x2;
+    const MAP_PRIVATE: i32 = 0x02;
+    #[cfg(target_os = "macos")]
+    const MAP_ANON: i32 = 0x1000;
+    #[cfg(target_os = "macos")]
+    const MAP_NORESERVE: i32 = 0x0040;
+    #[cfg(target_os = "linux")]
+    const MAP_ANON: i32 = 0x0020;
+    #[cfg(target_os = "linux")]
+    const MAP_NORESERVE: i32 = 0x4000;
+
+    unsafe extern "C" {
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> i32;
+        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+    }
+
+    pub(super) fn alloc_aligned_2gib() -> Result<(NonNull<u8>, usize), String> {
+        let reserve_len = BLOCK_ALIGN + MAP_LEN;
+        let map_failed = usize::MAX as *mut c_void;
+        // Prefer `MAP_NORESERVE` so swapless Linux runners under heuristic
+        // overcommit do not reject the untouched 2 GiB arena or `fork()` calls,
+        // and trim the unaligned prefix/suffix immediately so steady-state
+        // virtual size is 2 GiB rather than 4 GiB.
+        let raw = unsafe {
+            mmap(
+                ptr::null_mut(),
+                reserve_len,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON | MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+        if raw != map_failed && !raw.is_null() {
+            let raw_addr = raw.addr();
+            let aligned_addr = (raw_addr + (BLOCK_ALIGN - 1)) & !(BLOCK_ALIGN - 1);
+            if aligned_addr > raw_addr {
+                unsafe {
+                    let _ = munmap(raw, aligned_addr - raw_addr);
+                }
+            }
+            let end_addr = aligned_addr + MAP_LEN;
+            let raw_end = raw_addr + reserve_len;
+            if raw_end > end_addr {
+                unsafe {
+                    let _ = munmap(raw.byte_add(end_addr - raw_addr), raw_end - end_addr);
+                }
+            }
+            let ptr = NonNull::new(raw.with_addr(aligned_addr).cast::<u8>())
+                .ok_or_else(|| "mmap returned a null aligned block".to_owned())?;
+            return Ok((ptr, MAP_LEN));
+        }
+
+        // Fallback for strict no-overcommit kernels (`vm.overcommit_memory = 2`)
+        // where a 6 GiB writable reservation was rejected: reserve `PROT_NONE`,
+        // unmap the 4 GiB alignment slack first, then commit only 2 GiB.
+        let reserved = unsafe {
+            mmap(
+                ptr::null_mut(),
+                reserve_len,
+                PROT_NONE,
+                MAP_PRIVATE | MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        if reserved == map_failed || reserved.is_null() {
+            return Err(format!(
+                "cannot reserve raw-transfer parse buffer: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let raw_addr = reserved.addr();
+        let aligned_addr = (raw_addr + (BLOCK_ALIGN - 1)) & !(BLOCK_ALIGN - 1);
+        if aligned_addr > raw_addr {
+            unsafe {
+                let _ = munmap(reserved, aligned_addr - raw_addr);
+            }
+        }
+        let end_addr = aligned_addr + MAP_LEN;
+        let raw_end = raw_addr + reserve_len;
+        if raw_end > end_addr {
+            unsafe {
+                let _ = munmap(reserved.byte_add(end_addr - raw_addr), raw_end - end_addr);
+            }
+        }
+        let aligned_ptr = reserved.with_addr(aligned_addr);
+        if unsafe { mprotect(aligned_ptr, MAP_LEN, PROT_READ | PROT_WRITE) } != 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe {
+                let _ = munmap(aligned_ptr, MAP_LEN);
+            }
+            return Err(format!("cannot commit raw-transfer parse buffer: {err}"));
+        }
+        let ptr = NonNull::new(aligned_ptr.cast::<u8>())
+            .ok_or_else(|| "mmap returned a null aligned block".to_owned())?;
+        Ok((ptr, MAP_LEN))
+    }
+
+    pub(super) unsafe fn free_aligned_2gib(ptr: NonNull<u8>, len: usize) {
+        unsafe {
+            let _ = munmap(ptr.as_ptr().cast(), len);
+        }
+    }
+}
+
+enum Backing {
+    #[cfg(all(
+        any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        ),
+        target_pointer_width = "64",
+        target_endian = "little"
+    ))]
+    Mmap { ptr: NonNull<u8>, len: usize },
+    #[cfg(not(all(
+        any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        ),
+        target_pointer_width = "64",
+        target_endian = "little"
+    )))]
+    Fallback(Mutex<Option<Allocator>>),
+}
+
+/// Backing memory of one fixed-size raw-transfer arena, shared via `Arc`
+/// between the Rust pool and any external `ArrayBuffer` handed to V8 so the
+/// mapping is unmapped once both sides let go.
+pub(crate) struct RawAllocation {
+    block: NonNull<u8>,
+    #[cfg_attr(not(any(feature = "in-process-node", test)), allow(dead_code))]
+    id: u32,
+    backing: Backing,
+}
+
+// SAFETY: `RawAllocation` owns an isolated virtual address range and only
+// unmaps it in `Drop` when the last `Arc<RawAllocation>` drops.
+unsafe impl Send for RawAllocation {}
+unsafe impl Sync for RawAllocation {}
+
+impl Drop for RawAllocation {
+    fn drop(&mut self) {
+        match &mut self.backing {
+            #[cfg(all(
+                any(
+                    target_os = "macos",
+                    all(
+                        target_os = "linux",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    )
+                ),
+                target_pointer_width = "64",
+                target_endian = "little"
+            ))]
+            Backing::Mmap { ptr, len } => unsafe {
+                sys_mmap::free_aligned_2gib(*ptr, *len);
+            },
+            #[cfg(not(all(
+                any(
+                    target_os = "macos",
+                    all(
+                        target_os = "linux",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    )
+                ),
+                target_pointer_width = "64",
+                target_endian = "little"
+            )))]
+            Backing::Fallback(retired) => {
+                drop(lock(retired).take());
+            }
+        }
+    }
+}
+
+struct RawSlot {
+    allocator: ManuallyDrop<Allocator>,
+    allocation: Arc<RawAllocation>,
+}
+
+// SAFETY: An unborrowed `RawSlot` has exclusive ownership of its `Allocator`
+// chunk and no live references into its arena.
+unsafe impl Send for RawSlot {}
+
+impl RawSlot {
+    fn try_new(id: u32) -> Result<Self, String> {
+        #[cfg(all(
+            any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            ),
+            target_pointer_width = "64",
+            target_endian = "little"
+        ))]
+        {
+            let (block, len) = sys_mmap::alloc_aligned_2gib()?;
+            let layout = Layout::from_size_align(BLOCK_SIZE, Allocator::RAW_MIN_ALIGN)
+                .map_err(|err| err.to_string())?;
+            // SAFETY: `block..block + BLOCK_SIZE` lies inside our writable 2 GiB
+            // mapping aligned on 4 GiB, and `ManuallyDrop` prevents `Allocator`
+            // from calling `System.dealloc`.
+            let allocator = ManuallyDrop::new(unsafe {
+                Allocator::from_raw_parts(block, BLOCK_SIZE, block, layout)
+            });
+            // SAFETY: `ACTIVE_SIZE` is within the chunk and before `ChunkFooter`.
+            unsafe {
+                allocator.set_cursor_ptr(block.add(ACTIVE_SIZE));
+            }
+            let allocation = Arc::new(RawAllocation {
+                block,
+                id,
+                backing: Backing::Mmap { ptr: block, len },
+            });
+            Ok(Self {
+                allocator,
+                allocation,
+            })
+        }
+
+        #[cfg(not(all(
+            any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            ),
+            target_pointer_width = "64",
+            target_endian = "little"
+        )))]
+        {
+            let allocator = Allocator::new_fixed_size()
+                .ok_or_else(|| "cannot allocate raw-transfer parse buffer".to_owned())?;
+            let probe = allocator.alloc_str("x").as_ptr();
+            let block = NonNull::new(unsafe { probe.cast_mut().sub(probe.addr() % BLOCK_ALIGN) })
+                .ok_or_else(|| "fixed-size allocator returned null block".to_owned())?;
+            unsafe {
+                allocator.set_cursor_ptr(block.add(ACTIVE_SIZE));
+            }
+            let allocation = Arc::new(RawAllocation {
+                block,
+                id,
+                backing: Backing::Fallback(Mutex::new(None)),
+            });
+            Ok(Self {
+                allocator: ManuallyDrop::new(allocator),
+                allocation,
+            })
+        }
+    }
+
+    fn reset(&mut self) {
+        // SAFETY: No references into the arena exist when resetting a returned slot,
+        // and `ACTIVE_SIZE` is within the chunk right below `RawTransferMetadata`.
+        unsafe {
+            self.allocator
+                .set_cursor_ptr(self.allocation.block.add(ACTIVE_SIZE));
+        }
+    }
+}
+
+impl Drop for RawSlot {
+    fn drop(&mut self) {
+        #[cfg(not(all(
+            any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            ),
+            target_pointer_width = "64",
+            target_endian = "little"
+        )))]
+        {
+            let Backing::Fallback(retired) = &self.allocation.backing;
+            // Move the `Allocator` into `RawAllocation` so its backing memory
+            // frees only when all Rust and JS `Arc<RawAllocation>` handles drop.
+            let owned = unsafe { ManuallyDrop::take(&mut self.allocator) };
+            *lock(retired) = Some(owned);
+        }
+    }
+}
+
+/// Reusable pool of fixed-size raw-transfer arenas scoped to one JS `Env`
+/// (thread) so sequential lint runs, autofix passes, and persistent-worker
+/// requests reuse arenas without accumulating multi-GiB mappings.
+pub(crate) struct SharedRawPool {
+    idle: Mutex<Vec<RawSlot>>,
+    next_id: AtomicU32,
+}
+
+impl SharedRawPool {
+    #[cfg_attr(not(any(feature = "in-process-node", test)), allow(dead_code))]
+    pub(crate) fn new() -> Self {
+        Self {
+            idle: Mutex::new(Vec::new()),
+            next_id: AtomicU32::new(0),
+        }
+    }
+
+    fn acquire(&self, count: usize) -> Result<Vec<RawSlot>, String> {
+        let mut acquired = Vec::with_capacity(count);
+        {
+            let mut idle = lock(&self.idle);
+            while acquired.len() < count {
+                let Some(mut slot) = idle.pop() else {
+                    break;
+                };
+                slot.reset();
+                acquired.push(slot);
+            }
+        }
+        while acquired.len() < count {
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            match RawSlot::try_new(id) {
+                Ok(slot) => acquired.push(slot),
+                Err(err) => {
+                    self.release(acquired);
+                    return Err(err);
+                }
+            }
+        }
+        Ok(acquired)
+    }
+
+    fn release(&self, mut slots: Vec<RawSlot>) {
+        if slots.is_empty() {
+            return;
+        }
+        for slot in &mut slots {
+            slot.reset();
+        }
+        let mut idle = lock(&self.idle);
+        idle.append(&mut slots);
+        // Keep lowest IDs at the end so `pop()` always hands out 0, 1, ...
+        idle.sort_by_key(|slot| Reverse(slot.allocation.id));
+    }
+}
+
+struct DriverPool {
+    slots: Mutex<Vec<RawSlot>>,
+    shared: Option<Arc<SharedRawPool>>,
+}
+
+impl DriverPool {
+    fn new(count: usize, shared: Option<Arc<SharedRawPool>>) -> Result<Self, String> {
+        let slots = match &shared {
+            Some(pool) => pool.acquire(count)?,
+            None => {
+                let mut slots = Vec::with_capacity(count);
+                for id in 0..count {
+                    slots.push(RawSlot::try_new(id as u32)?);
+                }
+                slots.reverse();
+                slots
+            }
+        };
+        Ok(Self {
+            slots: Mutex::new(slots),
+            shared,
+        })
+    }
+
+    fn get(&self) -> RawGuard<'_> {
+        let slot = lock(&self.slots)
+            .pop()
+            .expect("DriverPool::get called with no available slot");
+        RawGuard {
+            slot: ManuallyDrop::new(slot),
+            pool: self,
+        }
+    }
+}
+
+impl Drop for DriverPool {
+    fn drop(&mut self) {
+        let slots = std::mem::take(&mut *lock(&self.slots));
+        if let Some(shared) = &self.shared {
+            shared.release(slots);
+        }
+    }
+}
+
+pub(crate) struct RawGuard<'a> {
+    slot: ManuallyDrop<RawSlot>,
+    pool: &'a DriverPool,
+}
+
+impl std::fmt::Debug for RawGuard<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawGuard")
+            .field("id", &self.slot.allocation.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Deref for RawGuard<'_> {
+    type Target = Allocator;
+
+    fn deref(&self) -> &Allocator {
+        &self.slot.allocator
+    }
+}
+
+#[cfg_attr(not(any(feature = "in-process-node", test)), allow(dead_code))]
+impl RawGuard<'_> {
+    pub(crate) fn id(&self) -> u32 {
+        self.slot.allocation.id
+    }
+
+    pub(crate) fn block(&self) -> *mut u8 {
+        self.slot.allocation.block.as_ptr()
+    }
+
+    #[cfg(feature = "in-process-node")]
+    pub(crate) fn allocation(&self) -> &Arc<RawAllocation> {
+        &self.slot.allocation
+    }
+}
+
+impl Drop for RawGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `self.slot` is initialized and only taken here in `Drop`.
+        let mut slot = unsafe { ManuallyDrop::take(&mut self.slot) };
+        slot.reset();
+        lock(&self.pool.slots).push(slot);
+    }
+}
+
+pub(crate) type Parsed = Result<RawGuard<'static>, Failure>;
 
 struct Queue {
     jobs: Vec<Job>,
@@ -159,7 +633,7 @@ struct Queue {
     results: VecDeque<Option<Parsed>>,
     consumed: usize,
     /// The allocator of the file JS is linting.
-    current: Option<AllocatorGuard<'static>>,
+    current: Option<RawGuard<'static>>,
     /// True once no further jobs will be pushed into `jobs`.
     input_closed: bool,
     closed: bool,
@@ -174,9 +648,11 @@ pub(crate) struct Driver {
     queue: Mutex<Queue>,
     changed: Condvar,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    sent_slots: AtomicU64,
+    sent_overflow: Mutex<HashSet<u32>>,
     /// Boxed so the guards' `&'static` borrows stay valid while it is owned
     /// here; freed by `close` once no guard is left.
-    pool: Mutex<Option<Box<AllocatorPool>>>,
+    pool: Mutex<Option<Box<DriverPool>>>,
 }
 
 /// Counts a parser thread out of `Queue::running` when it ends, normally or
@@ -197,36 +673,77 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Driver {
+    #[cfg_attr(feature = "in-process-node", allow(dead_code))]
     pub(crate) fn start(jobs: Vec<Job>) -> Result<Arc<Self>, String> {
-        let threads = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .min(MAX_THREADS)
-            .min(jobs.len())
-            .max(1);
-        Self::start_inner(jobs, threads, true)
+        Self::start_with_pool(jobs, None)
+    }
+
+    pub(crate) fn start_with_pool(
+        jobs: Vec<Job>,
+        shared_pool: Option<Arc<SharedRawPool>>,
+    ) -> Result<Arc<Self>, String> {
+        let threads = if jobs.is_empty() {
+            0
+        } else {
+            std::thread::available_parallelism()
+                .map_or(1, std::num::NonZero::get)
+                .min(MAX_THREADS)
+                .min(jobs.len())
+                .max(1)
+        };
+        let buffers = match jobs.len() {
+            0 => 0,
+            1 => 1,
+            _ => threads + SPARE_BUFFERS,
+        };
+        Self::start_inner(jobs, threads, buffers, true, shared_pool)
     }
 
     /// Starts a parser driver whose jobs are fed dynamically via [`Self::push`]
     /// until [`Self::finish_input`] is called, reusing one allocator pool and
     /// background parser thread across all dynamically claimed batches.
+    #[cfg_attr(feature = "in-process-node", allow(dead_code))]
     pub(crate) fn start_streaming() -> Result<Arc<Self>, String> {
+        Self::start_streaming_with_pool(false, None)
+    }
+
+    pub(crate) fn start_streaming_with_pool(
+        single_buffer: bool,
+        shared_pool: Option<Arc<SharedRawPool>>,
+    ) -> Result<Arc<Self>, String> {
         let threads = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .clamp(1, MAX_THREADS);
-        Self::start_inner(Vec::new(), threads, false)
+        let buffers = if single_buffer {
+            1
+        } else {
+            threads + SPARE_BUFFERS
+        };
+        Self::start_inner(Vec::new(), threads, buffers, false, shared_pool)
+    }
+
+    #[cfg_attr(not(any(feature = "in-process-node", test)), allow(dead_code))]
+    pub(crate) fn mark_slot_sent(&self, id: u32) -> bool {
+        if id < 64 {
+            let mask = 1u64 << id;
+            (self.sent_slots.fetch_or(mask, Ordering::AcqRel) & mask) != 0
+        } else {
+            !lock(&self.sent_overflow).insert(id)
+        }
     }
 
     fn start_inner(
         jobs: Vec<Job>,
         threads: usize,
+        buffers: usize,
         input_closed: bool,
+        shared_pool: Option<Arc<SharedRawPool>>,
     ) -> Result<Arc<Self>, String> {
-        let buffers = threads + SPARE_BUFFERS;
         debug_assert!(buffers <= PARSER_BUFFERS);
-        let pool = Box::new(AllocatorPool::new_fixed_size(buffers));
+        let pool = Box::new(DriverPool::new(buffers, shared_pool)?);
         // SAFETY: the pool is boxed and only freed by `close` (or dropped
         // after `queue`) once every thread exited and every guard dropped.
-        let pool_ref: &'static AllocatorPool = unsafe { &*ptr::from_ref(pool.as_ref()) };
+        let pool_ref: &'static DriverPool = unsafe { &*ptr::from_ref(pool.as_ref()) };
         let driver = Arc::new(Self {
             queue: Mutex::new(Queue {
                 jobs,
@@ -241,6 +758,8 @@ impl Driver {
             }),
             changed: Condvar::new(),
             threads: Mutex::new(Vec::new()),
+            sent_slots: AtomicU64::new(0),
+            sent_overflow: Mutex::new(HashSet::new()),
             pool: Mutex::new(Some(pool)),
         });
         for _ in 0..threads {
@@ -288,7 +807,7 @@ impl Driver {
         self.changed.notify_all();
     }
 
-    fn parse_files(&self, pool: &'static AllocatorPool) {
+    fn parse_files(&self, pool: &'static DriverPool) {
         loop {
             {
                 let mut queue = lock(&self.queue);
@@ -410,7 +929,7 @@ impl Driver {
 
     /// Keeps the allocator of the file JS is linting until the next call to
     /// [`Self::next`] (or [`Self::close`]).
-    pub(crate) fn hold(&self, guard: AllocatorGuard<'static>) {
+    pub(crate) fn hold(&self, guard: RawGuard<'static>) {
         let mut queue = lock(&self.queue);
         if queue.closed {
             queue.available += 1;
@@ -564,14 +1083,15 @@ fn parse_into(
     }
     // Offsets within the buffer are the bottom 32 bits of pointers, since
     // blocks are aligned on 4 GiB.
-    let program_offset = ptr::from_ref(program) as u32;
+    let program_ptr = ptr::from_ref(program).cast::<u8>().cast_mut();
+    let program_offset_usize = program_ptr.addr() % BLOCK_ALIGN;
+    let program_offset = program_offset_usize as u32;
 
-    // SAFETY: the allocator comes from a fixed-size pool, so its block starts
-    // at a `BLOCK_ALIGN` boundary below its metadata and reserves the 16
-    // bytes at `ACTIVE_SIZE` for `RawTransferMetadata`.
+    // SAFETY: the allocator's block starts at the `BLOCK_ALIGN` boundary
+    // below `program_ptr` and reserves the 16 bytes at `ACTIVE_SIZE` for
+    // `RawTransferMetadata`.
     unsafe {
-        let metadata = allocator.fixed_size_metadata_ptr().cast::<u8>().as_ptr();
-        let block = metadata.sub(metadata.addr() % BLOCK_ALIGN);
+        let block = program_ptr.sub(program_offset_usize);
         block
             .add(DATA_OFFSET_POS)
             .cast::<u32>()
@@ -976,5 +1496,58 @@ mod tests {
         }
         assert!(driver.next().unwrap().is_none());
         driver.close();
+    }
+
+    #[test]
+    fn shared_pool_reuses_arenas_and_sizes_single_file_or_empty_runs_minimally() {
+        let shared = Arc::new(SharedRawPool::new());
+        // Empty run allocates zero arenas and spawns zero threads.
+        let empty = Driver::start_with_pool(Vec::new(), Some(Arc::clone(&shared))).unwrap();
+        assert!(empty.next().unwrap().is_none());
+        empty.close();
+        assert_eq!(lock(&shared.idle).len(), 0);
+
+        // Single-file run allocates only 1 arena (id 0), not 2.
+        let dir = tempfile::tempdir().unwrap();
+        let single_job = jobs(dir.path(), 1);
+        let single = Driver::start_with_pool(single_job, Some(Arc::clone(&shared))).unwrap();
+        let first_block = match single.next().unwrap() {
+            Some(Ok(guard)) => {
+                assert_eq!(guard.id(), 0);
+                assert_eq!(guard.block().addr() % BLOCK_ALIGN, 0);
+                assert!(!single.mark_slot_sent(guard.id()));
+                assert!(single.mark_slot_sent(guard.id()));
+                let addr = guard.block().addr();
+                single.hold(guard);
+                addr
+            }
+            other => panic!("expected single parsed file, got {other:?}"),
+        };
+        assert!(single.next().unwrap().is_none());
+        single.close();
+        assert_eq!(lock(&shared.idle).len(), 1);
+
+        // Single-buffer streaming driver (autofix pass) reuses that exact arena.
+        let stream = Driver::start_streaming_with_pool(true, Some(Arc::clone(&shared))).unwrap();
+        stream
+            .push(vec![Job {
+                path: dir.path().join("fix.ts"),
+                source_type: Some(ModuleType::Module),
+                early_errors: false,
+                text: Some("export const fixed = 2;\n".to_owned()),
+            }])
+            .unwrap();
+        stream.finish_input();
+        match stream.next().unwrap() {
+            Some(Ok(guard)) => {
+                assert_eq!(guard.id(), 0);
+                assert_eq!(guard.block().addr(), first_block);
+                stream.hold(guard);
+            }
+            other => panic!("expected reused arena, got {other:?}"),
+        }
+        assert!(stream.next().unwrap().is_none());
+        stream.close();
+        assert_eq!(lock(&shared.idle).len(), 1);
     }
 }
