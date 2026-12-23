@@ -13,6 +13,10 @@ the right prebuilt binary for your platform.
 npm i -D @lintrs/cli
 ```
 
+lintrs uses your project's own ESLint when there is one, and otherwise the
+ESLint 9 it installs with, so a project does not need `eslint` as a
+dependency of its own. Plugins your config imports still do.
+
 ## 2. Lint
 
 ```sh

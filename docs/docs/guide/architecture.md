@@ -30,11 +30,17 @@ flowchart TB
   finalize["Rust finalize<br/><small>eslint-disable · unused directives<br/>--quiet · unix / json output</small>"]:::rust
 ```
 
+- **Configuration.** The globs of every config entry compile into shared Rust
+  regex sets, which match all the files in one parallel batch. Files that
+  match the same entries share one merged configuration. Function matchers, and
+  the few globs or paths Rust would match differently from ESLint, run in
+  JavaScript, so the result is always ESLint's.
 - **Parsing.** oxc parses each file once, on a background thread, straight
   into memory that oxlint's JS plugin runtime (`vendor/oxlint-runtime`)
   reads as an ESTree AST, lazily. Rules run unchanged, with fixes,
   suggestions, selectors, scopes and code paths. A file that does not parse
-  gets ESLint's fatal parsing error. Syntax-only runs create no checker.
+  gets ESLint's fatal parsing error. Each thread reuses a small pool of parse
+  buffers for the whole run. Syntax-only runs create no checker.
 - **Types.** `parserServices` holds the program, node maps and a checker
   proxied to tsrs. Queries batch by node kind per file; caches live until the
   project's last file.

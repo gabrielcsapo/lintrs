@@ -99,6 +99,23 @@ more of the project; with the native rule it grows too, but peaks at about
 
 <MemoryTimeline suite="n8n-cli" />
 
+## Large configurations
+
+The suites above use small configurations. A monorepo's config can hold an
+entry or more per package, and matching every file against every glob then
+takes a real share of an untyped run. lintrs 0.5.0 matches them in batches in
+Rust. On a synthetic monorepo of 400 packages (4,000 small files, about 1,200
+config entries, untyped core rules), compared with 0.4.3 on an Apple M4 Pro:
+
+| Run                  | 0.4.3 wall | 0.5.0 wall | 0.4.3 peak RSS | 0.5.0 peak RSS |
+| -------------------- | ---------- | ---------- | -------------- | -------------- |
+| `--concurrency off`  | 0.92 s     | 0.53 s     | 133 MB         | 202 MB         |
+| `--concurrency auto` | 0.64 s     | 0.62 s     | 400 MB         | 461 MB         |
+
+These are medians of seven interleaved runs with identical output, measured
+apart from `npm run bench`. With this few rules per file, extra threads gain
+little.
+
 ## Where typed-rule time goes
 
 Under ESLint, typescript-eslint calls TypeScript in the same JavaScript
