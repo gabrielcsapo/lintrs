@@ -84,7 +84,10 @@ export function parseRuleId(ruleId) {
   return { pluginName, ruleName: ruleId.slice(pluginName.length + 1) };
 }
 
-/** The first `require` that can resolve ESLint, from each directory in order. */
+const hostRequire = createRequire(import.meta.url);
+
+/** The first `require` that can resolve ESLint, from each directory in order,
+ * falling back to lintrs's own bundled ESLint when the consumer omits it. */
 function eslintResolver(directories) {
   for (const directory of directories) {
     const require = createRequire(join(directory, "noop.js"));
@@ -93,6 +96,10 @@ function eslintResolver(directories) {
       return require;
     } catch {}
   }
+  try {
+    hostRequire.resolve("eslint");
+    return hostRequire;
+  } catch {}
   throw new Error(`Cannot find module 'eslint' from ${directories.join(", ")}`);
 }
 

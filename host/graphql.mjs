@@ -4,9 +4,17 @@ import { globSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
+const hostRequire = createRequire(import.meta.url);
+
 export function createGraphQLHost(root) {
   const require = createRequire(join(root, "eslint.config.mjs"));
-  const eslintRequire = createRequire(require.resolve("eslint"));
+  let eslintPath;
+  try {
+    eslintPath = require.resolve("eslint");
+  } catch {
+    eslintPath = hostRequire.resolve("eslint");
+  }
+  const eslintRequire = createRequire(eslintPath);
   const SourceCode = loadSourceCode(eslintRequire, require);
   const { FileReport } = eslintRequire("./linter/file-report.js");
   const selectors = eslintRequire("./linter/esquery.js");

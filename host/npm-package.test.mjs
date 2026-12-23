@@ -5,13 +5,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -138,7 +138,11 @@ test(
       ).bin;
       mkdirSync(join(dir, "node_modules/.bin"), { recursive: true });
       for (const [name, target] of Object.entries(bins)) {
-        chmodSync(join(dir, "node_modules/@lintrs/cli", target), 0o755);
+        assert.notEqual(
+          statSync(join(dir, "node_modules/@lintrs/cli", target)).mode & 0o111,
+          0,
+          `expected packed ${target} to have executable permissions`,
+        );
         symlinkSync(
           join("..", "@lintrs/cli", target),
           join(dir, "node_modules/.bin", name),

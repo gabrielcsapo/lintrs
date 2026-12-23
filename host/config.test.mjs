@@ -161,3 +161,41 @@ test("loadSourceCode matches require('eslint').SourceCode and supports fallback"
   );
   assert.equal(fallback, upstream);
 });
+
+test("loadConfig and createGraphQLHost fall back to bundled eslint when consumer has no eslint installed", async t => {
+  const { mkdirSync, mkdtempSync, rmSync, symlinkSync } =
+    await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { dirname } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "lintrs-no-eslint-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+  const configFile = join(dir, "eslint.config.mjs");
+  const jsFile = join(dir, "sample.js");
+  writeFileSync(
+    configFile,
+    'export default [{ files: ["**/*.js"], rules: { "no-debugger": "error" } }];\n',
+  );
+  writeFileSync(jsFile, "debugger;\n");
+
+  // Provide `@graphql-eslint/eslint-plugin` in `dir/node_modules` WITHOUT `eslint`.
+  const projectRequire = createRequire(import.meta.url);
+  const gqlPkgJson = projectRequire.resolve(
+    "@graphql-eslint/eslint-plugin/package.json",
+  );
+  mkdirSync(join(dir, "node_modules/@graphql-eslint"), { recursive: true });
+  symlinkSync(
+    dirname(gqlPkgJson),
+    join(dir, "node_modules/@graphql-eslint/eslint-plugin"),
+  );
+
+  const fromTmpRequire = createRequire(join(dir, "package.json"));
+  assert.throws(() => fromTmpRequire.resolve("eslint"));
+
+  const loaded = await loadConfig(configFile);
+  assert.equal(loaded.configs.getConfig(jsFile).rules["no-debugger"][0], 2);
+
+  const { createGraphQLHost } = await import("./graphql.mjs");
+  const lintGraphQL = createGraphQLHost(dir);
+  assert.equal(typeof lintGraphQL.prepare, "function");
+});
