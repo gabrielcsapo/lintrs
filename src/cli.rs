@@ -3,9 +3,9 @@
 //! clap stays the single source of truth for argument semantics.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use clap::{ArgGroup, Parser};
+use clap::{ArgGroup, CommandFactory, Parser};
 use serde::{Serialize, Serializer};
 
 /// Runs unchanged ESLint-compatible rules with Rust parsing and type services.
@@ -268,26 +268,26 @@ pub const WARM_CACHE_WITH_FIX: &str =
 /// literal `@x`), matching `expandFlagFiles` in `host/persistent-worker.mjs` so
 /// CLI callers can pass arbitrarily large file lists without hitting `E2BIG`.
 /// Existing `@scope/...` paths on disk and values of options like `-f @scope/x`
-/// are preserved verbatim.
-fn expand_response_files(args: Vec<OsString>) -> Result<Vec<OsString>, clap::Error> {
-    const VALUE_FLAGS: &[&str] = &[
-        "-c",
-        "--config",
-        "-f",
-        "--format",
-        "-o",
-        "--output-file",
-        "--max-warnings",
-        "--fix-type",
-        "--files-report",
-        "--concurrency",
-        "--max-concurrency",
-        "--print-config",
-        "--cache-dir",
-        "--worker-max-rss",
-        "--cache-location",
-        "--cache-strategy",
-    ];
+/// are preserved verbatim. Relative paths resolve from `cwd`.
+fn expand_response_files(args: Vec<OsString>, cwd: &Path) -> Result<Vec<OsString>, clap::Error> {
+    if !args
+        .iter()
+        .skip(1)
+        .any(|arg| arg.as_encoded_bytes().starts_with(b"@"))
+    {
+        return Ok(args);
+    }
+    let mut command = Cli::command();
+    command.build();
+    let value_flags: Vec<String> = command
+        .get_arguments()
+        .filter(|arg| arg.get_action().takes_values())
+        .flat_map(|arg| {
+            let long = arg.get_long().map(|name| format!("--{name}"));
+            let short = arg.get_short().map(|name| format!("-{name}"));
+            long.into_iter().chain(short)
+        })
+        .collect();
     let mut expanded = Vec::with_capacity(args.len());
     let mut iter = args.into_iter();
     if let Some(program) = iter.next() {
@@ -311,14 +311,14 @@ fn expand_response_files(args: Vec<OsString>) -> Result<Vec<OsString>, clap::Err
                 expanded.push(arg);
                 continue;
             }
-            if VALUE_FLAGS.contains(&text) {
+            if value_flags.iter().any(|flag| flag == text) {
                 takes_value = true;
                 expanded.push(arg);
                 continue;
             }
         }
         if let Some(escaped) = text.strip_prefix("@@") {
-            if std::path::Path::new(text).exists() {
+            if cwd.join(text).exists() {
                 expanded.push(arg);
             } else {
                 expanded.push(OsString::from(format!("@{escaped}")));
@@ -327,11 +327,11 @@ fn expand_response_files(args: Vec<OsString>) -> Result<Vec<OsString>, clap::Err
         }
         if let Some(flagfile) = text.strip_prefix('@')
             && !flagfile.is_empty()
-            && !std::path::Path::new(text).exists()
+            && !cwd.join(text).exists()
         {
-            let path = std::path::Path::new(flagfile);
+            let path = cwd.join(flagfile);
             if path.is_file() {
-                let content = std::fs::read_to_string(path).map_err(|error| {
+                let content = std::fs::read_to_string(&path).map_err(|error| {
                     clap::Error::raw(
                         clap::error::ErrorKind::Io,
                         format!("cannot read response file `{}`: {error}\n", path.display()),
@@ -371,7 +371,7 @@ where
             return Ok(Invocation::Helper(helper));
         }
     }
-    let args = expand_response_files(args)?;
+    let args = expand_response_files(args, Path::new(""))?;
     Cli::try_parse_from(args).map(|cli| Invocation::Cli(Box::new(cli)))
 }
 
@@ -525,6 +525,8 @@ fn cli_json(cli: &Cli) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
     use clap::Parser;
 
     use super::{Cli, Concurrency, parse_concurrency, parse_json, resolve_max_concurrency};
@@ -897,13 +899,29 @@ mod tests {
         );
 
         // An existing `@scope/...` path on disk is treated as a literal path, not a response file.
-        let prev = std::env::current_dir().unwrap();
-        std::env::set_current_dir(dir.path()).unwrap();
-        let scoped_parsed = parsed(&["@scope/pkg/index.ts"]);
-        std::env::set_current_dir(prev).unwrap();
+        let expand = |args: &[&str]| {
+            let args = std::iter::once("lintrs").chain(args.iter().copied());
+            super::expand_response_files(args.map(OsString::from).collect(), dir.path()).unwrap()
+        };
         assert_eq!(
-            scoped_parsed["options"]["paths"],
-            serde_json::json!(["@scope/pkg/index.ts"])
+            expand(&["@scope/pkg/index.ts", "@files.params"]),
+            [
+                "lintrs",
+                "@scope/pkg/index.ts",
+                "--quiet",
+                "src/a.ts",
+                "src/b.ts"
+            ]
         );
+
+        // Every option taking a value keeps an `@` value, long or short.
+        for flag in ["-c", "--config", "-o", "--cache-location", "--print-config"] {
+            assert_eq!(
+                expand(&[flag, "@files.params"]),
+                ["lintrs", flag, "@files.params"]
+            );
+        }
+        // A boolean flag takes none.
+        assert_eq!(expand(&["--fix", "@files.params"]).len(), 5);
     }
 }
