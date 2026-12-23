@@ -690,3 +690,29 @@ test("prematchFiles batch-matches chunked RegexSet globs, function matchers, and
     );
   }
 });
+
+test("prematchFiles matches `?` against UTF-16 units as minimatch does", async () => {
+  const { prematchFiles } = await import("./config-array.mjs");
+  const entries = [
+    { ignores: ["skip-?/", "gone-??/"] },
+    { files: ["**/*.js"] },
+    { files: ["**/?.js"], settings: { one: true } },
+    { files: ["**/??.js"], settings: { two: true } },
+  ];
+  const fast = await configs(OptimizedConfigArray, entries);
+  const upstream = await configs(FlatConfigArray, entries);
+  const targets = [];
+  for (const dir of ["src", "skip-a", "skip-😀", "gone-ab", "gone-😀"]) {
+    for (const name of ["a", "é", "😀", "ab", "a😀"]) {
+      targets.push(file(`${dir}/${name}.js`));
+    }
+  }
+  prematchFiles(fast, targets);
+  for (const target of targets) {
+    assert.deepEqual(
+      fast.getConfigWithStatus(target),
+      upstream.getConfigWithStatus(target),
+      target,
+    );
+  }
+});

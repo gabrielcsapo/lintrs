@@ -10,6 +10,10 @@ const UNIVERSAL_PATTERN = /^\*$|^!|\/\*{1,2}$/u;
 const MINIMATCH_OPTIONS = { dot: true, allowWindowsEscape: true };
 const PREMATCH_FILES = Symbol("lintrs.prematchFiles");
 const MIN_PREMATCH_BATCH = 16;
+// Paths the Rust matcher cannot match as minimatch does: NUL separates paths
+// in a batch, and `?` matches one UTF-16 unit, so half of a surrogate pair,
+// where Rust matches the whole character. They match one by one in JavaScript.
+const NEEDS_JS_MATCH = /[\0\ud800-\udfff]/;
 const CONFIG_WITH_STATUS_EXTERNAL = Object.freeze({ status: "external" });
 const CONFIG_WITH_STATUS_IGNORED = Object.freeze({ status: "ignored" });
 const CONFIG_WITH_STATUS_UNCONFIGURED = Object.freeze({
@@ -1171,8 +1175,7 @@ export function configArrayClass(eslintRequire) {
             relDir === "" ||
             EXTERNAL_PATH_REGEX.test(relDir) ||
             dirCache.has(relDir) ||
-            !relDir.isWellFormed() ||
-            relDir.includes("\0")
+            NEEDS_JS_MATCH.test(relDir)
           ) {
             continue;
           }
@@ -1277,7 +1280,7 @@ export function configArrayClass(eslintRequire) {
           cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
           continue;
         }
-        if (!rel.isWellFormed() || rel.includes("\0")) continue;
+        if (NEEDS_JS_MATCH.test(rel)) continue;
         let relIdx = relToIndex.get(rel);
         if (relIdx === undefined) {
           relIdx = uniqueRels.length;

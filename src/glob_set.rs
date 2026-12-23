@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, RwLock, Weak};
 
 use rayon::prelude::*;
 use regex::{RegexSet, RegexSetBuilder};
@@ -36,7 +36,10 @@ pub(crate) struct GlobRegexSet {
     batches: Vec<Batch>,
 }
 
-type SharedEntry = (Arc<[String]>, Arc<GlobRegexSet>);
+/// Weak, so a set is freed with the last config array using it: patterns depend
+/// on the files linted, and a long-lived process (`--lsp`, persistent workers)
+/// would otherwise keep one for every selection it ever linted.
+type SharedEntry = (Box<[String]>, Weak<GlobRegexSet>);
 
 static SHARED_SETS: LazyLock<RwLock<HashMap<u64, Vec<SharedEntry>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
@@ -119,30 +122,35 @@ impl GlobRegexSet {
         Ok(Self { batches })
     }
 
-    /// Returns a process-wide cached [`GlobRegexSet`] so worker threads with
-    /// identical config plans share compiled DFAs without recompiling.
+    /// Returns the process-wide [`GlobRegexSet`] for `patterns` while any thread
+    /// holds it, so worker threads with identical config plans share compiled
+    /// DFAs without recompiling.
     pub(crate) fn shared(patterns: Vec<String>) -> Result<Arc<Self>, String> {
+        fn find(bucket: &[SharedEntry], patterns: &[String]) -> Option<Arc<GlobRegexSet>> {
+            bucket
+                .iter()
+                .find(|(stored, _)| stored.as_ref() == patterns)
+                .and_then(|(_, set)| set.upgrade())
+        }
+
         let key = hash_patterns(&patterns);
         if let Ok(guard) = SHARED_SETS.read()
-            && let Some(bucket) = guard.get(&key)
+            && let Some(set) = guard.get(&key).and_then(|bucket| find(bucket, &patterns))
         {
-            for (stored_patterns, set) in bucket {
-                if stored_patterns.as_ref() == patterns.as_slice() {
-                    return Ok(Arc::clone(set));
-                }
-            }
+            return Ok(set);
         }
 
         let compiled = Arc::new(Self::compile(&patterns)?);
-        let stored_key: Arc<[String]> = patterns.into();
         if let Ok(mut guard) = SHARED_SETS.write() {
+            guard.retain(|_, bucket| {
+                bucket.retain(|(_, set)| set.strong_count() > 0);
+                !bucket.is_empty()
+            });
             let bucket = guard.entry(key).or_default();
-            for (existing_patterns, existing_set) in bucket.iter() {
-                if existing_patterns.as_ref() == stored_key.as_ref() {
-                    return Ok(Arc::clone(existing_set));
-                }
+            if let Some(set) = find(bucket, &patterns) {
+                return Ok(set);
             }
-            bucket.push((stored_key, Arc::clone(&compiled)));
+            bucket.push((patterns.into_boxed_slice(), Arc::downgrade(&compiled)));
         }
         Ok(compiled)
     }
@@ -256,5 +264,19 @@ mod tests {
             assert_eq!(slice_for(&csr_large, i), &[(i * 5) as u32]);
         }
         assert_eq!(slice_for(&csr_large, 200), &[7]);
+    }
+
+    #[test]
+    fn shared_sets_are_freed_with_their_last_user() {
+        let patterns = |name: &str| vec![format!(r"^(?:freed-{name}/[^/]*\.ts)$")];
+        let first = GlobRegexSet::shared(patterns("a")).unwrap();
+        let weak = std::sync::Arc::downgrade(&first);
+        drop(first);
+        assert!(weak.upgrade().is_none());
+
+        let again = GlobRegexSet::shared(patterns("a")).unwrap();
+        let _other = GlobRegexSet::shared(patterns("b")).unwrap();
+        let cached = GlobRegexSet::shared(patterns("a")).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&again, &cached));
     }
 }
