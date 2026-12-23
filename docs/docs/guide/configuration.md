@@ -66,7 +66,7 @@ export default [{ files: ["src/**/*.ts"], rules: { "no-debugger": "error" } }];
 
 Without `-c`, lintrs reads `./eslint.config.mjs`, so the root is the same
 directory. ESLint itself is loaded from the working directory first, then
-from beside the config module.
+from beside the config module, then from lintrs's own dependencies.
 
 ### Loading heavy plugins only when needed
 
@@ -96,6 +96,8 @@ export default [
 ```
 
 A run that lints no `*.stories.tsx` file never loads `eslint-plugin-storybook`.
+Nor does a rule set to `"off"`: unlike ESLint, lintrs does not read a getter
+just to turn its rule off (`--print-config` does, to print what ESLint prints).
 This is ESLint's own plugin contract, so the config works identically in
 ESLint and its editor integrations. Node 24 can `require()` an ES module
 plugin that has no top-level `await`. With `--concurrency`, each thread reads

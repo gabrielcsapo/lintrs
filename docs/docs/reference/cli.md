@@ -6,7 +6,7 @@ lintrs [--config <file>] [--format <name|path>] [--output-file <file>] [--quiet]
        [--no-warn-ignored] [--no-error-on-unmatched-pattern] [--no-inline-config]
        [--require-native] [--files-report <file>] [--concurrency <n|auto|off>]
        [--max-concurrency <n>] [--cache] [--cache-location <path>]
-       [--cache-strategy <metadata|content>] [paths...]
+       [--cache-strategy <metadata|content>] [@<file>] [paths...]
 lintrs [--config <file>] --print-config <file>
 lintrs [--config <file>] --warm-cache [--cache-dir <dir>]
 lintrs --worker | --persistent_worker [--worker-max-rss <MB>] [startup flags]
@@ -37,6 +37,7 @@ lintrs --lsp [--config <file>] [--quiet] [--require-native] [--cache-dir <dir>]
 | `--cache`, `--cache-location <path>`, `--cache-strategy <metadata\|content>` | Accepted for ESLint compatibility and ignored: lintrs keeps no per-file result cache, so every run lints every file. `--cache-strategy` must still be `metadata` or `content`.                                                              |
 | `--no-config-lookup`                                                         | Accepted for ESLint compatibility. lintrs reads only `--config` (or `eslint.config.mjs`) and never searches parent directories (only [`--lsp`](#editor-integration) looks configs up), so it changes nothing.                               |
 | `--version`                                                                  | Print the version.                                                                                                                                                                                                                          |
+| `@<file>`                                                                    | Read more arguments from `<file>`, one per line. See [Response files](#response-files).                                                                                                                                                     |
 | `paths...`                                                                   | Files or directories. Default: `.`. See [File selection](#file-selection).                                                                                                                                                                  |
 
 | Exit code | Meaning                                                                                                                                                                                           |
