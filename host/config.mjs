@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { configArrayClass } from "./config-array.mjs";
+import { configArrayClass, enableLazyOffRules } from "./config-array.mjs";
 import { loadBuiltinRules } from "./eslint-internals.mjs";
 import { ensureTypeScriptLoader } from "./ts-loader.mjs";
 
@@ -126,7 +126,7 @@ export function scopeConfigLoads(scope) {
 export async function loadConfig(
   path,
   exportName = process.env.LINTRS_CONFIG_EXPORT ?? "default",
-  { overrideConfig = [], basePath } = {},
+  { overrideConfig = [], basePath, deferLazyOffRules = true } = {},
 ) {
   const entry = resolve(path);
   if (!/\.[cm]?js$/.test(entry)) {
@@ -135,13 +135,20 @@ export async function loadConfig(
     );
   }
   const root = basePath === undefined ? dirname(entry) : resolve(basePath);
-  const cacheKey = `${entry}\0${exportName}\0${root}`;
+  const cacheKey = `${entry}\0${exportName}\0${root}\0${deferLazyOffRules ? 1 : 0}`;
   if (overrideConfig.length === 0) {
     const cached = getCachedStaticConfig(cacheKey);
     if (cached !== undefined) return cached;
   }
   return loadScope(() =>
-    evaluateConfig(entry, exportName, overrideConfig, root, cacheKey),
+    evaluateConfig(
+      entry,
+      exportName,
+      overrideConfig,
+      root,
+      cacheKey,
+      deferLazyOffRules,
+    ),
   );
 }
 
@@ -151,6 +158,7 @@ async function evaluateConfig(
   overrideConfig,
   root,
   cacheKey,
+  deferLazyOffRules,
 ) {
   // The project's ESLint first, then the one beside the config module.
   const require = eslintResolver(
@@ -176,6 +184,7 @@ async function evaluateConfig(
       : [...[fileConfig].flat(), ...overrideConfig],
     { basePath: root },
   );
+  if (deferLazyOffRules) enableLazyOffRules(configs);
   await configs.normalize();
   const plugins = new Map();
   for (const config of configs) {

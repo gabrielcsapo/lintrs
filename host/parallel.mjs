@@ -22,9 +22,17 @@ import {
 } from "node:worker_threads";
 
 import { loadConfig, resolveRules } from "./config.mjs";
-import { applyMatchedGroups, exportMatchedGroups } from "./config-array.mjs";
+import {
+  applyMatchedGroups,
+  exportMatchedGroups,
+  prematchFiles,
+} from "./config-array.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
-import { checkRequireNative, findFiles } from "./engine.mjs";
+import {
+  checkRequireNative,
+  discoverFilesForLint,
+  findFiles,
+} from "./engine.mjs";
 import { pinNativeBinding } from "./native/home.mjs";
 import { profiler } from "./profile.mjs";
 import { workerExecArgv } from "./ts-loader.mjs";
@@ -945,15 +953,18 @@ export async function lint({
     onConfig?.(loadedConfig);
     const { configs } = loadedConfig;
     warmRuntime(configs);
-    const discover = () =>
-      findFiles(paths, configs, {
-        cwd: basePath,
-        textOverrides,
-        warnIgnored,
-        errorOnUnmatchedPattern,
-      });
-    const { files, ignored } =
-      profile?.phase("File discovery", discover) ?? discover();
+    const {
+      files,
+      ignored,
+      candidateScopedConfig,
+      scopedConfig: preScopedConfig,
+    } = await discoverFilesForLint(paths, loadedConfig, scopeConfig, {
+      cwd: basePath,
+      textOverrides,
+      warnIgnored,
+      errorOnUnmatchedPattern,
+      profile,
+    });
     if (files.length === 0) return ignored;
     // Explicit files that are not linted report a warning each (ESLint's
     // ignore results), sorted in with the linted files' results, so the
@@ -993,10 +1004,11 @@ export async function lint({
           keepSource: keepSourceOption,
           allowMultipleRegistrations,
           textOverrides,
-          loadedConfig: await (profile?.phaseAsync(
-            "Configuration scoping",
-            () => scopeConfig(loadedConfig, files),
-          ) ?? scopeConfig(loadedConfig, files)),
+          loadedConfig:
+            candidateScopedConfig ??
+            (await (profile?.phaseAsync("Configuration scoping", () =>
+              scopeConfig(loadedConfig, files),
+            ) ?? scopeConfig(loadedConfig, files))),
         }),
       );
     }
@@ -1122,10 +1134,12 @@ export async function lint({
         finalizerToken,
         keepSource,
       });
-    const scopedConfig = await (profile?.phaseAsync(
-      "Configuration scoping",
-      () => scopeConfig(loadedConfig, orderedFiles),
-    ) ?? scopeConfig(loadedConfig, orderedFiles));
+    const scopedConfig =
+      preScopedConfig ??
+      (await (profile?.phaseAsync("Configuration scoping", () =>
+        scopeConfig(loadedConfig, orderedFiles),
+      ) ?? scopeConfig(loadedConfig, orderedFiles)));
+    prematchFiles(scopedConfig.configs, orderedFiles);
     // When native Rust rules are present, resolve/build enabled native
     // libraries on the main thread BEFORE any thread starts linting so cargo
     // never forks after a thread allocates raw-transfer buffers. Both use
@@ -1290,6 +1304,24 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
         "Configuration scoping",
         () => scopeConfig(loaded, files),
       ) ?? scopeConfig(loaded, files));
+      // Warm this worker's guaranteed seed file config (loading active rule
+      // modules and compiling rule schemas) while the main thread prepares
+      // shared type-service projects and native rule libraries.
+      if (
+        workerData.workerIndex < startingThreads(workers, work.governor) &&
+        workerData.workerIndex < files.length
+      ) {
+        const warmSeedConfig = () => {
+          try {
+            scopedConfig.configs.getConfig(files[workerData.workerIndex]);
+          } catch {
+            // Defer any config error to claim time so normal failure reporting runs.
+          }
+        };
+        if (profile !== undefined)
+          profile.phase("File configuration", warmSeedConfig);
+        else warmSeedConfig();
+      }
       const { sharedProjects, resolvedNativeLibraries, prematchedGroups } =
         await startPromise;
       applyMatchedGroups(scopedConfig.configs, files, prematchedGroups);

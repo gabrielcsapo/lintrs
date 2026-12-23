@@ -280,3 +280,86 @@ export default [
     },
   );
 });
+
+test("getter-backed disabled rules never load during lint unless re-enabled inline (preserving defaultOptions)", async t => {
+  const dir = mkdtempSync(join(root, "host", ".fixture-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `const lazyPlugin = {
+  meta: { name: "lazy" },
+  rules: {
+    get neverLoaded() {
+      throw new Error("disabled rule getter should not run");
+    },
+    get inlineEnabled() {
+      return {
+        meta: {
+          type: "problem",
+          defaultOptions: [{ prefix: "DEFAULT" }],
+          schema: [{
+            type: "object",
+            properties: { prefix: { type: "string" }, extra: { type: "string" } },
+            required: ["prefix"],
+            additionalProperties: false,
+          }],
+        },
+        create(context) {
+          const [{ prefix, extra = "" }] = context.options;
+          return {
+            DebuggerStatement(node) {
+              context.report({ node, message: prefix + ":" + extra });
+            },
+          };
+        },
+      };
+    },
+    active: {
+      meta: { schema: [] },
+      create(context) {
+        return {
+          EmptyStatement(node) {
+            context.report({ node, message: "empty" });
+          },
+        };
+      },
+    },
+  },
+};
+export default [{
+  files: ["**/*.js"],
+  plugins: { lazy: lazyPlugin },
+  rules: {
+    "lazy/neverLoaded": "off",
+    "lazy/inlineEnabled": ["off", { extra: "CFG" }],
+    "lazy/active": "error",
+  },
+}];
+`,
+  );
+  writeFileSync(join(dir, "plain.js"), ";\n");
+  writeFileSync(
+    join(dir, "inline.js"),
+    '/* eslint lazy/inlineEnabled: "error" */\ndebugger;\n',
+  );
+  for (const concurrency of ["off", "2"]) {
+    const actual = lintrs(dir, [
+      "--concurrency",
+      concurrency,
+      "plain.js",
+      "inline.js",
+    ]);
+    assert.equal(actual.status, 1, actual.stderr);
+    const byFile = new Map(
+      actual.results.map(r => [
+        r.filePath.endsWith("plain.js") ? "plain.js" : "inline.js",
+        r.messages.map(m => `${m.ruleId}:${m.message}`),
+      ]),
+    );
+    assert.deepEqual(byFile.get("plain.js"), ["lazy/active:empty"]);
+    assert.deepEqual(byFile.get("inline.js"), [
+      "lazy/inlineEnabled:DEFAULT:CFG",
+    ]);
+  }
+});

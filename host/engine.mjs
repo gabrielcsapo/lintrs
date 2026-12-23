@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
 import { nativeBinding } from "./native/home.mjs";
+import { prematchFiles } from "./config-array.mjs";
 import { loadConfig, resolveRules } from "./config.mjs";
 import { loadSourceCode } from "./eslint-internals.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
@@ -562,7 +563,10 @@ export function findFiles(
       if (stat.isDirectory()) visit(child);
       else if (stat.isFile() && LINTABLE_FILE.test(child)) {
         files.add(child);
-        matched ||= configs.getConfig(child) !== undefined;
+        matched ||=
+          typeof configs.getConfigStatus === "function"
+            ? configs.getConfigStatus(child) === "matched"
+            : configs.getConfig(child) !== undefined;
       }
     }
   };
@@ -576,25 +580,205 @@ export function findFiles(
         : new NoFilesFoundError(patterns[0]);
   }
 
+  if (warnIgnored && explicit.length > 0) prematchFiles(configs, explicit);
   const ignored = new Map();
   for (const filePath of explicit) {
     if (!warnIgnored) {
       if (LINTABLE_FILE.test(filePath)) files.add(filePath);
-    } else if (configs.getConfig(filePath) === undefined) {
+      continue;
+    }
+    const status =
+      typeof configs.getConfigStatus === "function"
+        ? configs.getConfigStatus(filePath)
+        : configs.getConfig(filePath) === undefined
+          ? "unconfigured"
+          : "matched";
+    if (status !== "matched") {
       if (!ignored.has(filePath))
-        ignored.set(
-          filePath,
-          createIgnoreResult(
-            filePath,
-            cwd,
-            configs.getConfigStatus?.(filePath) ?? "unconfigured",
-          ),
-        );
-    } else if (LINTABLE_FILE.test(filePath)) files.add(filePath);
+        ignored.set(filePath, createIgnoreResult(filePath, cwd, status));
+    } else if (LINTABLE_FILE.test(filePath)) {
+      files.add(filePath);
+    } else {
+      configs.getConfig(filePath);
+    }
   }
   return {
     files: [...files].sort(),
     ignored: [...ignored.keys()].sort().map(file => ignored.get(file)),
+  };
+}
+
+/**
+ * Discovers files like `findFiles`, scoping `loadedConfig` to the candidate
+ * file set BEFORE running `warnIgnored` / directory-match checks whenever at
+ * most one directory search is active. Returns `{ files, ignored, scopedConfig }`,
+ * where `scopedConfig` is non-undefined when `files` equals the exact candidate
+ * set already passed to `scopeFn` (so callers can reuse `scopedConfig` and its
+ * recorded file matches without scoping or matching a second time).
+ */
+export async function discoverFilesForLint(
+  paths,
+  loadedConfig,
+  scopeFn,
+  {
+    cwd = process.cwd(),
+    textOverrides,
+    warnIgnored = true,
+    errorOnUnmatchedPattern = true,
+    profile,
+  } = {},
+) {
+  const { configs } = loadedConfig;
+  const phase = (name, fn) => (profile ? profile.phase(name, fn) : fn());
+  const scan = () => {
+    const explicit = [];
+    const missing = [];
+    const searches = new Map([[resolve(cwd), []]]);
+    for (const pattern of paths) {
+      const filePath = resolve(cwd, pattern);
+      if (textOverrides?.has(filePath)) {
+        explicit.push(filePath);
+        continue;
+      }
+      let stat;
+      try {
+        stat = lstatSync(filePath);
+      } catch {
+        missing.push(pattern.replace(/\\/gu, "/"));
+        continue;
+      }
+      if (stat.isSymbolicLink()) throw symlinkError(filePath);
+      if (stat.isFile()) explicit.push(filePath);
+      else if (stat.isDirectory()) {
+        const patterns = searches.get(filePath);
+        if (patterns === undefined)
+          searches.set(filePath, [pattern.replace(/\\/gu, "/")]);
+        else patterns.push(pattern.replace(/\\/gu, "/"));
+      }
+    }
+    const activeSearches = [...searches.entries()].filter(
+      ([, patterns]) => patterns.length > 0,
+    );
+    if (
+      activeSearches.length > 1 ||
+      (!warnIgnored &&
+        (activeSearches.length === 0 || !errorOnUnmatchedPattern))
+    ) {
+      return { fallback: true };
+    }
+    if (errorOnUnmatchedPattern && missing.length > 0)
+      throw new NoFilesFoundError(missing[0]);
+
+    const dirCandidates = [];
+    if (activeSearches.length === 1) {
+      const [directory] = activeSearches[0];
+      const visit = dirPath => {
+        if (configs.isDirectoryIgnored(dirPath)) return;
+        for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+          const child = join(dirPath, entry.name);
+          const stat =
+            entry.isFile() || entry.isDirectory() || entry.isSymbolicLink()
+              ? entry
+              : lstatSync(child);
+          if (stat.isSymbolicLink()) throw symlinkError(child);
+          if (stat.isDirectory()) visit(child);
+          else if (stat.isFile() && LINTABLE_FILE.test(child)) {
+            dirCandidates.push(child);
+          }
+        }
+      };
+      visit(directory);
+    }
+    const uniqueCandidates = new Set(dirCandidates);
+    for (const filePath of explicit) uniqueCandidates.add(filePath);
+    return {
+      fallback: false,
+      explicit,
+      activeSearches,
+      dirCandidates,
+      allCandidates: [...uniqueCandidates],
+    };
+  };
+
+  const scanned = phase("File discovery", scan);
+  if (scanned.fallback) {
+    const result = phase("File discovery", () =>
+      findFiles(paths, configs, {
+        cwd,
+        textOverrides,
+        warnIgnored,
+        errorOnUnmatchedPattern,
+      }),
+    );
+    return { ...result, scopedConfig: undefined };
+  }
+
+  const scopedConfig =
+    scanned.allCandidates.length > 0
+      ? await (profile?.phaseAsync("Configuration scoping", () =>
+          scopeFn(loadedConfig, scanned.allCandidates),
+        ) ?? scopeFn(loadedConfig, scanned.allCandidates))
+      : undefined;
+  const activeConfigs = (scopedConfig ?? loadedConfig).configs;
+
+  const finish = () => {
+    if (warnIgnored && scanned.explicit.length > 0) {
+      prematchFiles(activeConfigs, scanned.explicit);
+    }
+    const files = new Set();
+    if (scanned.activeSearches.length === 1) {
+      const [directory, patterns] = scanned.activeSearches[0];
+      let matched = !errorOnUnmatchedPattern;
+      for (const child of scanned.dirCandidates) {
+        files.add(child);
+        matched ||=
+          typeof activeConfigs.getConfigStatus === "function"
+            ? activeConfigs.getConfigStatus(child) === "matched"
+            : activeConfigs.getConfig(child) !== undefined;
+      }
+      if (!matched)
+        throw containsFile(directory)
+          ? new AllFilesIgnoredError(patterns[0])
+          : new NoFilesFoundError(patterns[0]);
+    }
+
+    const ignored = new Map();
+    for (const filePath of scanned.explicit) {
+      if (!warnIgnored) {
+        if (LINTABLE_FILE.test(filePath)) files.add(filePath);
+        continue;
+      }
+      const status =
+        typeof activeConfigs.getConfigStatus === "function"
+          ? activeConfigs.getConfigStatus(filePath)
+          : activeConfigs.getConfig(filePath) === undefined
+            ? "unconfigured"
+            : "matched";
+      if (status !== "matched") {
+        if (!ignored.has(filePath))
+          ignored.set(filePath, createIgnoreResult(filePath, cwd, status));
+      } else if (LINTABLE_FILE.test(filePath)) {
+        files.add(filePath);
+      } else {
+        activeConfigs.getConfig(filePath);
+      }
+    }
+    return {
+      files: [...files].sort(),
+      ignored: [...ignored.keys()].sort().map(file => ignored.get(file)),
+    };
+  };
+
+  const { files, ignored } = phase("File discovery", finish);
+  return {
+    files,
+    ignored,
+    candidateScopedConfig: scopedConfig,
+    scopedConfig:
+      scopedConfig !== undefined &&
+      files.length === scanned.allCandidates.length
+        ? scopedConfig
+        : undefined,
   };
 }
 
@@ -606,11 +790,15 @@ export function selectFiles(
   configs,
   { allowEmpty = false, textOverrides } = {},
 ) {
-  const files = findFiles(paths, configs, {
+  const candidates = findFiles(paths, configs, {
     textOverrides,
     warnIgnored: false,
     errorOnUnmatchedPattern: !allowEmpty,
-  }).files.filter(file => configs.getConfig(file) !== undefined);
+  }).files;
+  prematchFiles(configs, candidates);
+  const files = candidates.filter(
+    file => configs.getConfig(file) !== undefined,
+  );
   if (!allowEmpty && files.length === 0)
     throw new Error("No configured files selected");
   return files;

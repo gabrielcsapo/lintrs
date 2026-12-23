@@ -25,6 +25,7 @@ oxc_estree_tokens = "=0.161.0"
 oxc_parser = "=0.161.0"
 oxc_semantic = "=0.161.0"
 oxc_span = "=0.161.0"
+rayon = "1.12.0"
 regex = "1.13.1"
 rustc-hash = "2"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -94,6 +95,7 @@ oxc_estree_tokens.workspace = true
 oxc_parser.workspace = true
 oxc_semantic.workspace = true
 oxc_span.workspace = true
+rayon.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

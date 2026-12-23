@@ -1,3 +1,4 @@
+import { hasLazyRuleGetter } from "./config-array.mjs";
 import { loadSourceCode } from "./eslint-internals.mjs";
 import { hostCommand } from "./host-command.mjs";
 import { createRequire } from "node:module";
@@ -6,6 +7,7 @@ const require = createRequire(import.meta.url);
 const eslintRequire = createRequire(require.resolve("eslint"));
 const { ConfigCommentParser } = eslintRequire("@eslint/plugin-kit");
 const { Config } = eslintRequire("./config/config.js");
+const { deepMergeArrays } = eslintRequire("./shared/deep-merge-arrays.js");
 const { assertIsRuleSeverity } = eslintRequire(
   "./config/flat-config-schema.js",
 );
@@ -221,9 +223,23 @@ export function inlineConfigFromSource(source, base, rules) {
           typeof setting[0] === "number" ? setting[0] : levels[setting[0]];
         let validate = true;
         if (setting.length === 1 && Object.hasOwn(base.rules ?? {}, id)) {
-          setting.push(...base.rules[id].slice(1));
+          const baseOptions = base.rules[id].slice(1);
+          const mergedOptions =
+            base.rules[id][0] > 0
+              ? baseOptions
+              : deepMergeArrays(rule.meta?.defaultOptions, baseOptions);
+          if (mergedOptions.length > 0) setting.push(...mergedOptions);
           // An enabled rule's options were validated with its config.
           if (base.rules[id][0] > 0) validate = false;
+        } else {
+          const mergedOptions = deepMergeArrays(
+            rule.meta?.defaultOptions,
+            setting.slice(1),
+          );
+          if (mergedOptions.length > 0) {
+            setting.length = 1;
+            setting.push(...mergedOptions);
+          }
         }
         if (validate) base.validateRulesConfig({ [id]: setting });
         rules.set(id, rule);
@@ -249,7 +265,25 @@ export function inlineConfigFromSource(source, base, rules) {
       }
     }
   }
+  let deferredOff;
+  for (const [ruleId, rawSetting] of Object.entries(merged)) {
+    if (inline.has(ruleId)) continue;
+    const severity = Array.isArray(rawSetting) ? rawSetting[0] : rawSetting;
+    if (
+      (severity === 0 || severity === "off") &&
+      hasLazyRuleGetter(ruleId, base.plugins)
+    ) {
+      deferredOff ??= Object.create(null);
+      deferredOff[ruleId] = Array.isArray(rawSetting)
+        ? [0, ...rawSetting.slice(1)]
+        : [0];
+      delete merged[ruleId];
+    }
+  }
   const normalized = new Config({ ...base, language: "@/js", rules: merged });
+  if (deferredOff !== undefined) {
+    Object.assign(normalized.rules, deferredOff);
+  }
   if (globals !== undefined) globalConfigs.set(normalized, globals);
   if (problems.length > 0) problemConfigs.set(normalized, problems);
   return normalized;

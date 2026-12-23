@@ -1,12 +1,19 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { compileFastGlob } from "./glob-match.mjs";
+import { compileFastGlobSource } from "./glob-match.mjs";
+import { nativeBinding } from "./native/home.mjs";
 
 const META_FIELDS = new Set(["name", "basePath"]);
 const EXTERNAL_PATH_REGEX = /^\.\.(?:\/|$)/u;
 const UNIVERSAL_PATTERN = /^\*$|^!|\/\*{1,2}$/u;
 const MINIMATCH_OPTIONS = { dot: true, allowWindowsEscape: true };
+const PREMATCH_FILES = Symbol("lintrs.prematchFiles");
+const MIN_PREMATCH_BATCH = 16;
+// Paths the Rust matcher cannot match as minimatch does: NUL separates paths
+// in a batch, and `?` matches one UTF-16 unit, so half of a surrogate pair,
+// where Rust matches the whole character. They match one by one in JavaScript.
+const NEEDS_JS_MATCH = /[\0\ud800-\udfff]/;
 const CONFIG_WITH_STATUS_EXTERNAL = Object.freeze({ status: "external" });
 const CONFIG_WITH_STATUS_IGNORED = Object.freeze({ status: "ignored" });
 const CONFIG_WITH_STATUS_UNCONFIGURED = Object.freeze({
@@ -20,6 +27,89 @@ const MATCH_STATUS_UNKNOWN = -4;
 
 const recordedFileMatches = new WeakMap();
 const prematchedFileGroups = new WeakMap();
+const lazyOffConfigArrays = new WeakSet();
+
+let cachedRegexBinding;
+function loadRegexSetBinding() {
+  const configured = process.env.LINTRS_IN_PROCESS_BINDING;
+  if (configured === "") return null;
+  if (cachedRegexBinding !== undefined) return cachedRegexBinding;
+  try {
+    const candidate =
+      configured !== undefined && path.isAbsolute(configured)
+        ? configured
+        : nativeBinding();
+    const mod = createRequire(import.meta.url)(candidate);
+    cachedRegexBinding = typeof mod?.createRegexSet === "function" ? mod : null;
+  } catch {
+    cachedRegexBinding = null;
+  }
+  return cachedRegexBinding;
+}
+
+/**
+ * Batch-matches `filePaths` against `configs`'s compiled glob plan in parallel
+ * using Rust's `RegexSet` + `rayon` engine when available, populating recorded
+ * matches ahead of per-file `getConfigStatus` / `getConfig` / `exportMatchedGroups`
+ * calls.
+ */
+export function prematchFiles(configs, filePaths) {
+  if (configs !== null && typeof configs === "object") {
+    configs[PREMATCH_FILES]?.(filePaths);
+  }
+}
+
+function propertyDescriptor(obj, key) {
+  let cur = obj;
+  while (cur !== null && cur !== undefined) {
+    const desc = Object.getOwnPropertyDescriptor(cur, key);
+    if (desc !== undefined) return desc;
+    cur = Object.getPrototypeOf(cur);
+  }
+  return undefined;
+}
+
+/**
+ * Returns `true` when resolving `ruleId` from `plugins` would invoke a lazy
+ * property getter on `plugin.rules` or `plugin.rules[ruleName]`. Uses
+ * `Object.getOwnPropertyDescriptor` so getters are never triggered.
+ */
+export function hasLazyRuleGetter(ruleId, plugins) {
+  if (!ruleId.includes("/")) return false;
+  const split = ruleId.startsWith("@")
+    ? ruleId.lastIndexOf("/")
+    : ruleId.indexOf("/");
+  const pluginName = ruleId.slice(0, split);
+  if (pluginName === "@") return false;
+  const plugin = plugins?.[pluginName];
+  if (plugin === null || typeof plugin !== "object") return false;
+  const rulesDesc = propertyDescriptor(plugin, "rules");
+  if (rulesDesc === undefined) return false;
+  if (rulesDesc.get !== undefined) return true;
+  const rules = rulesDesc.value;
+  if (rules === null || typeof rules !== "object") return false;
+  const ruleName = ruleId.slice(split + 1);
+  return propertyDescriptor(rules, ruleName)?.get !== undefined;
+}
+
+/**
+ * Opts `configs` into skipping lazy plugin/rule getters for disabled (`"off"`
+ * / `0`) rules during `finalizeConfig`. Kept off by default so standalone
+ * `FlatConfigArray` consumers and `--print-config` materialize `defaultOptions`
+ * on disabled rules identically to ESLint.
+ */
+export function enableLazyOffRules(configs) {
+  if (configs !== null && typeof configs === "object") {
+    lazyOffConfigArrays.add(configs);
+  }
+  return configs;
+}
+
+/** Copies lintrs-internal `ConfigArray` flags (such as lazy `"off"` rules) onto a scoped clone. */
+export function copyConfigArrayOptions(from, to) {
+  if (lazyOffConfigArrays.has(from)) lazyOffConfigArrays.add(to);
+  return to;
+}
 
 /**
  * Exports compact matched-config index groups already computed on `configs`
@@ -186,15 +276,27 @@ export function configArrayClass(eslintRequire) {
   const positiveMatchers = new Map();
   const negatedMatchers = new Map();
 
+  function makeLazyRegexMatcher(source) {
+    let re;
+    const fn = target => {
+      re ??= new RegExp(source, "s");
+      return re.test(target);
+    };
+    if (source.isWellFormed() && !source.includes("\0")) {
+      fn.regexSource = source;
+    }
+    return fn;
+  }
+
   function matcherFor(pattern, flipNegate) {
     const cache = flipNegate ? negatedMatchers : positiveMatchers;
     let fn = cache.get(pattern);
     if (fn !== undefined) return fn;
     if (flipNegate) {
       if (pattern.startsWith("!") && !pattern.startsWith("!!")) {
-        const re = compileFastGlob(pattern.slice(1));
-        if (re !== null) {
-          fn = target => re.test(target);
+        const src = compileFastGlobSource(pattern.slice(1));
+        if (src !== null) {
+          fn = makeLazyRegexMatcher(src);
           cache.set(pattern, fn);
           return fn;
         }
@@ -205,9 +307,9 @@ export function configArrayClass(eslintRequire) {
       });
       fn = target => mm.match(target);
     } else {
-      const re = compileFastGlob(pattern);
-      if (re !== null) {
-        fn = target => re.test(target);
+      const src = compileFastGlobSource(pattern);
+      if (src !== null) {
+        fn = makeLazyRegexMatcher(src);
       } else {
         const mm = new Minimatch(pattern, MINIMATCH_OPTIONS);
         fn = target => mm.match(target);
@@ -250,12 +352,53 @@ export function configArrayClass(eslintRequire) {
       throw new TypeError(`Unexpected matcher type ${pattern}.`);
     };
 
-    const compileFileList = list =>
-      list.map(element =>
-        Array.isArray(element)
-          ? element.map(compileFilePattern)
-          : compileFilePattern(element),
-      );
+    const compileFileList = list => {
+      const items = [];
+      const seen = new Set();
+      for (let i = 0; i < list.length; i++) {
+        const element = list[i];
+        if (Array.isArray(element)) {
+          const group = [];
+          for (let j = 0; j < element.length; j++) {
+            const id = compileFilePattern(element[j]);
+            if (!group.includes(id)) group.push(id);
+          }
+          const key = group.length === 1 ? group[0] : `g:${group.join(",")}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          items.push(group.length === 1 ? group[0] : group);
+        } else {
+          const id = compileFilePattern(element);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          items.push(id);
+        }
+      }
+      let commonFnId = -1;
+      let commonPatternId = -1;
+      if (items.length >= 2) {
+        const first = items[0];
+        const firstParts = Array.isArray(first) ? first : [first];
+        for (const candidate of firstParts) {
+          const sharedWithoutPriorFn = items.every(item => {
+            if (!Array.isArray(item)) return item === candidate;
+            const idx = item.indexOf(candidate);
+            if (idx === -1) return false;
+            for (let k = 0; k < idx; k++) {
+              if (item[k] < 0) return false;
+            }
+            return true;
+          });
+          if (!sharedWithoutPriorFn) continue;
+          if (candidate < 0) {
+            if (commonFnId === -1) commonFnId = -candidate - 1;
+          } else if (commonPatternId === -1) {
+            commonPatternId = candidate;
+          }
+        }
+      }
+      return { items, commonFnId, commonPatternId };
+    };
 
     const compileIgnoreList = list => {
       const items = [];
@@ -353,6 +496,80 @@ export function configArrayClass(eslintRequire) {
       };
     }
 
+    const regexSources = [];
+    const regexToMatcherIdList = [];
+    const fallbackIdsList = [];
+    const baseMemoTemplate = new Int8Array(matchers.length);
+    for (let id = 0; id < matchers.length; id++) {
+      const src = matchers[id].regexSource;
+      if (src !== undefined) {
+        regexToMatcherIdList.push(id);
+        regexSources.push(src);
+        baseMemoTemplate[id] = 0;
+      } else {
+        fallbackIdsList.push(id);
+        baseMemoTemplate[id] = -1;
+      }
+    }
+
+    // Inverted index from positive regex-backed pattern ID -> config entry indices,
+    // plus `alwaysCheckEntries` for unconditional / universal / custom-basePath /
+    // Minimatch-fallback entries, so batch matching only visits entries that can
+    // actually match a file's sparse RegexSet hits.
+    const alwaysCheckList = [];
+    const entriesByPatternId = Array.from(
+      { length: matchers.length },
+      () => [],
+    );
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index];
+      if (entry.isGlobalIgnore) continue;
+      if (
+        !entry.hasFiles ||
+        entry.basePath !== undefined ||
+        entry.universal !== null ||
+        entry.nonUniversal === null
+      ) {
+        alwaysCheckList.push(index);
+        continue;
+      }
+      let needsAlways = false;
+      const triggerIds = [];
+      for (const item of entry.nonUniversal.items) {
+        const lead = typeof item === "number" ? item : item[0];
+        if (lead === undefined || lead < 0 || baseMemoTemplate[lead] === -1) {
+          needsAlways = true;
+          break;
+        }
+        if (!triggerIds.includes(lead)) triggerIds.push(lead);
+      }
+      if (needsAlways) {
+        alwaysCheckList.push(index);
+      } else {
+        for (const patId of triggerIds) {
+          entriesByPatternId[patId].push(index);
+        }
+      }
+    }
+
+    let simpleRootGlobalIgnoreMask = null;
+    if (
+      globalIgnores.length === 1 &&
+      globalIgnores[0].basePath === undefined &&
+      globalIgnores[0].items.every(
+        item => item.kind === 0 && baseMemoTemplate[item.id] === 0,
+      )
+    ) {
+      simpleRootGlobalIgnoreMask = new Uint8Array(matchers.length);
+      for (const item of globalIgnores[0].items) {
+        simpleRootGlobalIgnoreMask[item.id] = 1;
+      }
+    }
+
+    const hasGlobalIgnoreFn = globalIgnores.some(block =>
+      block.items.some(item => item.kind === 2),
+    );
+
     const plan = {
       namespacedBasePath,
       posixFastPrefix,
@@ -362,11 +579,42 @@ export function configArrayClass(eslintRequire) {
       fnMemo: new Int8Array(fnMatchers.length),
       inCall: false,
       globalIgnores,
+      hasGlobalIgnoreFn,
       entries,
       directoryMatches: new Map(),
+      regexSources,
+      regexToMatcherId: Int32Array.from(regexToMatcherIdList),
+      fallbackIds: Int32Array.from(fallbackIdsList),
+      baseMemoTemplate,
+      alwaysCheckEntries: Int32Array.from(alwaysCheckList),
+      entriesByPatternId,
+      simpleRootGlobalIgnoreMask,
+      nativeRegexSet: undefined,
     };
     compiledPlans.set(array, plan);
     return plan;
+  }
+
+  function ensureNativeRegexSet(plan) {
+    if (plan.nativeRegexSet !== undefined) return plan.nativeRegexSet;
+    if (plan.regexSources.length === 0) {
+      plan.nativeRegexSet = null;
+      return null;
+    }
+    const binding = loadRegexSetBinding();
+    if (binding === null) {
+      plan.nativeRegexSet = null;
+      return null;
+    }
+    try {
+      plan.nativeRegexSet = binding.createRegexSet(
+        plan.regexSources.length,
+        plan.regexSources.join("\0"),
+      );
+    } catch {
+      plan.nativeRegexSet = null;
+    }
+    return plan.nativeRegexSet;
   }
 
   function fastRelative(filePath, plan) {
@@ -471,7 +719,7 @@ export function configArrayClass(eslintRequire) {
   }
 
   function matchesFileList(
-    list,
+    compiled,
     filePath,
     relPath,
     matchers,
@@ -479,6 +727,21 @@ export function configArrayClass(eslintRequire) {
     fnMatchers,
     fnMemo,
   ) {
+    if (
+      compiled.commonFnId >= 0 &&
+      fnMemo !== null &&
+      fnMemo[compiled.commonFnId] === 0
+    ) {
+      return false;
+    }
+    if (
+      compiled.commonPatternId >= 0 &&
+      memo !== null &&
+      memo[compiled.commonPatternId] === 0
+    ) {
+      return false;
+    }
+    const list = compiled.items;
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
       if (typeof item === "number") {
@@ -511,9 +774,50 @@ export function configArrayClass(eslintRequire) {
     constructor(...args) {
       super(...args);
       const accumulated = new WeakSet();
+      const baseLanguageOptions = flatConfigSchema.languageOptions;
       this[ConfigArraySymbol.schema] = new ConfigArray([], {
         schema: {
           ...flatConfigSchema,
+          languageOptions:
+            baseLanguageOptions === undefined
+              ? undefined
+              : {
+                  ...baseLanguageOptions,
+                  merge(first, second) {
+                    const merged = baseLanguageOptions.merge(first, second);
+                    const secondPo = second?.parserOptions;
+                    if (
+                      secondPo === null ||
+                      typeof secondPo !== "object" ||
+                      merged?.parserOptions === undefined
+                    )
+                      return merged;
+                    let clearedProjects =
+                      secondPo.lintrsProjects === null ||
+                      secondPo.lintrsProjects === false;
+                    let clearedPrograms =
+                      secondPo.programs === null || secondPo.programs === false;
+                    // Support `tseslint.configs.disableTypeChecked` (`{ program: null, project: false, projectService: false }`)
+                    // clearing inherited `lintrsProjects` / `programs` from earlier typed configs.
+                    const disablesTypeChecking =
+                      secondPo.program === null ||
+                      (secondPo.project === false &&
+                        secondPo.projectService === false);
+                    if (
+                      disablesTypeChecking &&
+                      first?.parserOptions !== undefined
+                    ) {
+                      if (!("lintrsProjects" in secondPo))
+                        clearedProjects = true;
+                      if (!("programs" in secondPo)) clearedPrograms = true;
+                    }
+                    if (!clearedProjects && !clearedPrograms) return merged;
+                    const nextPo = { ...merged.parserOptions };
+                    if (clearedProjects) delete nextPo.lintrsProjects;
+                    if (clearedPrograms) delete nextPo.programs;
+                    return { ...merged, parserOptions: nextPo };
+                  },
+                },
           rules: {
             ...rulesSchema,
             merge(first, second) {
@@ -536,7 +840,34 @@ export function configArrayClass(eslintRequire) {
 
     [ConfigArraySymbol.finalizeConfig](config) {
       // ESLint applies default options in place; each final config needs its own copy.
-      if (config.rules) config.rules = rulesSchema.merge({}, config.rules);
+      if (config.rules) {
+        const mergedRules = rulesSchema.merge({}, config.rules);
+        if (lazyOffConfigArrays.has(this)) {
+          let deferredOff;
+          for (const [ruleId, rawSetting] of Object.entries(mergedRules)) {
+            const severity = Array.isArray(rawSetting)
+              ? rawSetting[0]
+              : rawSetting;
+            if (
+              (severity === 0 || severity === "off") &&
+              hasLazyRuleGetter(ruleId, config.plugins)
+            ) {
+              deferredOff ??= Object.create(null);
+              deferredOff[ruleId] = Array.isArray(rawSetting)
+                ? [0, ...rawSetting.slice(1)]
+                : [0];
+              delete mergedRules[ruleId];
+            }
+          }
+          config.rules = mergedRules;
+          const finalized = super[ConfigArraySymbol.finalizeConfig](config);
+          if (deferredOff !== undefined) {
+            Object.assign(finalized.rules, deferredOff);
+          }
+          return finalized;
+        }
+        config.rules = mergedRules;
+      }
       return super[ConfigArraySymbol.finalizeConfig](config);
     }
 
@@ -621,13 +952,470 @@ export function configArrayClass(eslintRequire) {
       return configWithStatus;
     }
 
-    getConfigWithStatus(filePath) {
-      if (!canFastMatch || !this[ConfigArraySymbol.isNormalized])
-        return super.getConfigWithStatus(filePath);
-      const cache = this[ConfigArraySymbol.configCache];
-      const hit = cache.get(filePath);
-      if (hit !== undefined) return hit;
+    #evalEntryAtIndex(
+      index,
+      entry,
+      filePath,
+      relativeToBaseFilePath,
+      plan,
+      memo,
+      fnMemo,
+      matchingConfigIndices,
+      matchFound,
+    ) {
+      let rel = relativeToBaseFilePath;
+      let entryMemo = memo;
+      if (entry.basePath !== undefined) {
+        rel = toRelativePath(
+          path.resolve(plan.namespacedBasePath, filePath),
+          entry.basePath,
+        );
+        if (EXTERNAL_PATH_REGEX.test(rel)) return matchFound;
+        entryMemo = null;
+      }
 
+      const { matchers, fnMatchers } = plan;
+      if (!entry.hasFiles) {
+        if (
+          entry.ignores === null ||
+          !evalIgnoreChain(
+            entry.ignores,
+            filePath,
+            rel,
+            matchers,
+            entryMemo,
+            fnMatchers,
+            fnMemo,
+            false,
+          )
+        ) {
+          matchingConfigIndices.push(index);
+        }
+        return matchFound;
+      }
+
+      if (entry.universal !== null) {
+        if (
+          entry.nonUniversal !== null &&
+          matchesFileList(
+            entry.nonUniversal,
+            filePath,
+            rel,
+            matchers,
+            entryMemo,
+            fnMatchers,
+            fnMemo,
+          ) &&
+          (entry.ignores === null ||
+            !evalIgnoreChain(
+              entry.ignores,
+              filePath,
+              rel,
+              matchers,
+              entryMemo,
+              fnMatchers,
+              fnMemo,
+              false,
+            ))
+        ) {
+          matchingConfigIndices.push(index);
+          return true;
+        }
+        if (
+          matchesFileList(
+            entry.universal,
+            filePath,
+            rel,
+            matchers,
+            entryMemo,
+            fnMatchers,
+            fnMemo,
+          ) &&
+          (entry.ignores === null ||
+            !evalIgnoreChain(
+              entry.ignores,
+              filePath,
+              rel,
+              matchers,
+              entryMemo,
+              fnMatchers,
+              fnMemo,
+              false,
+            ))
+        ) {
+          matchingConfigIndices.push(index);
+        }
+        return matchFound;
+      }
+
+      if (
+        entry.nonUniversal !== null &&
+        matchesFileList(
+          entry.nonUniversal,
+          filePath,
+          rel,
+          matchers,
+          entryMemo,
+          fnMatchers,
+          fnMemo,
+        ) &&
+        (entry.ignores === null ||
+          !evalIgnoreChain(
+            entry.ignores,
+            filePath,
+            rel,
+            matchers,
+            entryMemo,
+            fnMatchers,
+            fnMemo,
+            false,
+          ))
+      ) {
+        matchingConfigIndices.push(index);
+        return true;
+      }
+      return matchFound;
+    }
+
+    #evalEntries(
+      filePath,
+      relativeToBaseFilePath,
+      plan,
+      memo,
+      fnMemo,
+      recorded,
+      cache,
+    ) {
+      if (
+        plan.globalIgnores.length > 0 &&
+        evalGlobalIgnores(
+          plan.globalIgnores,
+          filePath,
+          relativeToBaseFilePath,
+          plan,
+          memo,
+          fnMemo,
+        )
+      ) {
+        recorded.set(filePath, MATCH_STATUS_IGNORED);
+        cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
+        return CONFIG_WITH_STATUS_IGNORED;
+      }
+
+      const matchingConfigIndices = [];
+      let matchFound = false;
+      const entries = plan.entries;
+      for (let index = 0; index < entries.length; index++) {
+        const entry = entries[index];
+        if (entry.isGlobalIgnore) continue;
+        matchFound = this.#evalEntryAtIndex(
+          index,
+          entry,
+          filePath,
+          relativeToBaseFilePath,
+          plan,
+          memo,
+          fnMemo,
+          matchingConfigIndices,
+          matchFound,
+        );
+      }
+
+      if (!matchFound) {
+        recorded.set(filePath, MATCH_STATUS_UNCONFIGURED);
+        cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
+        return CONFIG_WITH_STATUS_UNCONFIGURED;
+      }
+
+      recorded.set(filePath, matchingConfigIndices);
+      return matchingConfigIndices;
+    }
+
+    [PREMATCH_FILES](filePaths) {
+      if (
+        !canFastMatch ||
+        !this[ConfigArraySymbol.isNormalized] ||
+        !Array.isArray(filePaths) ||
+        filePaths.length < MIN_PREMATCH_BATCH ||
+        prematchedFileGroups.has(this)
+      ) {
+        return;
+      }
+      const plan = compiledPlans.get(this) ?? compilePlan(this);
+      if (plan.inCall) return;
+      const regexSet = ensureNativeRegexSet(plan);
+      if (regexSet === null) return;
+
+      const cache = this[ConfigArraySymbol.configCache];
+      let recorded = recordedFileMatches.get(this);
+      if (recorded === undefined) {
+        recorded = new Map();
+        recordedFileMatches.set(this, recorded);
+      }
+
+      const { regexToMatcherId, fallbackIds } = plan;
+      const memo = plan.baseMemoTemplate.slice();
+      const fnMemo = new Int8Array(plan.fnMatchers.length).fill(-1);
+
+      // 1. Batch-evaluate uncached ancestor directories for global ignores.
+      const dirCache = plan.directoryMatches;
+      if (plan.globalIgnores.length > 0 && !plan.hasGlobalIgnoreFn) {
+        const uncachedLeafDirs = [];
+        const uncachedPrefixes = [];
+        const seenPrefixes = new Set();
+        const seenLeafDirs = new Set();
+        for (let i = 0; i < filePaths.length; i++) {
+          const filePath = filePaths[i];
+          if (cache.has(filePath) || recorded.has(filePath)) continue;
+          const dirPath = path.dirname(filePath);
+          if (seenLeafDirs.has(dirPath)) continue;
+          seenLeafDirs.add(dirPath);
+          const relDir = fastRelative(dirPath, plan);
+          if (
+            relDir === "" ||
+            EXTERNAL_PATH_REGEX.test(relDir) ||
+            dirCache.has(relDir) ||
+            NEEDS_JS_MATCH.test(relDir)
+          ) {
+            continue;
+          }
+          const parts = relDir.split("/");
+          let current = "";
+          let alreadyIgnored = false;
+          for (let p = 0; p < parts.length; p++) {
+            current += `${parts[p]}/`;
+            const existing = dirCache.get(current);
+            if (existing === true) {
+              dirCache.set(relDir, true);
+              alreadyIgnored = true;
+              break;
+            }
+            if (existing === undefined && !seenPrefixes.has(current)) {
+              seenPrefixes.add(current);
+              uncachedPrefixes.push(current);
+            }
+          }
+          if (!alreadyIgnored) uncachedLeafDirs.push([relDir, parts]);
+        }
+
+        const rawPrefixIgnored = new Map();
+        if (uncachedPrefixes.length > 0) {
+          const dirBuf = regexSet.matchJoined(
+            uncachedPrefixes.length,
+            uncachedPrefixes.join("\0"),
+          );
+          const dirWords = new Uint32Array(
+            dirBuf.buffer,
+            dirBuf.byteOffset,
+            dirBuf.byteLength >>> 2,
+          );
+          plan.inCall = true;
+          try {
+            for (let d = 0; d < uncachedPrefixes.length; d++) {
+              const current = uncachedPrefixes[d];
+              const start = dirWords[d];
+              const end = dirWords[d + 1];
+              for (let k = start; k < end; k++) {
+                memo[regexToMatcherId[dirWords[k]]] = 1;
+              }
+              const ignored = evalGlobalIgnores(
+                plan.globalIgnores,
+                path.join(this.basePath, current),
+                current,
+                plan,
+                memo,
+                fnMemo,
+              );
+              rawPrefixIgnored.set(current, ignored);
+              for (let k = start; k < end; k++) {
+                memo[regexToMatcherId[dirWords[k]]] = 0;
+              }
+              for (let f = 0; f < fallbackIds.length; f++) {
+                memo[fallbackIds[f]] = -1;
+              }
+            }
+          } finally {
+            plan.inCall = false;
+          }
+        }
+
+        for (let i = 0; i < uncachedLeafDirs.length; i++) {
+          const [relDir, parts] = uncachedLeafDirs[i];
+          if (dirCache.has(relDir)) continue;
+          let current = "";
+          let result = false;
+          for (let p = 0; p < parts.length; p++) {
+            current += `${parts[p]}/`;
+            let step = dirCache.get(current);
+            if (step === undefined) {
+              step = rawPrefixIgnored.get(current) ?? false;
+              dirCache.set(current, step);
+            }
+            if (step) {
+              result = true;
+              break;
+            }
+          }
+          dirCache.set(relDir, result);
+        }
+      }
+
+      // 2. Collect candidate relative file paths and batch-match in Rust.
+      const candidateFiles = [];
+      const candidateRelIdx = [];
+      const uniqueRels = [];
+      const relToIndex = new Map();
+
+      for (let i = 0; i < filePaths.length; i++) {
+        const filePath = filePaths[i];
+        if (cache.has(filePath) || recorded.has(filePath)) continue;
+        const rel = fastRelative(filePath, plan);
+        if (EXTERNAL_PATH_REGEX.test(rel)) {
+          recorded.set(filePath, MATCH_STATUS_EXTERNAL);
+          cache.set(filePath, CONFIG_WITH_STATUS_EXTERNAL);
+          continue;
+        }
+        if (this.isDirectoryIgnored(path.dirname(filePath))) {
+          recorded.set(filePath, MATCH_STATUS_IGNORED);
+          cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
+          continue;
+        }
+        if (NEEDS_JS_MATCH.test(rel)) continue;
+        let relIdx = relToIndex.get(rel);
+        if (relIdx === undefined) {
+          relIdx = uniqueRels.length;
+          relToIndex.set(rel, relIdx);
+          uniqueRels.push(rel);
+        }
+        candidateFiles.push(filePath);
+        candidateRelIdx.push(relIdx);
+      }
+
+      if (uniqueRels.length === 0) return;
+
+      const fileBuf = regexSet.matchJoined(
+        uniqueRels.length,
+        uniqueRels.join("\0"),
+      );
+      const words = new Uint32Array(
+        fileBuf.buffer,
+        fileBuf.byteOffset,
+        fileBuf.byteLength >>> 2,
+      );
+
+      const {
+        alwaysCheckEntries,
+        entries,
+        entriesByPatternId,
+        simpleRootGlobalIgnoreMask,
+      } = plan;
+      const seenEntryStamp = new Int32Array(entries.length);
+      let stamp = 0;
+      const candidateIndices = [];
+
+      plan.inCall = true;
+      try {
+        for (let i = 0; i < candidateFiles.length; i++) {
+          const filePath = candidateFiles[i];
+          if (recorded.has(filePath)) continue;
+          const relIdx = candidateRelIdx[i];
+          const rel = uniqueRels[relIdx];
+          const start = words[relIdx];
+          const end = words[relIdx + 1];
+
+          let hitSimpleGlobalIgnore = false;
+          for (let k = start; k < end; k++) {
+            const patId = regexToMatcherId[words[k]];
+            memo[patId] = 1;
+            if (
+              simpleRootGlobalIgnoreMask !== null &&
+              simpleRootGlobalIgnoreMask[patId] === 1
+            ) {
+              hitSimpleGlobalIgnore = true;
+            }
+          }
+
+          try {
+            const globallyIgnored =
+              simpleRootGlobalIgnoreMask !== null
+                ? hitSimpleGlobalIgnore
+                : plan.globalIgnores.length > 0 &&
+                  evalGlobalIgnores(
+                    plan.globalIgnores,
+                    filePath,
+                    rel,
+                    plan,
+                    memo,
+                    fnMemo,
+                  );
+
+            if (globallyIgnored) {
+              recorded.set(filePath, MATCH_STATUS_IGNORED);
+              cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
+            } else {
+              stamp++;
+              candidateIndices.length = 0;
+              for (let a = 0; a < alwaysCheckEntries.length; a++) {
+                const idx = alwaysCheckEntries[a];
+                seenEntryStamp[idx] = stamp;
+                candidateIndices.push(idx);
+              }
+              for (let k = start; k < end; k++) {
+                const bucket = entriesByPatternId[regexToMatcherId[words[k]]];
+                for (let b = 0; b < bucket.length; b++) {
+                  const idx = bucket[b];
+                  if (seenEntryStamp[idx] !== stamp) {
+                    seenEntryStamp[idx] = stamp;
+                    candidateIndices.push(idx);
+                  }
+                }
+              }
+              if (candidateIndices.length > 1) {
+                candidateIndices.sort((a, b) => a - b);
+              }
+
+              const matchingConfigIndices = [];
+              let matchFound = false;
+              for (let c = 0; c < candidateIndices.length; c++) {
+                const index = candidateIndices[c];
+                matchFound = this.#evalEntryAtIndex(
+                  index,
+                  entries[index],
+                  filePath,
+                  rel,
+                  plan,
+                  memo,
+                  fnMemo,
+                  matchingConfigIndices,
+                  matchFound,
+                );
+              }
+
+              if (!matchFound) {
+                recorded.set(filePath, MATCH_STATUS_UNCONFIGURED);
+                cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
+              } else {
+                recorded.set(filePath, matchingConfigIndices);
+              }
+            }
+          } catch {
+            // Leave unrecorded so single-file getConfig surfaces the exact error at call time.
+          } finally {
+            for (let k = start; k < end; k++) {
+              memo[regexToMatcherId[words[k]]] = 0;
+            }
+            for (let f = 0; f < fallbackIds.length; f++) {
+              memo[fallbackIds[f]] = -1;
+            }
+            if (fnMemo.length > 0) fnMemo.fill(-1);
+          }
+        }
+      } finally {
+        plan.inCall = false;
+      }
+    }
+
+    #matchFile(filePath, cache) {
       const prematched = prematchedFileGroups.get(this);
       if (prematched !== undefined) {
         const groupCode = prematched.byFile.get(filePath);
@@ -644,11 +1432,7 @@ export function configArrayClass(eslintRequire) {
             cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
             return CONFIG_WITH_STATUS_UNCONFIGURED;
           }
-          return this.#mergeAndFinalize(
-            filePath,
-            prematched.groups[groupCode],
-            cache,
-          );
+          return prematched.groups[groupCode];
         }
       }
 
@@ -656,6 +1440,17 @@ export function configArrayClass(eslintRequire) {
       if (recorded === undefined) {
         recorded = new Map();
         recordedFileMatches.set(this, recorded);
+      } else {
+        const previous = recorded.get(filePath);
+        if (previous !== undefined) {
+          if (previous === MATCH_STATUS_EXTERNAL)
+            return CONFIG_WITH_STATUS_EXTERNAL;
+          if (previous === MATCH_STATUS_IGNORED)
+            return CONFIG_WITH_STATUS_IGNORED;
+          if (previous === MATCH_STATUS_UNCONFIGURED)
+            return CONFIG_WITH_STATUS_UNCONFIGURED;
+          return previous;
+        }
       }
 
       const plan = compiledPlans.get(this) ?? compilePlan(this);
@@ -680,156 +1475,40 @@ export function configArrayClass(eslintRequire) {
         : plan.fnMemo.fill(-1);
       const wasInCall = plan.inCall;
       plan.inCall = true;
-      let matchingConfigIndices;
-      let matchFound = false;
       try {
-        if (
-          plan.globalIgnores.length > 0 &&
-          evalGlobalIgnores(
-            plan.globalIgnores,
-            filePath,
-            relativeToBaseFilePath,
-            plan,
-            memo,
-            fnMemo,
-          )
-        ) {
-          recorded.set(filePath, MATCH_STATUS_IGNORED);
-          cache.set(filePath, CONFIG_WITH_STATUS_IGNORED);
-          return CONFIG_WITH_STATUS_IGNORED;
-        }
-
-        matchingConfigIndices = [];
-        const entries = plan.entries;
-        const matchers = plan.matchers;
-        const fnMatchers = plan.fnMatchers;
-        for (let index = 0; index < entries.length; index++) {
-          const entry = entries[index];
-          if (entry.isGlobalIgnore) continue;
-          let rel = relativeToBaseFilePath;
-          let entryMemo = memo;
-          if (entry.basePath !== undefined) {
-            rel = toRelativePath(
-              path.resolve(plan.namespacedBasePath, filePath),
-              entry.basePath,
-            );
-            if (EXTERNAL_PATH_REGEX.test(rel)) continue;
-            entryMemo = null;
-          }
-
-          if (!entry.hasFiles) {
-            if (
-              entry.ignores === null ||
-              !evalIgnoreChain(
-                entry.ignores,
-                filePath,
-                rel,
-                matchers,
-                entryMemo,
-                fnMatchers,
-                fnMemo,
-                false,
-              )
-            ) {
-              matchingConfigIndices.push(index);
-            }
-            continue;
-          }
-
-          if (entry.universal !== null) {
-            if (
-              entry.nonUniversal !== null &&
-              matchesFileList(
-                entry.nonUniversal,
-                filePath,
-                rel,
-                matchers,
-                entryMemo,
-                fnMatchers,
-                fnMemo,
-              ) &&
-              (entry.ignores === null ||
-                !evalIgnoreChain(
-                  entry.ignores,
-                  filePath,
-                  rel,
-                  matchers,
-                  entryMemo,
-                  fnMatchers,
-                  fnMemo,
-                  false,
-                ))
-            ) {
-              matchingConfigIndices.push(index);
-              matchFound = true;
-              continue;
-            }
-            if (
-              matchesFileList(
-                entry.universal,
-                filePath,
-                rel,
-                matchers,
-                entryMemo,
-                fnMatchers,
-                fnMemo,
-              ) &&
-              (entry.ignores === null ||
-                !evalIgnoreChain(
-                  entry.ignores,
-                  filePath,
-                  rel,
-                  matchers,
-                  entryMemo,
-                  fnMatchers,
-                  fnMemo,
-                  false,
-                ))
-            ) {
-              matchingConfigIndices.push(index);
-            }
-            continue;
-          }
-
-          if (
-            entry.nonUniversal !== null &&
-            matchesFileList(
-              entry.nonUniversal,
-              filePath,
-              rel,
-              matchers,
-              entryMemo,
-              fnMatchers,
-              fnMemo,
-            ) &&
-            (entry.ignores === null ||
-              !evalIgnoreChain(
-                entry.ignores,
-                filePath,
-                rel,
-                matchers,
-                entryMemo,
-                fnMatchers,
-                fnMemo,
-                false,
-              ))
-          ) {
-            matchingConfigIndices.push(index);
-            matchFound = true;
-          }
-        }
+        return this.#evalEntries(
+          filePath,
+          relativeToBaseFilePath,
+          plan,
+          memo,
+          fnMemo,
+          recorded,
+          cache,
+        );
       } finally {
         plan.inCall = wasInCall;
       }
+    }
 
-      if (!matchFound) {
-        recorded.set(filePath, MATCH_STATUS_UNCONFIGURED);
-        cache.set(filePath, CONFIG_WITH_STATUS_UNCONFIGURED);
-        return CONFIG_WITH_STATUS_UNCONFIGURED;
-      }
+    getConfigStatus(filePath) {
+      if (!canFastMatch || !this[ConfigArraySymbol.isNormalized])
+        return super.getConfigStatus(filePath);
+      const cache = this[ConfigArraySymbol.configCache];
+      const hit = cache.get(filePath);
+      if (hit !== undefined) return hit.status;
+      const matched = this.#matchFile(filePath, cache);
+      return Array.isArray(matched) ? "matched" : matched.status;
+    }
 
-      recorded.set(filePath, matchingConfigIndices);
-      return this.#mergeAndFinalize(filePath, matchingConfigIndices, cache);
+    getConfigWithStatus(filePath) {
+      if (!canFastMatch || !this[ConfigArraySymbol.isNormalized])
+        return super.getConfigWithStatus(filePath);
+      const cache = this[ConfigArraySymbol.configCache];
+      const hit = cache.get(filePath);
+      if (hit !== undefined) return hit;
+      const matched = this.#matchFile(filePath, cache);
+      if (!Array.isArray(matched)) return matched;
+      return this.#mergeAndFinalize(filePath, matched, cache);
     }
   };
 }

@@ -1,5 +1,6 @@
 import { resolve, sep } from "node:path";
-import { expandBraces } from "./glob-match.mjs";
+import { copyConfigArrayOptions } from "./config-array.mjs";
+import { expandAlternations } from "./glob-match.mjs";
 
 const META_FIELDS = new Set(["name", "basePath"]);
 
@@ -109,22 +110,52 @@ export async function scopeConfig(loadedConfig, files) {
 
   const possible = (pattern, basePath) => {
     if (Array.isArray(pattern))
-      return (
-        pattern.some(part => typeof part !== "string") ||
-        pattern.every(part => possible(part, basePath))
-      );
+      return pattern.every(part => possible(part, basePath));
     if (
       typeof pattern !== "string" ||
       pattern.startsWith("!") ||
       pattern.includes("\\")
     )
       return true;
-    if (pattern.includes("{")) {
-      const branches = expandBraces(pattern);
+    if (pattern.includes("{") || pattern.includes("@(")) {
+      const branches = expandAlternations(pattern);
       if (branches === null) return true;
       return branches.some(branch => possibleSimple(branch, basePath));
     }
     return possibleSimple(pattern, basePath);
+  };
+
+  const fnIds = new Map();
+  const patternKey = pattern => {
+    if (typeof pattern === "string") return `s:${pattern}`;
+    if (typeof pattern === "function") {
+      let id = fnIds.get(pattern);
+      if (id === undefined) {
+        id = fnIds.size;
+        fnIds.set(pattern, id);
+      }
+      return `f:${id}`;
+    }
+    if (Array.isArray(pattern))
+      return `a:[${pattern.map(patternKey).join(",")}]`;
+    return undefined;
+  };
+
+  const filterFiles = (files, basePath) => {
+    if (files === undefined) return undefined;
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < files.length; i++) {
+      const pattern = files[i];
+      if (!possible(pattern, basePath)) continue;
+      const key = patternKey(pattern);
+      if (key !== undefined) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      out.push(pattern);
+    }
+    return out;
   };
 
   let changed = false;
@@ -137,9 +168,7 @@ export async function scopeConfig(loadedConfig, files) {
       changed = true;
       return [];
     }
-    const patterns = config.files?.filter(pattern =>
-      possible(pattern, basePath),
-    );
+    const patterns = filterFiles(config.files, basePath);
     const ignores = config.ignores?.filter(pattern =>
       possible(pattern, basePath),
     );
@@ -171,6 +200,7 @@ export async function scopeConfig(loadedConfig, files) {
     basePath: loadedConfig.root,
     baseConfig: [],
   });
+  copyConfigArrayOptions(loadedConfig.configs, configs);
   await configs.normalize();
   return { ...loadedConfig, configs };
 }

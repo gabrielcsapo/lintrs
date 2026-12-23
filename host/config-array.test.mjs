@@ -452,3 +452,267 @@ test("exportMatchedGroups lets worker configs skip glob and function re-matching
   );
   assert.equal(workerFnCalls, 1);
 });
+
+test("getConfigStatus avoids finalizing configs and reuses recorded matches on subsequent getConfig", async () => {
+  let fastGetterCalls = 0;
+  let upstreamGetterCalls = 0;
+  let fnMatcherCalls = 0;
+  const makeEntries = onPluginGetter => [
+    { ignores: ["ignored/**"] },
+    {
+      files: [
+        target => {
+          fnMatcherCalls++;
+          return target.endsWith(".js");
+        },
+      ],
+      plugins: {
+        lazy: {
+          get rules() {
+            onPluginGetter();
+            return {
+              check: { meta: { schema: [] }, create: () => ({}) },
+            };
+          },
+        },
+      },
+      rules: { "lazy/check": "error" },
+    },
+  ];
+  const fast = await configs(
+    OptimizedConfigArray,
+    makeEntries(() => {
+      fastGetterCalls++;
+    }),
+  );
+  const upstream = await configs(
+    FlatConfigArray,
+    makeEntries(() => {
+      upstreamGetterCalls++;
+    }),
+  );
+  const candidates = [
+    file("a.js"),
+    file("ignored/a.js"),
+    file("unconfigured.ts"),
+    resolve("/tmp/outside-project/a.js"),
+  ];
+  for (const target of candidates) {
+    assert.equal(
+      fast.getConfigStatus(target),
+      upstream.getConfigStatus(target),
+      target,
+    );
+  }
+  assert.equal(
+    fastGetterCalls,
+    0,
+    "getConfigStatus must not finalize configs or invoke plugin getters",
+  );
+  assert.ok(upstreamGetterCalls > 0);
+  const callsAfterStatus = fnMatcherCalls;
+  // Subsequent getConfig on the matched file reuses the recorded match indices.
+  const resolved = fast.getConfig(file("a.js"));
+  assert.equal(resolved.rules["lazy/check"][0], 2);
+  assert.equal(
+    fnMatcherCalls,
+    callsAfterStatus,
+    "getConfig after getConfigStatus should not re-run function matchers",
+  );
+});
+
+test("compileFastGlob handles @(a|b) extglobs and >64 brace branches identically to Minimatch", async () => {
+  const { compileFastGlob } = await import("./glob-match.mjs");
+  const patterns = [
+    "**/*.stories.@(ts|tsx|js|jsx|mjs|cjs)",
+    ".storybook/main.@(js|cjs|mjs|ts)",
+    "{apps,packages,scripts}/**/*.{sandbox,e2e,smoke}.spec.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+  ];
+  for (const pattern of patterns) {
+    assert.notEqual(
+      compileFastGlob(pattern),
+      null,
+      `expected fast glob for ${pattern}`,
+    );
+  }
+  const entries = patterns.map((pattern, idx) => ({
+    files: [pattern],
+    settings: { [`m${idx}`]: true },
+  }));
+  const fast = await configs(OptimizedConfigArray, entries);
+  const upstream = await configs(FlatConfigArray, entries);
+  for (const rel of [
+    "src/Button.stories.tsx",
+    "Button.stories.mjs",
+    "src/Button.stories.css",
+    ".storybook/main.ts",
+    "packages/web/.storybook/main.ts",
+    "packages/web/tests/login.e2e.spec.tsx",
+    "scripts/check.smoke.spec.mjs",
+    "other/tests/login.e2e.spec.tsx",
+  ]) {
+    const target = file(rel);
+    assert.deepEqual(
+      fast.getConfigWithStatus(target),
+      upstream.getConfigWithStatus(target),
+      rel,
+    );
+  }
+});
+
+test("disableTypeChecked and null overrides clear inherited lintrsProjects and programs", async () => {
+  const project = {
+    fileNames: [file("src/typed.ts")],
+    options: { configFilePath: file("tsconfig.json") },
+  };
+  const entries = [
+    {
+      files: ["**/*.{ts,js}"],
+      languageOptions: {
+        parserOptions: {
+          lintrsProjects: [project],
+          programs: [{ id: 1 }],
+          projectService: false,
+          project: false,
+        },
+      },
+    },
+    {
+      files: ["**/*.js"],
+      languageOptions: {
+        parserOptions: { program: null, project: false, projectService: false },
+      },
+    },
+    {
+      files: ["src/generated.ts"],
+      languageOptions: {
+        parserOptions: { lintrsProjects: null, programs: null },
+      },
+    },
+  ];
+  const fast = await configs(OptimizedConfigArray, entries);
+  assert.equal(
+    fast.getConfig(file("src/typed.ts")).languageOptions.parserOptions
+      .lintrsProjects.length,
+    1,
+  );
+  assert.equal(
+    fast.getConfig(file("scripts/build.js")).languageOptions.parserOptions
+      .lintrsProjects,
+    undefined,
+  );
+  assert.equal(
+    fast.getConfig(file("scripts/build.js")).languageOptions.parserOptions
+      .programs,
+    undefined,
+  );
+  assert.equal(
+    fast.getConfig(file("src/generated.ts")).languageOptions.parserOptions
+      .lintrsProjects,
+    undefined,
+  );
+  assert.equal(
+    fast.getConfig(file("src/generated.ts")).languageOptions.parserOptions
+      .programs,
+    undefined,
+  );
+});
+
+test("prematchFiles batch-matches chunked RegexSet globs, function matchers, and directory ignores with exact ESLint parity", async () => {
+  const { exportMatchedGroups, prematchFiles } =
+    await import("./config-array.mjs");
+  let gatedFnCalls = 0;
+  const entries = [
+    {
+      ignores: ["vendor/", "!vendor/keep/", "**/generated/**", "!**/*.keep.ts"],
+    },
+    { files: ["**/*.{ts,tsx,js}"], settings: { base: true } },
+    {
+      files: [target => target.endsWith("mod-0.ts")],
+      settings: { specialFn: true },
+    },
+    {
+      files: [
+        [
+          "packages/pkg-5/**/*.ts",
+          target => {
+            gatedFnCalls++;
+            return target.includes("mod-1");
+          },
+        ],
+      ],
+      settings: { gatedAndGroup: true },
+    },
+  ];
+  // Exceed the 500-pattern RegexSet chunk threshold to exercise parallel Rayon compilation.
+  for (let i = 0; i < 650; i++) {
+    entries.push({
+      files: [`packages/pkg-${i}/**/*.{ts,tsx}`],
+      ignores: [`packages/pkg-${i}/**/*.stories.@(ts|tsx)`],
+      settings: { pkg: i },
+    });
+  }
+
+  const fast = await configs(OptimizedConfigArray, entries);
+  const upstream = await configs(FlatConfigArray, entries);
+
+  const targets = [
+    file("../outside.ts"),
+    file("vendor/keep/still-ignored-under-ignored-parent.ts"),
+    file("packages/pkg-0/src/generated/skip.ts"),
+    file("packages/pkg-0/src/generated/allowed.keep.ts"),
+    file("unmatched.md"),
+  ];
+  for (let i = 0; i < 120; i++) {
+    const pkg = (i * 5) % 650;
+    targets.push(file(`packages/pkg-${pkg}/src/mod-${i}.ts`));
+    targets.push(file(`packages/pkg-${pkg}/src/mod-${i}.stories.tsx`));
+  }
+
+  prematchFiles(fast, targets);
+  assert.ok(
+    gatedFnCalls > 0 && gatedFnCalls <= 4,
+    `AND-group function matcher should only run on files matching lead glob, got ${gatedFnCalls}`,
+  );
+  const exported = exportMatchedGroups(fast, targets);
+  assert.notEqual(exported, undefined);
+  assert.equal(
+    exported.groupByFile.includes(-4),
+    false,
+    "every target should be recorded by prematchFiles",
+  );
+
+  for (const target of targets) {
+    assert.deepEqual(
+      fast.getConfigWithStatus(target),
+      upstream.getConfigWithStatus(target),
+      target,
+    );
+  }
+});
+
+test("prematchFiles matches `?` against UTF-16 units as minimatch does", async () => {
+  const { prematchFiles } = await import("./config-array.mjs");
+  const entries = [
+    { ignores: ["skip-?/", "gone-??/"] },
+    { files: ["**/*.js"] },
+    { files: ["**/?.js"], settings: { one: true } },
+    { files: ["**/??.js"], settings: { two: true } },
+  ];
+  const fast = await configs(OptimizedConfigArray, entries);
+  const upstream = await configs(FlatConfigArray, entries);
+  const targets = [];
+  for (const dir of ["src", "skip-a", "skip-😀", "gone-ab", "gone-😀"]) {
+    for (const name of ["a", "é", "😀", "ab", "a😀"]) {
+      targets.push(file(`${dir}/${name}.js`));
+    }
+  }
+  prematchFiles(fast, targets);
+  for (const target of targets) {
+    assert.deepEqual(
+      fast.getConfigWithStatus(target),
+      upstream.getConfigWithStatus(target),
+      target,
+    );
+  }
+});

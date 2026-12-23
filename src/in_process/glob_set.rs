@@ -1,0 +1,127 @@
+//! Node-API wrapper around [`crate::glob_set::GlobRegexSet`].
+
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::Arc;
+
+use super::{CallbackInfo, Env, TypeTag, Value, arguments, boundary, checked, method, string};
+use crate::glob_set::GlobRegexSet;
+
+unsafe extern "C" {
+    fn napi_get_value_uint32(env: Env, value: Value, result: *mut u32) -> i32;
+}
+
+const REGEX_SET_TAG: TypeTag = TypeTag {
+    lower: 0x6c69_6e74_7273_2d67,
+    upper: 0x6c6f_622d_7267_7873,
+};
+
+unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) {
+    let _ = std::panic::catch_unwind(|| {
+        if !data.is_null() {
+            // SAFETY: `napi_wrap` hands this unique `Box<Arc<GlobRegexSet>>` once.
+            drop(unsafe { Box::from_raw(data.cast::<Arc<GlobRegexSet>>()) });
+        }
+    });
+}
+
+fn unwrap_set(env: Env, this: Value) -> Result<Arc<GlobRegexSet>, String> {
+    let mut matches = false;
+    // SAFETY: `REGEX_SET_TAG` is a static 128-bit tag.
+    checked(unsafe { super::napi_check_object_type_tag(env, this, &REGEX_SET_TAG, &mut matches) })?;
+    if !matches {
+        return Err("Invalid GlobRegexSet receiver".to_owned());
+    }
+    let mut data = ptr::null_mut();
+    // SAFETY: only `Arc<GlobRegexSet>` pointers carry `REGEX_SET_TAG`.
+    checked(unsafe { super::napi_unwrap(env, this, &mut data) })?;
+    if data.is_null() {
+        return Err("GlobRegexSet has been finalized".to_owned());
+    }
+    // SAFETY: `data` is live for the duration of the callback because Node roots `this`.
+    Ok(Arc::clone(unsafe { &*data.cast::<Arc<GlobRegexSet>>() }))
+}
+
+/// `createRegexSet(joinedPatternsJsonOrNul, count)`:
+/// Accepts `(count: number, joinedPatterns: string)` where `joinedPatterns` is
+/// `count` NUL-separated regex source strings. Returns an object with
+/// `matchJoined(pathCount, joinedPaths)` returning a `Buffer` of `u32` CSR words.
+pub(super) unsafe extern "C" fn create(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([count_arg, joined_arg], _) = arguments(env, info)?;
+        let mut count_u32 = 0u32;
+        // SAFETY: `count_u32` is a live stack slot.
+        checked(unsafe { napi_get_value_uint32(env, count_arg, &mut count_u32) })?;
+        let count = count_u32 as usize;
+        let joined = string(env, joined_arg)?;
+        let patterns: Vec<String> = if count == 0 {
+            Vec::new()
+        } else {
+            let parts: Vec<String> = joined.split('\0').map(str::to_owned).collect();
+            if parts.len() != count {
+                return Err(format!(
+                    "Expected {count} NUL-delimited regex patterns, got {}",
+                    parts.len()
+                ));
+            }
+            parts
+        };
+
+        let set = GlobRegexSet::shared(patterns)?;
+
+        let mut object = ptr::null_mut();
+        // SAFETY: Node writes the new object handle into `object`.
+        checked(unsafe { super::napi_create_object(env, &mut object) })?;
+        method(env, object, c"matchJoined", match_joined)?;
+        // SAFETY: tagging precedes wrapping before `object` escapes.
+        checked(unsafe { super::napi_type_tag_object(env, object, &REGEX_SET_TAG) })?;
+
+        let raw = Box::into_raw(Box::new(set));
+        // SAFETY: `napi_wrap` takes ownership of `raw` on status 0.
+        let status = unsafe {
+            super::napi_wrap(
+                env,
+                object,
+                raw.cast(),
+                Some(finalize),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            // SAFETY: failed `napi_wrap` leaves ownership with caller.
+            drop(unsafe { Box::from_raw(raw) });
+            checked(status)?;
+        }
+        Ok(object)
+    })
+}
+
+/// `regexSet.matchJoined(count, joinedPaths)` -> `Buffer` containing native-endian `u32` CSR words.
+unsafe extern "C" fn match_joined(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([count_arg, joined_arg], this) = arguments(env, info)?;
+        let mut count_u32 = 0u32;
+        // SAFETY: `count_u32` is a live stack slot.
+        checked(unsafe { napi_get_value_uint32(env, count_arg, &mut count_u32) })?;
+        let joined = string(env, joined_arg)?;
+        let set = unwrap_set(env, this)?;
+        let csr = set.match_joined(count_u32 as usize, &joined)?;
+        let byte_len = csr
+            .len()
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or_else(|| "CSR byte length overflow".to_owned())?;
+        let mut buffer = ptr::null_mut();
+        // SAFETY: `csr.as_ptr()` is valid for `byte_len` bytes during the copy.
+        checked(unsafe {
+            super::napi_create_buffer_copy(
+                env,
+                byte_len,
+                csr.as_ptr().cast(),
+                ptr::null_mut(),
+                &mut buffer,
+            )
+        })?;
+        Ok(buffer)
+    })
+}
