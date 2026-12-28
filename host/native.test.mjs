@@ -1603,3 +1603,116 @@ export default [{
     );
   },
 );
+
+test(
+  "disableTypeChecked preserves inherited lintrsProjects fallback for syntax-only native rules across later languageOptions merges unless explicitly cleared",
+  { skip: skipNative },
+  t => {
+    const makeConfig = ({ crateDir }, explicitClear = false) => `
+import { realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import ts from 'typescript-eslint';
+import {nativePlugin} from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
+const realDir = realpathSync(import.meta.dirname);
+const parsedProject = {
+  fileNames: [join(realDir, 'a.ts'), join(realDir, 'b.ts'), join(realDir, 'unlisted.ts')],
+  options: { strict: true, configFilePath: join(realDir, 'tsconfig.json') },
+};
+const checkUntyped = {
+  meta: { type: 'problem', schema: [] },
+  create(context) {
+    return {
+      Program(node) {
+        const hasProgram = Boolean(context.sourceCode.parserServices?.program);
+        context.report({ node, message: 'typed=' + hasProgram });
+      },
+    };
+  },
+};
+export default [
+  {
+    files: ['**/*.ts'],
+    plugins: {
+      demo: nativePlugin({ name: 'demo', rules: ['rename-value'], crate: ${JSON.stringify(crateDir)} }),
+      probe: { rules: { checkUntyped } },
+    },
+    languageOptions: {
+      parser: ts.parser,
+      parserOptions: {
+        projectService: true,
+        lintrsProjects: [parsedProject],
+      },
+    },
+    rules: {
+      'demo/rename-value': ['error', { match: 'oldName', replacement: 'newName' }],
+      'probe/checkUntyped': 'error',
+    },
+  },
+  // Mirrors typescript-eslint's disableTypeChecked config object.
+  {
+    files: ['**/*.ts'],
+    languageOptions: {
+      parserOptions: {
+        program: null,
+        project: false,
+        projectService: false,
+        ${explicitClear ? "lintrsProjects: null," : ""}
+      },
+    },
+  },
+  // Subsequent languageOptions merge exercises parserOptions shallow cloning.
+  {
+    files: ['**/*.ts'],
+    languageOptions: {
+      parserOptions: { ecmaVersion: 'latest' },
+    },
+  },
+];`;
+    const { dir, cache } = project(t, {
+      files: {
+        "a.ts": "export const oldName = 1;\n",
+        "b.ts": "export const oldName = 2;\n",
+      },
+      config: ctx => makeConfig(ctx, false),
+    });
+    for (const concurrency of ["off", "2"]) {
+      const result = run(dir, cache, [
+        "-f",
+        "json",
+        "--concurrency",
+        concurrency,
+        "a.ts",
+        "b.ts",
+      ]);
+      assert.equal(result.status, 1, result.stderr);
+      const parsed = JSON.parse(result.stdout);
+      assert.equal(parsed.length, 2);
+      for (const fileResult of parsed) {
+        assert.deepEqual(
+          fileResult.messages.map(m => `${m.ruleId}:${m.message}`).sort(),
+          [
+            "demo/rename-value:rename 'oldName' to 'newName'",
+            "probe/checkUntyped:typed=false",
+          ],
+        );
+      }
+    }
+
+    // Explicit `lintrsProjects: null` still clears inherited lintrsProjects.
+    const cleared = project(t, {
+      files: { "unlisted.ts": "export const oldName = 1;\n" },
+      config: ctx => makeConfig(ctx, true),
+    });
+    writeFileSync(
+      join(cleared.dir, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { strict: true }, files: [] }),
+    );
+    const failResult = run(cleared.dir, cleared.cache, [
+      "-f",
+      "json",
+      "unlisted.ts",
+    ]);
+    assert.equal(failResult.status, 2);
+    assert.match(failResult.stderr, /included in a tsconfig project/u);
+  },
+);

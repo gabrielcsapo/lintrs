@@ -742,3 +742,32 @@ test("usedDeprecatedRules names replacements as ESLint does", async t => {
     JSON.parse(JSON.stringify(expected.usedDeprecatedRules)),
   );
 });
+
+test("report descriptors with negative start column, omitted end location, or legacy positional loc match ESLint without RangeError", async t => {
+  const f = fixture(t, {
+    rules: {},
+    source: "// eslint-disable no-console\nexport const x = 1;\n",
+    extraConfig: `{ files: ['**/*.ts'], plugins: { probe: { rules: { edgeLocs: {
+      meta: { type: 'problem', schema: [] },
+      create(context) {
+        return {
+          Program(node) {
+            context.report({
+              loc: { start: { line: 1, column: -1 }, end: { line: 1, column: 10 } },
+              message: 'negative-start-col',
+            });
+            context.report({
+              loc: { start: { line: 2, column: 0 }, end: null },
+              message: 'null-end-loc',
+            });
+            context.report(node, { line: 1, column: -1 }, 'legacy-positional-loc');
+          },
+        };
+      },
+    } } } }, rules: { 'probe/edgeLocs': 'error' } }`,
+  });
+  const actual = run(f);
+  assert.equal(actual.status, 1, actual.stderr);
+  const [result] = JSON.parse(actual.stdout);
+  assert.deepEqual(result, await oracle(f));
+});
