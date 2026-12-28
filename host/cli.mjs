@@ -4,6 +4,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -439,8 +440,14 @@ export function hostOptions(argv) {
       persistent_worker: { type: "boolean", default: false },
       lsp: { type: "boolean", default: false },
       "worker-max-rss": { type: "string" },
+      "paths-file": { type: "string" },
     },
   });
+  let paths = positionals;
+  if (values["paths-file"] !== undefined) {
+    const fromFile = JSON.parse(readFileSync(values["paths-file"], "utf8"));
+    paths = paths.length === 0 ? fromFile : [...fromFile, ...paths];
+  }
   return {
     config: values.config,
     quiet: values.quiet,
@@ -464,7 +471,8 @@ export function hostOptions(argv) {
     persistentWorker: values.persistent_worker,
     lsp: values.lsp,
     workerMaxRss: values["worker-max-rss"],
-    paths: positionals,
+    paths,
+    pathsFile: values["paths-file"],
   };
 }
 
@@ -481,7 +489,26 @@ function isMainScript() {
 }
 
 if (isMainScript()) {
-  Promise.try(() => runCli(hostOptions(process.argv.slice(2)))).catch(
-    handleCliError,
-  );
+  Promise.try(() => {
+    const parsedOptions = hostOptions(process.argv.slice(2));
+    // Read above. The launcher deletes it too, but not if it is killed.
+    if (parsedOptions.pathsFile !== undefined)
+      rmSync(parsedOptions.pathsFile, { force: true });
+    // Normalize `process.argv` when `--paths-file` was used so user configs
+    // inspecting `process.argv` observe the same positional tail after `--`.
+    const pathsFlagIdx = process.argv.findIndex(
+      (arg, idx) =>
+        idx >= 2 && (arg === "--paths-file" || arg.startsWith("--paths-file=")),
+    );
+    if (pathsFlagIdx !== -1) {
+      const removeCount = process.argv[pathsFlagIdx] === "--paths-file" ? 2 : 1;
+      process.argv.splice(pathsFlagIdx, removeCount);
+      if (!process.argv.includes("--")) {
+        // One by one: spreading this many arguments overflows the stack.
+        process.argv.push("--");
+        for (const path of parsedOptions.paths) process.argv.push(path);
+      }
+    }
+    return runCli(parsedOptions);
+  }).catch(handleCliError);
 }

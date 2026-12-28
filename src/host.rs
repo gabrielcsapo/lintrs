@@ -1295,6 +1295,51 @@ pub struct RunOptions<'a> {
     pub cache_dir: Option<&'a Path>,
 }
 
+const MAX_INLINE_PATH_BYTES: usize = 64 * 1024;
+
+struct TempPathsFile(PathBuf);
+
+impl TempPathsFile {
+    fn create(paths: &[PathBuf]) -> anyhow::Result<Self> {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for attempt in 0u32..1024 {
+            let candidate = dir.join(format!("lintrs-paths-{pid}-{nanos}-{attempt}.json"));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            match options.open(&candidate) {
+                Ok(file) => {
+                    let guard = Self(candidate);
+                    let mut writer = BufWriter::new(file);
+                    serde_json::to_writer(&mut writer, paths)
+                        .context("writing temporary host paths file")?;
+                    writer
+                        .flush()
+                        .context("flushing temporary host paths file")?;
+                    return Ok(guard);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(err).context("creating temporary host paths file");
+                }
+            }
+        }
+        bail!("could not allocate unique temporary host paths file")
+    }
+}
+
+impl Drop for TempPathsFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
     let mut command = host_command(Some(options.config), options.cache_dir)?;
     if options.quiet {
@@ -1337,7 +1382,19 @@ pub fn run(options: &RunOptions<'_>) -> anyhow::Result<bool> {
     if let Some(path) = options.output_file {
         command.arg(flag_value("output-file", path));
     }
-    command.arg("--").args(options.paths);
+    let total_path_bytes: usize = options
+        .paths
+        .iter()
+        .map(|p| p.as_os_str().len().saturating_add(1))
+        .sum();
+    let _temp_paths = if total_path_bytes > MAX_INLINE_PATH_BYTES {
+        let temp = TempPathsFile::create(options.paths)?;
+        command.arg(flag_value("paths-file", &temp.0));
+        Some(temp)
+    } else {
+        command.arg("--").args(options.paths);
+        None
+    };
     attach_native_binding(&mut command);
     let status = command
         .stdin(Stdio::null())
@@ -1834,6 +1891,30 @@ mod tests {
             err.to_string()
                 .contains("Cannot write to output file path, it is a directory"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn temp_paths_file_writes_valid_json_and_unlinks_on_drop() {
+        let paths = vec![PathBuf::from("src/a.ts"), PathBuf::from("src/b.ts")];
+        let created_path = {
+            let guard = super::TempPathsFile::create(&paths).unwrap();
+            let path = guard.0.clone();
+            assert!(path.is_file(), "temp paths file should exist while live");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+            let decoded: Vec<PathBuf> =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(decoded, paths);
+            path
+        };
+        assert!(
+            !created_path.exists(),
+            "temp paths file should be unlinked on drop"
         );
     }
 }
