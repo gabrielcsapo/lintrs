@@ -186,5 +186,9 @@ for a configuration and process, and return JSON-serializable data. The prepared
 options also identify the native program cache, so differing runtime data or
 settings cannot share that rule's cached results.
 
-Also exported: `NativeRuleTester`, `buildCrate`, `packageCrate`,
-`cacheRoot`, `platformKey`, `nativeAbi`, `nativeHome`.
+Also exported: `NativeRuleTester`, `buildCrate`, `checkCrate`, `packageCrate`,
+`nativeRustcFlags`, `nativePrebuiltManifest`, `cacheRoot`, `platformKey`,
+`nativeAbi`, `nativeHome`. `@lintrs/cli` also ships the `lintrs-native` CLI for
+building (`lintrs-native <crate-dir>`), checking (`lintrs-native <crate-dir> --check`),
+packaging (`lintrs-native <crate-dir> --out <dir>`), and emitting hermetic
+`rustc` flags and ABI manifests (`lintrs-native --rustc-flags <out> --manifest <out>`).

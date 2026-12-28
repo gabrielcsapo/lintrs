@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./native": "./native.mjs"
+    "./native": "./native.mjs",
+    "./package.json": "./package.json"
   }
 }

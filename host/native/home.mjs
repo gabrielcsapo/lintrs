@@ -1,13 +1,64 @@
 import { createRequire } from "node:module";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const extension = process.platform === "darwin" ? "dylib" : "so";
 const libraryName = `liblintrs.${extension}`;
+const ABI_PATTERN =
+  /lintrs\/[0-9A-Za-z._+-]+\/native-\d+\/tsrs-[0-9a-f]+\/rustc-[0-9A-Za-z._+-]+\/[0-9A-Za-z._+-]+/u;
+
+function targetName() {
+  const suffix = process.platform === "linux" ? "-gnu" : "";
+  return `${process.platform}-${process.arch}${suffix}`;
+}
+
+function cliManifestVersion() {
+  try {
+    const manifest = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, "../../package.json"), "utf8"),
+    );
+    return manifest.name === "@lintrs/cli" ? manifest.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// npm layout when @lintrs/cli/native is imported directly from Node without
+// the bin/lintrs.js launcher setting LINTRS_IN_PROCESS_BINDING: resolve
+// @lintrs/<target> from this package first (works under strict pnpm optional
+// dependencies) and then from the working directory.
+function npmRuntime() {
+  const name = `@lintrs/${targetName()}`;
+  const expectedVersion = cliManifestVersion();
+  for (const base of [import.meta.filename, join(process.cwd(), "noop.js")]) {
+    const require = createRequire(base);
+    for (const resolveFrom of [
+      () => require,
+      () => createRequire(require.resolve("@lintrs/cli/package.json")),
+    ]) {
+      let manifestPath;
+      try {
+        manifestPath = resolveFrom().resolve(`${name}/package.json`);
+      } catch {
+        continue;
+      }
+      const dir = dirname(manifestPath);
+      const version = JSON.parse(readFileSync(manifestPath, "utf8")).version;
+      if (expectedVersion !== undefined && version !== expectedVersion) {
+        throw new Error(
+          `${name}@${version} does not match @lintrs/cli@${expectedVersion}; ` +
+            `install @lintrs/cli@${expectedVersion}`,
+        );
+      }
+      if (existsSync(join(dir, "lib", libraryName))) return dir;
+    }
+  }
+  return undefined;
+}
 
 // The assembled native layout: { bin, lib } produced by
-// scripts/build-native.mjs (a dist ships lib/ next to host/; the sdk ships
-// separately — see sdkDeps()).
+// scripts/build-native.mjs (a dist ships lib/ next to host/; npm ships
+// @lintrs/<target>; the sdk ships separately — see sdkDeps()).
 export function nativeHome() {
   const candidates = [
     process.env.LINTRS_NATIVE_HOME,
@@ -26,6 +77,8 @@ export function nativeHome() {
     )
       return candidate;
   }
+  const npm = npmRuntime();
+  if (npm !== undefined) return npm;
   throw new Error(
     "The lintrs native layout is missing; run npm run build:native " +
       "(or set LINTRS_NATIVE_HOME to a directory containing lib/)",
@@ -42,11 +95,6 @@ export function nativeLibrary() {
         "API library; rebuild it with npm run build:native",
     );
   return library;
-}
-
-function targetName() {
-  const suffix = process.platform === "linux" ? "-gnu" : "";
-  return `${process.platform}-${process.arch}${suffix}`;
 }
 
 function lintrsVersion() {
@@ -151,12 +199,54 @@ export function pinNativeBinding() {
   }
 }
 
-// The ABI fingerprint this binding was built with; rule libraries and
-// prebuilt packages must match it exactly.
-export function nativeAbi() {
+function readEmbeddedAbi(libDir) {
+  if (!existsSync(libDir)) return undefined;
+  for (const file of [
+    "liblintrs_rule_api.dylib",
+    "liblintrs_rule_api.so",
+    "liblintrs.dylib",
+    "liblintrs.so",
+    ...readdirSync(libDir).filter(name => name === "liblintrs.node"),
+  ]) {
+    const candidate = join(libDir, file);
+    if (!existsSync(candidate)) continue;
+    const text = readFileSync(candidate).toString("latin1");
+    const match = ABI_PATTERN.exec(text);
+    if (match !== null) return match[0];
+  }
+  return undefined;
+}
+
+// The ABI fingerprint a native layout was built with; rule libraries and
+// prebuilt packages must match it exactly. `runtimeDir` defaults to
+// `nativeHome()` and may point to a foreign-platform runtime package when
+// generating build metadata for cross-platform targets.
+export function nativeAbi(runtimeDir) {
+  const home = runtimeDir === undefined ? nativeHome() : resolve(runtimeDir);
+  const manifestPath = join(home, "package.json");
+  if (existsSync(manifestPath)) {
+    try {
+      const abi = JSON.parse(readFileSync(manifestPath, "utf8"))?.lintrs?.abi;
+      if (typeof abi === "string" && abi.length > 0) return abi;
+    } catch {}
+  }
+  const bindingPath = join(home, "lib", "liblintrs.node");
   const require = createRequire(import.meta.url);
-  const binding = require(nativeBinding());
-  if (typeof binding.nativeAbi !== "function")
-    throw new Error(`${nativeBinding()} does not export nativeAbi`);
-  return binding.nativeAbi();
+  let loadError;
+  if (existsSync(bindingPath)) {
+    try {
+      const binding = require(bindingPath);
+      if (typeof binding.nativeAbi !== "function")
+        throw new Error(`${bindingPath} does not export nativeAbi`);
+      return binding.nativeAbi();
+    } catch (error) {
+      if (String(error?.message).includes("does not export nativeAbi"))
+        throw error;
+      loadError = error;
+    }
+  }
+  const embedded = readEmbeddedAbi(join(home, "lib"));
+  if (embedded !== undefined) return embedded;
+  if (loadError !== undefined) throw loadError;
+  throw new Error(`Cannot determine native ABI fingerprint from ${home}`);
 }

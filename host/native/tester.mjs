@@ -9,8 +9,34 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { nativeBinding, nativeHome } from "./home.mjs";
+
+function defaultNodeModules(pluginPath) {
+  const candidates = [];
+  for (const start of [process.cwd(), dirname(pluginPath)]) {
+    let cur = resolve(start);
+    for (;;) {
+      candidates.push(join(cur, "node_modules"));
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  const enclosing = resolve(import.meta.dirname, "../../../..");
+  if (basename(enclosing) === "node_modules") candidates.push(enclosing);
+  candidates.push(resolve(import.meta.dirname, "../../node_modules"));
+
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "typescript", "package.json"))) return dir;
+  }
+  for (const dir of candidates) {
+    if (existsSync(dir)) return dir;
+  }
+  return resolve(process.cwd(), "node_modules");
+}
 
 // Runs native rule cases through the real lintrs pipeline: a temp project with
 // a tsconfig and an eslint.config.mjs that imports the plugin module.
@@ -19,8 +45,8 @@ export class NativeRuleTester {
    * @param {object} config
    * @param {string} config.plugin module specifier of a file default-exporting
    *   the nativePlugin() result (absolute path or file: URL)
-   * @param {string} [config.binary] lintrs binary; defaults to the native
-   *   layout under target/lintrs-native
+   * @param {string} [config.binary] lintrs binary; defaults to LINTRS_BINARY
+   *   or the discovered native layout's bin/lintrs
    * @param {object} [config.env] extra environment for the lintrs run
    */
   constructor({ plugin, binary, env, nodeModules } = {}) {
@@ -31,14 +57,26 @@ export class NativeRuleTester {
       : resolve(plugin);
     this.binary =
       binary ??
-      resolve(import.meta.dirname, "../../target/lintrs-native/bin/lintrs");
+      process.env.LINTRS_BINARY ??
+      join(nativeHome(), "bin", "lintrs");
     this.env = env ?? {};
-    this.nodeModules =
-      nodeModules ?? resolve(import.meta.dirname, "../../node_modules");
+    this.nodeModules = nodeModules ?? defaultNodeModules(this.plugin);
   }
 
   run(ruleId, { valid = [], invalid = [] } = {}) {
     const pluginName = ruleId.split("/")[0];
+    let defaultBinding;
+    try {
+      const candidate = nativeBinding();
+      if (existsSync(candidate)) defaultBinding = candidate;
+    } catch {}
+    const defaultEnv = {
+      LINTRS_HOST_DIR: resolve(import.meta.dirname, ".."),
+      ...(defaultBinding === undefined
+        ? {}
+        : { LINTRS_IN_PROCESS_BINDING: defaultBinding }),
+      LINTRS_TYPED_NATIVE: "1",
+    };
     const run = cases =>
       cases.map((testCase, index) => {
         const normalized =
@@ -81,7 +119,7 @@ export default [{ files: ["**/*.ts"], plugins: { ${JSON.stringify(pluginName)}: 
               cwd: dir,
               encoding: "utf8",
               maxBuffer: 16 * 1024 * 1024,
-              env: { ...process.env, ...this.env },
+              env: { ...defaultEnv, ...process.env, ...this.env },
             },
           );
           if (result.status === 2)

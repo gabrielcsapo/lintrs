@@ -469,6 +469,60 @@ export default [{ files: ["**/*.ts"], plugins: { example },
     assert.equal(sourceLint.status, 1, sourceLint.stderr);
     assert.match(sourceLint.stdout, /call-returns-union/u);
 
+    // Direct `@lintrs/cli/native` imports and the `lintrs-native` CLI discover
+    // `@lintrs/<platform>` and `@lintrs/sdk` without launcher env vars.
+    const directCache = temporaryDirectory("lintrs-direct-cache-");
+    const directEnv = { ...sourceEnv, LINTRS_CACHE_DIR: directCache };
+    const cliBuild = command(
+      "npx",
+      ["lintrs-native", join(root, "examples/rules/typescript-rust")],
+      { cwd: dir, env: directEnv },
+    );
+    assert.equal(cliBuild.status, 0, cliBuild.stderr);
+    assert.equal(existsSync(cliBuild.stdout.trim()), true);
+
+    const subpkgDir = join(dir, "packages/custom-plugin");
+    mkdirSync(subpkgDir, { recursive: true });
+    writeFileSync(
+      join(subpkgDir, "direct-plugin.mjs"),
+      `import { nativePlugin } from "@lintrs/cli/native";
+export default nativePlugin({
+  name: "example",
+  rules: ["call-returns-union"],
+  crate: ${JSON.stringify(join(root, "examples/rules/typescript-rust"))},
+});
+`,
+    );
+    writeFileSync(
+      join(subpkgDir, "direct-native.test.mjs"),
+      `import assert from "node:assert/strict";
+import { NativeRuleTester, nativeAbi, nativeHome } from "@lintrs/cli/native";
+assert.match(nativeAbi(), /^lintrs\\//u);
+assert.ok(nativeHome().includes(${JSON.stringify(platformPackage)}));
+const tester = new NativeRuleTester({ plugin: new URL("./direct-plugin.mjs", import.meta.url).href });
+tester.run("example/call-returns-union", {
+  valid: ["const x = 1;\\n"],
+  invalid: [{
+    code: "declare function pick(flag: boolean): string | number;\\npick(true);\\n",
+    errors: [{}],
+  }],
+});
+`,
+    );
+    const directRun = command(
+      process.execPath,
+      [join(subpkgDir, "direct-native.test.mjs")],
+      {
+        cwd: subpkgDir,
+        env: directEnv,
+      },
+    );
+    assert.equal(
+      directRun.status,
+      0,
+      `${directRun.stdout}\n${directRun.stderr}`,
+    );
+
     // (4) An SDK for a different lintrs version is rejected before rustc runs.
     const sdkManifest = join(
       dir,

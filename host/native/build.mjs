@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// Builds a native rule crate against the installed lintrs facade, or packages
-// a prebuilt library for one platform.
+// Builds, checks, or packages a native rule crate against the installed lintrs
+// facade, or emits rustc flags and ABI manifests for hermetic build systems.
 //
-//   node host/native/build.mjs <crate-dir>                → build into cache
-//   node host/native/build.mjs <crate-dir> --out <dir>    → platform package
+//   lintrs-native <crate-dir>                        → build into cache
+//   lintrs-native <crate-dir> --out <dir>            → platform package
+//   lintrs-native <crate-dir> --check [--no-fmt]     → cargo fmt + clippy
+//   lintrs-native --rustc-flags <out> [--manifest <out>] [--runtime-dir <dir>] [--sdk-dir <dir>]
 //
 // Rule crates must NOT declare `lintrs` as a Cargo dependency: they compile
 // against the rule API dylib (lintrs-rule-api, named `lintrs`) via --extern so
@@ -22,7 +24,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, platform as osPlatform } from "node:os";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -147,6 +149,169 @@ function withLock(directory, action) {
   }
 }
 
+// Selects the rustc matching `abi`'s compiler fingerprint (`rustc-<version>`).
+function resolveToolchainEnv(abi) {
+  const fingerprintRustc = /\/rustc-([^/]+)/u.exec(abi)?.[1];
+  const installHint =
+    `install it with \`rustup toolchain install ${fingerprintRustc}\` ` +
+    "or use a prebuilt rule package";
+  const toolchainEnv = {};
+  const rustup = spawnSync("rustup", ["--version"], { encoding: "utf8" });
+  if (rustup.error === undefined && rustup.status === 0) {
+    // rustup selects the toolchain: use the fingerprint's rustc no matter
+    // what the caller's default toolchain is.
+    const probe = spawnSync("rustc", ["-V"], {
+      encoding: "utf8",
+      env: { ...process.env, RUSTUP_TOOLCHAIN: fingerprintRustc },
+    });
+    const version = probe.stdout?.trim();
+    if (
+      probe.error !== undefined ||
+      probe.status !== 0 ||
+      !version.startsWith(`rustc ${fingerprintRustc}`)
+    )
+      throw new Error(
+        `Native rule crates must be built with rustc ${fingerprintRustc}; ` +
+          installHint,
+      );
+    toolchainEnv.RUSTUP_TOOLCHAIN = fingerprintRustc;
+  } else {
+    let rustc;
+    try {
+      rustc = execFileSync("rustc", ["-V"], { encoding: "utf8" }).trim();
+    } catch {
+      throw new Error(
+        "Building a native rule crate requires the Rust toolchain on PATH " +
+          `(this lintrs needs rustc ${fingerprintRustc}); install it from ` +
+          "https://rustup.rs or use a prebuilt rule package",
+      );
+    }
+    if (!rustc.startsWith(`rustc ${fingerprintRustc}`))
+      throw new Error(
+        `Native rule crates must be built with rustc ${fingerprintRustc} ` +
+          `(found ${rustc}); ${installHint}`,
+      );
+  }
+  return toolchainEnv;
+}
+
+// Every crate in the sdk (the rule API's dependency closure) is offered via
+// --extern so types shared with the facade (serde_json::Value, tsrs AST) are
+// the exact same crate instances; any other crate a rule uses must be one of
+// its own Cargo dependencies.
+function sdkExternFlags(depsDir) {
+  const externs = [];
+  for (const file of readdirSync(depsDir).sort()) {
+    const match = /^lib(.+)-[0-9a-f]{16}\.rlib$/u.exec(file);
+    if (match === null || match[1].startsWith("lintrs")) continue;
+    externs.push("--extern", `${match[1]}=${join(depsDir, file)}`);
+  }
+  return externs;
+}
+
+function detectLibraryFormat(runtimeLib) {
+  if (
+    existsSync(join(runtimeLib, "liblintrs_rule_api.dylib")) ||
+    existsSync(join(runtimeLib, "liblintrs.dylib"))
+  ) {
+    return { ext: "dylib", isDarwin: true };
+  }
+  if (
+    existsSync(join(runtimeLib, "liblintrs_rule_api.so")) ||
+    existsSync(join(runtimeLib, "liblintrs.so"))
+  ) {
+    return { ext: "so", isDarwin: false };
+  }
+  return {
+    ext: libraryExtension,
+    isDarwin: process.platform === "darwin",
+  };
+}
+
+function readPackageVersion(dir) {
+  const manifestPath = join(dir, "package.json");
+  if (!existsSync(manifestPath)) return undefined;
+  return JSON.parse(readFileSync(manifestPath, "utf8")).version;
+}
+
+/**
+ * Returns the deterministic `rustc` flags needed to compile a native rule
+ * `cdylib` against a lintrs runtime and SDK without invoking Cargo (for
+ * example from Bazel `rust_shared_library`, Buck2, or Nix).
+ */
+export function nativeRustcFlags({ runtimeDir, sdkDir } = {}) {
+  if (runtimeDir !== undefined && sdkDir !== undefined) {
+    const runtimeVersion = readPackageVersion(resolve(runtimeDir));
+    const sdkVersion = readPackageVersion(resolve(sdkDir));
+    if (
+      runtimeVersion !== undefined &&
+      sdkVersion !== undefined &&
+      runtimeVersion !== sdkVersion
+    ) {
+      throw new Error(
+        `Lintrs runtime (${runtimeVersion}) and SDK (${sdkVersion}) versions must match`,
+      );
+    }
+  }
+  const runtimeLib =
+    runtimeDir !== undefined
+      ? join(resolve(runtimeDir), "lib")
+      : dirname(nativeLibrary());
+  const { ext, isDarwin } = detectLibraryFormat(runtimeLib);
+  const ruleApi = join(runtimeLib, `liblintrs_rule_api.${ext}`);
+  const fallbackLib = join(runtimeLib, `liblintrs.${ext}`);
+  const lintrsExtern = existsSync(ruleApi)
+    ? ruleApi
+    : runtimeDir !== undefined && existsSync(fallbackLib)
+      ? fallbackLib
+      : (() => {
+          throw new Error(`Missing rule API library at ${ruleApi}`);
+        })();
+  const depsDir =
+    sdkDir !== undefined
+      ? existsSync(join(resolve(sdkDir), "deps"))
+        ? join(resolve(sdkDir), "deps")
+        : resolve(sdkDir)
+      : nativeDeps();
+  if (!existsSync(depsDir))
+    throw new Error(`Missing lintrs SDK deps directory at ${depsDir}`);
+  return [
+    "-Cprefer-dynamic",
+    ...(isDarwin ? ["-Clink-arg=-Wl,-undefined,dynamic_lookup"] : []),
+    "--extern",
+    `lintrs=${lintrsExtern}`,
+    `-Ldependency=${runtimeLib}`,
+    `-Ldependency=${depsDir}`,
+    ...sdkExternFlags(depsDir),
+  ];
+}
+
+/**
+ * Builds the `package.json` metadata object for a prebuilt native rule bundle
+ * (`{ lintrs: { library, abi } }`). `runtimeDir` may point at a target
+ * platform's `@lintrs/<platform>` package when cross-packaging.
+ */
+export function nativePrebuiltManifest({
+  runtimeDir,
+  library,
+  name,
+  version,
+} = {}) {
+  const abi = nativeAbi(runtimeDir);
+  const { ext } =
+    runtimeDir !== undefined
+      ? detectLibraryFormat(join(resolve(runtimeDir), "lib"))
+      : { ext: libraryExtension };
+  return {
+    ...(name !== undefined ? { name } : {}),
+    ...(version !== undefined ? { version } : {}),
+    lintrs: {
+      library: library ?? `rules.${ext}`,
+      abi,
+    },
+  };
+}
+
 /**
  * Builds `crateDir` and returns the path of the produced rule library.
  * Results are cached under LINTRS_CACHE_DIR / ~/.cache/lintrs keyed by the ABI
@@ -170,49 +335,7 @@ export function buildCrate(crateDir) {
   mkdirSync(cacheRoot(), { recursive: true });
   return withLock(entry, () => {
     if (existsSync(library)) return library;
-    // The rule library must be produced by the same rustc that compiled the
-    // binding; mismatched compilers produce incompatible Rust symbols.
-    const fingerprintRustc = /\/rustc-([^/]+)/u.exec(abi)?.[1];
-    const installHint =
-      `install it with \`rustup toolchain install ${fingerprintRustc}\` ` +
-      "or use a prebuilt rule package";
-    const toolchainEnv = {};
-    const rustup = spawnSync("rustup", ["--version"], { encoding: "utf8" });
-    if (rustup.error === undefined && rustup.status === 0) {
-      // rustup selects the toolchain: use the fingerprint's rustc no matter
-      // what the caller's default toolchain is.
-      const probe = spawnSync("rustc", ["-V"], {
-        encoding: "utf8",
-        env: { ...process.env, RUSTUP_TOOLCHAIN: fingerprintRustc },
-      });
-      const version = probe.stdout?.trim();
-      if (
-        probe.error !== undefined ||
-        probe.status !== 0 ||
-        !version.startsWith(`rustc ${fingerprintRustc}`)
-      )
-        throw new Error(
-          `Native rule crates must be built with rustc ${fingerprintRustc}; ` +
-            installHint,
-        );
-      toolchainEnv.RUSTUP_TOOLCHAIN = fingerprintRustc;
-    } else {
-      let rustc;
-      try {
-        rustc = execFileSync("rustc", ["-V"], { encoding: "utf8" }).trim();
-      } catch {
-        throw new Error(
-          "Building a native rule crate requires the Rust toolchain on PATH " +
-            `(this lintrs needs rustc ${fingerprintRustc}); install it from ` +
-            "https://rustup.rs or use a prebuilt rule package",
-        );
-      }
-      if (!rustc.startsWith(`rustc ${fingerprintRustc}`))
-        throw new Error(
-          `Native rule crates must be built with rustc ${fingerprintRustc} ` +
-            `(found ${rustc}); ${installHint}`,
-        );
-    }
+    const toolchainEnv = resolveToolchainEnv(abi);
     const target = join(entry, "target");
     const rustflags =
       process.platform === "darwin"
@@ -220,16 +343,8 @@ export function buildCrate(crateDir) {
         : "-C prefer-dynamic";
     mkdirSync(entry, { recursive: true });
     writeFileSync(join(entry, "build.log"), `cargo rustc\n`);
-    // Every crate in the sdk (the rule API's dependency closure) is offered
-    // via --extern so types shared with the facade (serde_json::Value, tsrs
-    // AST) are the exact same crate instances; any other crate a rule uses
-    // must be one of its own Cargo dependencies.
-    const externs = [];
-    for (const file of readdirSync(nativeDeps())) {
-      const match = /^lib(.+)-[0-9a-f]{16}\.rlib$/u.exec(file);
-      if (match === null) continue;
-      externs.push("--extern", `${match[1]}=${join(nativeDeps(), file)}`);
-    }
+    const deps = nativeDeps();
+    const externs = sdkExternFlags(deps);
     run(
       "cargo",
       [
@@ -246,7 +361,7 @@ export function buildCrate(crateDir) {
         `lintrs=${nativeLibrary()}`,
         ...externs,
         "-L",
-        `dependency=${nativeDeps()}`,
+        `dependency=${deps}`,
       ],
       { env: { ...process.env, RUSTFLAGS: rustflags, ...toolchainEnv } },
     );
@@ -268,6 +383,53 @@ export function buildCrate(crateDir) {
   });
 }
 
+/**
+ * Validates `crateDir`'s manifest, optionally runs `cargo fmt --check`, and
+ * runs `cargo clippy` against the ABI-matched `rustc` and lintrs SDK closure.
+ */
+export function checkCrate(
+  crateDir,
+  { fmt = true, clippyArgs = ["-D", "warnings"] } = {},
+) {
+  crateDir = resolve(crateDir);
+  const { crateTypeCdylib } = checkManifest(crateDir);
+  const abi = nativeAbi();
+  const toolchainEnv = resolveToolchainEnv(abi);
+  const manifestPath = join(crateDir, "Cargo.toml");
+  const env = {
+    ...process.env,
+    RUSTFLAGS: "-C prefer-dynamic",
+    ...toolchainEnv,
+  };
+  if (fmt) {
+    run("cargo", ["fmt", "--manifest-path", manifestPath, "--check"], { env });
+  }
+  const deps = nativeDeps();
+  const externs = sdkExternFlags(deps);
+  const locked = existsSync(join(crateDir, "Cargo.lock")) ? ["--locked"] : [];
+  run(
+    "cargo",
+    [
+      "clippy",
+      ...locked,
+      "--lib",
+      ...(crateTypeCdylib ? [] : ["--crate-type", "cdylib"]),
+      "--manifest-path",
+      manifestPath,
+      "--target-dir",
+      join(cacheRoot(), "clippy"),
+      "--",
+      "--extern",
+      `lintrs=${nativeLibrary()}`,
+      ...externs,
+      "-L",
+      `dependency=${deps}`,
+      ...clippyArgs,
+    ],
+    { env },
+  );
+}
+
 /** Packages an already-buildable crate as a prebuilt platform package. */
 export function packageCrate(crateDir, outDir) {
   const library = buildCrate(crateDir);
@@ -280,11 +442,11 @@ export function packageCrate(crateDir, outDir) {
   writeFileSync(
     join(outDir, "package.json"),
     JSON.stringify(
-      {
+      nativePrebuiltManifest({
+        library: file,
         name: `lintrs-rule-${pkg}-${platformKey()}`,
         version,
-        lintrs: { library: file, abi: nativeAbi() },
-      },
+      }),
       null,
       2,
     ) + "\n",
@@ -292,27 +454,80 @@ export function packageCrate(crateDir, outDir) {
   return join(outDir, file);
 }
 
+function writeCliOutput(destination, text) {
+  if (destination === "-") {
+    process.stdout.write(text);
+    return;
+  }
+  const resolved = resolve(destination);
+  mkdirSync(dirname(resolved), { recursive: true });
+  writeFileSync(resolved, text);
+}
+
+const USAGE = `usage:
+  lintrs-native <crate-dir>                        build crate into cache
+  lintrs-native <crate-dir> --out <dir>            package prebuilt library
+  lintrs-native <crate-dir> --check [--no-fmt]     run cargo fmt + clippy
+  lintrs-native --rustc-flags <file|-> [--manifest <file|->] [--runtime-dir <dir>] [--sdk-dir <dir>] [--library <name>]
+`;
+
 if (process.argv[1] !== undefined && existsSync(process.argv[1])) {
   // Compare realpaths: invocation through a symlinked prefix (e.g. /tmp on
-  // macOS) must still recognize itself.
+  // macOS or node_modules/.bin/lintrs-native) must still recognize itself.
   const invoked = realpathSync(process.argv[1]);
   const self = realpathSync(fileURLToPath(import.meta.url));
   if (invoked === self) {
     const { values, positionals } = parseArgs({
-      options: { out: { type: "string" } },
+      options: {
+        out: { type: "string" },
+        check: { type: "boolean", default: false },
+        "no-fmt": { type: "boolean", default: false },
+        "rustc-flags": { type: "string" },
+        manifest: { type: "string" },
+        "runtime-dir": { type: "string" },
+        "sdk-dir": { type: "string" },
+        library: { type: "string" },
+        help: { type: "boolean", short: "h", default: false },
+      },
       allowPositionals: true,
     });
-    const crateDir = positionals[0];
-    if (crateDir === undefined) {
-      console.error(
-        "usage: build.mjs <crate-dir> [--out <platform package dir>]",
-      );
-      process.exit(1);
+    if (values.help) {
+      process.stdout.write(USAGE);
+      process.exit(0);
     }
-    const result =
-      values.out === undefined
-        ? buildCrate(crateDir)
-        : packageCrate(crateDir, resolve(values.out));
-    console.log(result);
+    if (values["rustc-flags"] !== undefined || values.manifest !== undefined) {
+      if (values["rustc-flags"] !== undefined) {
+        const flags = nativeRustcFlags({
+          runtimeDir: values["runtime-dir"],
+          sdkDir: values["sdk-dir"],
+        });
+        writeCliOutput(values["rustc-flags"], `${flags.join("\n")}\n`);
+      }
+      if (values.manifest !== undefined) {
+        const manifestObj = nativePrebuiltManifest({
+          runtimeDir: values["runtime-dir"],
+          library: values.library,
+        });
+        writeCliOutput(
+          values.manifest,
+          `${JSON.stringify(manifestObj, null, 2)}\n`,
+        );
+      }
+    } else {
+      const crateDir = positionals[0];
+      if (crateDir === undefined) {
+        process.stderr.write(USAGE);
+        process.exit(1);
+      }
+      if (values.check) {
+        checkCrate(crateDir, { fmt: !values["no-fmt"] });
+      } else {
+        const result =
+          values.out === undefined
+            ? buildCrate(crateDir)
+            : packageCrate(crateDir, resolve(values.out));
+        console.log(result);
+      }
+    }
   }
 }
