@@ -2118,6 +2118,30 @@ export async function runHost({
       if (dynamic) fileConfigs.delete(filePath);
     }
   };
+  const lintGraphqlSlice = slice => {
+    const batch = slice.map(filePath => {
+      const rawText = readSource(filePath);
+      const hasBOM = rawText.charCodeAt(0) === 0xfeff;
+      return {
+        filePath,
+        hasBOM,
+        text: hasBOM ? rawText.slice(1) : rawText,
+      };
+    });
+    lintGraphQL().prepare(batch);
+    for (const { filePath, hasBOM, text } of batch) {
+      const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
+      emitResult(
+        filePath,
+        config,
+        graphQLEntry(filePath, config, text),
+        hasBOM,
+        emitFor,
+      );
+      if (dynamic) fileConfigs.delete(filePath);
+      afterFile?.();
+    }
+  };
   try {
     if (dynamic) {
       const ensureTypedServices = async () => {
@@ -2148,6 +2172,7 @@ export async function runHost({
       const pendingJs = [];
       let pendingHead = 0;
       let pendingNativeHead = 0;
+      let pendingGraphqlHead = 0;
       let streamingParser = false;
       let exhausted = false;
       const claimBatch = async () => {
@@ -2274,6 +2299,7 @@ export async function runHost({
         while (
           pendingJs.length - pendingHead <= 1 &&
           nativeOnlyFiles.length - pendingNativeHead <= NATIVE_BACKLOG &&
+          graphqlFiles.length === pendingGraphqlHead &&
           !exhausted
         ) {
           const got = await claimBatch();
@@ -2323,6 +2349,22 @@ export async function runHost({
             fileConfigs.delete(filePath);
           }
           afterFile?.();
+          if (failures.length > 0) break;
+        } else if (pendingGraphqlHead < graphqlFiles.length) {
+          const slice = graphqlFiles.slice(
+            pendingGraphqlHead,
+            pendingGraphqlHead + 256,
+          );
+          pendingGraphqlHead += slice.length;
+          if (pendingGraphqlHead === graphqlFiles.length) {
+            graphqlFiles.length = 0;
+            pendingGraphqlHead = 0;
+          }
+          try {
+            lintGraphqlSlice(slice);
+          } catch (error) {
+            failures.push(error);
+          }
           if (failures.length > 0) break;
         } else {
           break;
@@ -2410,29 +2452,9 @@ export async function runHost({
       if (runtime !== undefined) runtime.buffers.length = 0;
     }
   }
-  if (graphqlFiles.length > 0) {
-    for (let start = 0; start < graphqlFiles.length; start += 32) {
-      const batch = graphqlFiles.slice(start, start + 32).map(filePath => {
-        const rawText = readSource(filePath);
-        const hasBOM = rawText.charCodeAt(0) === 0xfeff;
-        return {
-          filePath,
-          hasBOM,
-          text: hasBOM ? rawText.slice(1) : rawText,
-        };
-      });
-      lintGraphQL().prepare(batch);
-      for (const { filePath, hasBOM, text } of batch) {
-        const config = fileConfigs.get(filePath) ?? configs.getConfig(filePath);
-        emitResult(
-          filePath,
-          config,
-          graphQLEntry(filePath, config, text),
-          hasBOM,
-          emitFor,
-        );
-        if (dynamic) fileConfigs.delete(filePath);
-      }
+  if (!dynamic && graphqlFiles.length > 0) {
+    for (let start = 0; start < graphqlFiles.length; start += 256) {
+      lintGraphqlSlice(graphqlFiles.slice(start, start + 256));
     }
   }
   if (failures.length > 0)

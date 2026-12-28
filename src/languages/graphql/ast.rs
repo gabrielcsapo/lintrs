@@ -161,6 +161,9 @@ impl Builder<'_> {
     }
 
     fn significant_range(&self, syntax: &SyntaxNode) -> Built<(TokenId, TokenId)> {
+        if self.tokens.is_empty() {
+            return Ok((0, 0));
+        }
         let range = syntax.text_range();
         let mut first = syntax.first_token();
         while let Some(token) = first.as_ref().filter(|t| is_trivia(t.kind())) {
@@ -733,4 +736,20 @@ pub fn build(document: &cst::Document, tokens: Vec<Token>) -> Built<Document> {
     }
     let nodes = builder.nodes;
     Ok(Document { tokens, nodes })
+}
+
+/// Builds an unlocated AST for schema/document loading where tokens and source
+/// locations are unused.
+pub fn build_unlocated(document: &cst::Document) -> Built<Vec<Node>> {
+    let mut builder = Builder {
+        tokens: &[],
+        nodes: Vec::new(),
+    };
+    let root = builder.push(Kind::Document, 0, 0);
+    for definition in document.definitions() {
+        let id = builder.definition(definition)?;
+        builder.link(root, id);
+        builder.nodes[root].items.push(id);
+    }
+    Ok(builder.nodes)
 }
