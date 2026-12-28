@@ -72,8 +72,8 @@ function tryResolveFromRoots(specifier, roots) {
   return undefined;
 }
 
-function resolveEslintFormattersDir(roots) {
-  const pkgPath =
+function resolveEslintPackagePath(roots) {
+  return (
     tryResolveFromRoots("eslint/package.json", roots) ??
     (() => {
       try {
@@ -81,7 +81,12 @@ function resolveEslintFormattersDir(roots) {
       } catch {
         return undefined;
       }
-    })();
+    })()
+  );
+}
+
+function resolveEslintFormattersDir(roots) {
+  const pkgPath = resolveEslintPackagePath(roots);
   return pkgPath === undefined
     ? undefined
     : join(dirname(pkgPath), "lib", "cli-engine", "formatters");
@@ -164,16 +169,47 @@ export async function loadFormatter(name, { cwd = process.cwd() } = {}) {
     const mod = await import(pathToFileURL(formatterPath).href);
     formatter = mod.default;
   } catch (error) {
-    if (REMOVED_FORMATTERS.has(name)) {
+    // External build-tool formatters (such as aspect_rules_lint's stylish
+    // formatter) resolve ESLint's transitive dependencies at load time via
+    // `createRequire(fs.realpathSync(process.argv[1]))`, expecting argv[1] to
+    // sit inside `eslint` rather than `lintrs`.
+    if (
+      (error?.code === "MODULE_NOT_FOUND" ||
+        error?.code === "ERR_MODULE_NOT_FOUND" ||
+        error?.code === "ENOENT" ||
+        error?.code === "ERR_INVALID_ARG_TYPE") &&
+      statSync(formatterPath, { throwIfNoEntry: false })?.isFile()
+    ) {
+      const eslintPkg = resolveEslintPackagePath(searchRoots(cwd));
+      if (eslintPkg !== undefined) {
+        const previousEntry = process.argv[1];
+        const req = createRequire(formatterPath);
+        try {
+          delete req.cache[req.resolve(formatterPath)];
+        } catch {}
+        process.argv[1] = eslintPkg;
+        try {
+          const loaded = req(formatterPath);
+          formatter = loaded?.default ?? loaded;
+        } catch {
+          // Rethrow the original import failure below when retrying also fails.
+        } finally {
+          process.argv[1] = previousEntry;
+        }
+      }
+    }
+    if (formatter === undefined) {
+      if (REMOVED_FORMATTERS.has(name)) {
+        throw new Error(
+          `The ${name} formatter is no longer part of core ESLint. Install it manually with \`npm install -D eslint-formatter-${name}\``,
+          { cause: error },
+        );
+      }
       throw new Error(
-        `The ${name} formatter is no longer part of core ESLint. Install it manually with \`npm install -D eslint-formatter-${name}\``,
+        `There was a problem loading formatter: ${formatterPath}\nError: ${error.message}`,
         { cause: error },
       );
     }
-    throw new Error(
-      `There was a problem loading formatter: ${formatterPath}\nError: ${error.message}`,
-      { cause: error },
-    );
   }
 
   if (typeof formatter !== "function") {
