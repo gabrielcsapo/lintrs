@@ -10,7 +10,8 @@ JavaScript: those rows are **lintrs (JS rules)**. Where a suite has a native
 version of a rule, **lintrs (native …)** shows what moving it to Rust saves.
 oxlint appears where it runs the same rule code as ESLint and lintrs: n8n's
 JS-plugin rules, and a custom typed rule. Numbers come from
-`docs/bench/results.json`, produced by `npm run bench` (harness in `bench/`).
+`docs/bench/results.json`, produced by `npm run bench` (harness in `bench/`)
+with lintrs 0.6.0.
 
 import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
 import MemoryTimeline from "../components/MemoryTimeline";
@@ -36,7 +37,7 @@ import MemoryTimeline from "../components/MemoryTimeline";
 
 - **A large project, n8n's server package**: lintrs (JS rules), with n8n's
   own config and its
-  4,551 files, lintrs takes 70% less wall time (over 3× faster) and nearly
+  4,551 files, lintrs takes 68% less wall time (over 3× faster) and nearly
   80% less CPU than ESLint and peaks lower in memory. Every ESLint finding is
   reported at the same location by the same rule. 53 messages print a long type
   differently (TypeScript's truncation, such as `{ ...; }` against `...`, or
@@ -85,8 +86,8 @@ port (`bench/rules/import-cycle`, benchmark-only) walks the import graph
 lintrs's checker resolved while building the program, so it has nothing to
 parse and almost nothing to keep.
 
-On that suite, swapping that one rule cuts lintrs's peak memory by 44%, from
-9.0 GB to 5.0 GB, and its peak JavaScript heap by 59%, from 5.5 GB to 2.2 GB.
+On that suite, swapping that one rule cuts lintrs's peak memory by 43%, from
+8.8 GB to 5.0 GB, and its peak JavaScript heap by 60%, from 5.5 GB to 2.2 GB.
 ESLint, running the same configuration, peaks at 14.9 GB, 13.3 GB of it
 JavaScript heap. Both lintrs runs report identical findings, including every
 ESLint finding (see the suite notes above).
@@ -115,6 +116,24 @@ config entries, untyped core rules), compared with 0.4.3 on an Apple M4 Pro:
 These are medians of seven interleaved runs with identical output, measured
 apart from `npm run bench`. With this few rules per file, extra threads gain
 little.
+
+## GraphQL
+
+lintrs 0.6.0 shares `.graphql` files between up to four threads, builds
+schemas without source locations, and releases each file's syntax tree once it
+is linted. On a synthetic project of 1,200 operations against a schema of
+about 4,000 types, with all of `@graphql-eslint`'s rules on, compared with
+0.5.0 on an Apple M4 Pro:
+
+| Run                  | 0.5.0 wall | 0.6.0 wall | 0.5.0 peak RSS | 0.6.0 peak RSS |
+| -------------------- | ---------- | ---------- | -------------- | -------------- |
+| `--concurrency off`  | 7.5 s      | 6.5 s      | 2.0 GB         | 0.5 GB         |
+| `--concurrency auto` | 7.9 s      | 2.8 s      | 3.2 GB         | 1.5 GB         |
+
+These are medians of three interleaved runs, measured apart from
+`npm run bench`. The findings are identical, except that with several threads
+`relay-page-info`, which reports once per process in the plugin, reports once
+per thread, as it does with ESLint's `--concurrency`.
 
 ## Where typed-rule time goes
 
