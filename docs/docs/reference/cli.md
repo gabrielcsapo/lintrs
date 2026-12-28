@@ -182,6 +182,10 @@ off, so every thread starts at once as before. `--max-concurrency` still
 caps the thread count, and an explicit `--concurrency <n>` runs exactly that
 many threads with no budget.
 
+`.graphql` files use at most four threads, one per 256 files, whatever
+`--concurrency` says: each builds its own copy of the schema. A run of only
+`.graphql` files starts no others.
+
 ## Persistent workers
 
 `--worker` and `--persistent_worker` keep one lintrs process running and
