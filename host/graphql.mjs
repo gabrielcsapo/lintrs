@@ -128,7 +128,9 @@ export function createGraphQLHost(root) {
       return { text, document: nodes[0], tokens };
     });
   };
-  const parseMany = sources => {
+  // `retain` keeps the parsed documents for the run: only `documents`, which
+  // every file's rules read, not each linted file.
+  const parseMany = (sources, { retain = false } = {}) => {
     if (sources.length === 0) return [];
     const results = new Array(sources.length);
     const misses = [];
@@ -149,7 +151,7 @@ export function createGraphQLHost(root) {
         const idx = missIndices[j];
         const entry = freshlyParsed[j];
         const filePath = misses[j].filePath;
-        if (filePath !== "inline.graphql") {
+        if (retain && filePath !== "inline.graphql") {
           parsedByLocation.set(filePath, entry);
         }
         results[idx] = entry;
@@ -225,7 +227,7 @@ export function createGraphQLHost(root) {
     }
     if (batchSources.length > 0) {
       const batchParsed = includeTokens
-        ? parseMany(batchSources)
+        ? parseMany(batchSources, { retain: true })
         : parseManyUncached(batchSources, { includeTokens: false });
       for (let j = 0; j < batchParsed.length; j++) {
         const entry = batchParsed[j];
