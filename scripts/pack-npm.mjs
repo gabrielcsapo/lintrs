@@ -15,6 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
 import { emitTsrsSdk } from "../host/type-services/sdk-emit.mjs";
@@ -88,6 +89,9 @@ if (!existsSync(join(sdk, "package.json")))
 
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const version = manifest.version;
+const abi = createRequire(import.meta.url)(
+  join(native, "lib/liblintrs.node"),
+).nativeAbi();
 const platformDir =
   { darwin: "@lintrs/darwin-arm64", linux: "@lintrs/linux-x64-gnu" }[
     `${process.platform === "linux" ? "linux" : process.platform}`
@@ -113,6 +117,7 @@ cpSync(join(root, "host"), join(main, "host"), {
     !source.includes(`${join("host", ".fixture")}`) &&
     !source.includes(`${join("host", ".workspace")}`),
 });
+chmodSync(join(main, "host/native/build.mjs"), 0o755);
 // oxlint's JS plugin runtime, which host/engine.mjs imports from
 // ../vendor/oxlint-runtime; the build inputs stay in the repository.
 for (const file of [
@@ -144,7 +149,10 @@ writeFileSync(
         url: "https://github.com/gabrielcsapo/lintrs",
       },
       homepage: "https://gabrielcsapo.github.io/lintrs/",
-      bin: { lintrs: "bin/lintrs.js" },
+      bin: {
+        lintrs: "bin/lintrs.js",
+        "lintrs-native": "host/native/build.mjs",
+      },
       exports: {
         "./native": "./host/native/index.mjs",
         "./package.json": "./package.json",
@@ -187,6 +195,7 @@ const platformManifest = {
   license: "MIT",
   repository: { type: "git", url: "https://github.com/gabrielcsapo/lintrs" },
   files: ["bin", "lib"],
+  lintrs: { abi },
 };
 if (process.platform === "darwin") {
   platformManifest.os = ["darwin"];

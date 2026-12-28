@@ -31,12 +31,28 @@ that throw under plain ESLint.
 ## Prebuilt packages
 
 ```sh
-node host/native/build.mjs <crate-dir> --out <platform package dir>
+npx lintrs-native <crate-dir> --out <platform package dir>
 ```
 
 Output: the rule library and a `package.json` with
 `"lintrs": { "library", "abi" }`. Publish one package per platform key and list
 them in `nativePlugin({ prebuilt })`. Users need no Rust toolchain or SDK.
+
+To pre-warm the local build cache or run `cargo fmt --check` and `cargo clippy`
+against the ABI-matched compiler and SDK closure in CI:
+
+```sh
+npx lintrs-native <crate-dir>           # build into LINTRS_CACHE_DIR
+npx lintrs-native <crate-dir> --check   # cargo fmt --check + cargo clippy
+```
+
+Hermetic build systems (such as Bazel or Nix) that invoke `rustc` directly can
+emit the exact `--extern` / `-Ldependency` flags and ABI manifest without Cargo:
+
+```sh
+npx lintrs-native --runtime-dir <runtime> --sdk-dir <sdk> \
+  --rustc-flags <flags-file> --manifest <package.json>
+```
 
 ## Local packages
 
