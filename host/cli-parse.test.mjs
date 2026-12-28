@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -463,4 +463,33 @@ export default [{ files: ["**/*.js"], rules: { "no-debugger": "error" } }];
   assert.equal(results.length, 2);
   const errors = results.reduce((sum, r) => sum + r.errorCount, 0);
   assert.equal(errors, 1);
+});
+
+test("a path list past the argument spread limit lints, and its temporary file is deleted", t => {
+  const dir = mkdtempSync(join(import.meta.dirname, ".fixture-paths-file-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const temp = join(dir, "tmp");
+  mkdirSync(temp);
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+  // The config loads after the list is read, so the file is already gone.
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `import { readdirSync } from "node:fs";
+const left = readdirSync(${JSON.stringify(temp)}).filter(name => name.startsWith("lintrs-paths-"));
+if (left.length > 0) throw new Error("left behind: " + left);
+export default [{ files: ["**/*.js"], rules: { "no-debugger": "error" } }];
+`,
+  );
+  writeFileSync(join(dir, "a.js"), "debugger;\n");
+  writeFileSync(
+    join(dir, "many.args"),
+    "-f\njson\n" + "a.js\n".repeat(150_000),
+  );
+  const run = spawnSync(binary, ["@many.args"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, TMPDIR: temp },
+  });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(JSON.parse(run.stdout)[0].errorCount, 1);
 });

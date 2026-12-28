@@ -1309,11 +1309,11 @@ impl TempPathsFile {
             .unwrap_or(0);
         for attempt in 0u32..1024 {
             let candidate = dir.join(format!("lintrs-paths-{pid}-{nanos}-{attempt}.json"));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
-            {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            match options.open(&candidate) {
                 Ok(file) => {
                     let guard = Self(candidate);
                     let mut writer = BufWriter::new(file);
@@ -1901,6 +1901,12 @@ mod tests {
             let guard = super::TempPathsFile::create(&paths).unwrap();
             let path = guard.0.clone();
             assert!(path.is_file(), "temp paths file should exist while live");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
             let decoded: Vec<PathBuf> =
                 serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(decoded, paths);

@@ -4,6 +4,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -471,6 +472,7 @@ export function hostOptions(argv) {
     lsp: values.lsp,
     workerMaxRss: values["worker-max-rss"],
     paths,
+    pathsFile: values["paths-file"],
   };
 }
 
@@ -489,6 +491,9 @@ function isMainScript() {
 if (isMainScript()) {
   Promise.try(() => {
     const parsedOptions = hostOptions(process.argv.slice(2));
+    // Read above. The launcher deletes it too, but not if it is killed.
+    if (parsedOptions.pathsFile !== undefined)
+      rmSync(parsedOptions.pathsFile, { force: true });
     // Normalize `process.argv` when `--paths-file` was used so user configs
     // inspecting `process.argv` observe the same positional tail after `--`.
     const pathsFlagIdx = process.argv.findIndex(
@@ -499,7 +504,9 @@ if (isMainScript()) {
       const removeCount = process.argv[pathsFlagIdx] === "--paths-file" ? 2 : 1;
       process.argv.splice(pathsFlagIdx, removeCount);
       if (!process.argv.includes("--")) {
-        process.argv.push("--", ...parsedOptions.paths);
+        // One by one: spreading this many arguments overflows the stack.
+        process.argv.push("--");
+        for (const path of parsedOptions.paths) process.argv.push(path);
       }
     }
     return runCli(parsedOptions);
