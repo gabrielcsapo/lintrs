@@ -775,6 +775,9 @@ export function configArrayClass(eslintRequire) {
       super(...args);
       const accumulated = new WeakSet();
       const baseLanguageOptions = flatConfigSchema.languageOptions;
+      const disabledLintrsProjects = Symbol.for(
+        "lintrs.disabledLintrsProjects",
+      );
       this[ConfigArraySymbol.schema] = new ConfigArray([], {
         schema: {
           ...flatConfigSchema,
@@ -785,36 +788,85 @@ export function configArrayClass(eslintRequire) {
                   ...baseLanguageOptions,
                   merge(first, second) {
                     const merged = baseLanguageOptions.merge(first, second);
+                    const firstPo = first?.parserOptions;
                     const secondPo = second?.parserOptions;
+                    const inheritedFallback = firstPo?.[disabledLintrsProjects];
                     if (
                       secondPo === null ||
                       typeof secondPo !== "object" ||
                       merged?.parserOptions === undefined
-                    )
+                    ) {
+                      if (
+                        inheritedFallback !== undefined &&
+                        merged?.parserOptions !== undefined &&
+                        merged.parserOptions.lintrsProjects === undefined &&
+                        merged.parserOptions[disabledLintrsProjects] ===
+                          undefined
+                      ) {
+                        return {
+                          ...merged,
+                          parserOptions: {
+                            ...merged.parserOptions,
+                            [disabledLintrsProjects]: inheritedFallback,
+                          },
+                        };
+                      }
                       return merged;
-                    let clearedProjects =
+                    }
+                    const explicitClearProjects =
                       secondPo.lintrsProjects === null ||
                       secondPo.lintrsProjects === false;
+                    let clearedProjects = explicitClearProjects;
                     let clearedPrograms =
                       secondPo.programs === null || secondPo.programs === false;
                     // Support `tseslint.configs.disableTypeChecked` (`{ program: null, project: false, projectService: false }`)
-                    // clearing inherited `lintrsProjects` / `programs` from earlier typed configs.
+                    // clearing inherited `lintrsProjects` / `programs` from earlier typed configs,
+                    // while retaining `disabledLintrsProjects` (enumerable symbol so `{ ...parserOptions }`
+                    // inside ESLint's `normalizeLanguageOptions` preserves it) for syntax-only native Rust rules.
                     const disablesTypeChecking =
                       secondPo.program === null ||
                       (secondPo.project === false &&
                         secondPo.projectService === false);
-                    if (
-                      disablesTypeChecking &&
-                      first?.parserOptions !== undefined
-                    ) {
-                      if (!("lintrsProjects" in secondPo))
+                    let fallbackProjects =
+                      explicitClearProjects ||
+                      secondPo.lintrsProjects !== undefined
+                        ? undefined
+                        : inheritedFallback;
+                    if (disablesTypeChecking && firstPo !== undefined) {
+                      if (!("lintrsProjects" in secondPo)) {
                         clearedProjects = true;
+                        if (
+                          !explicitClearProjects &&
+                          Array.isArray(firstPo.lintrsProjects)
+                        ) {
+                          fallbackProjects = firstPo.lintrsProjects;
+                        }
+                      }
                       if (!("programs" in secondPo)) clearedPrograms = true;
                     }
-                    if (!clearedProjects && !clearedPrograms) return merged;
+                    const dropInheritedFallback =
+                      (explicitClearProjects ||
+                        secondPo.lintrsProjects !== undefined) &&
+                      merged.parserOptions[disabledLintrsProjects] !==
+                        undefined;
+                    if (
+                      !clearedProjects &&
+                      !clearedPrograms &&
+                      fallbackProjects === undefined &&
+                      !dropInheritedFallback
+                    )
+                      return merged;
                     const nextPo = { ...merged.parserOptions };
                     if (clearedProjects) delete nextPo.lintrsProjects;
                     if (clearedPrograms) delete nextPo.programs;
+                    if (dropInheritedFallback)
+                      delete nextPo[disabledLintrsProjects];
+                    if (
+                      fallbackProjects !== undefined &&
+                      nextPo.lintrsProjects === undefined
+                    ) {
+                      nextPo[disabledLintrsProjects] = fallbackProjects;
+                    }
                     return { ...merged, parserOptions: nextPo };
                   },
                 },

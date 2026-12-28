@@ -33,7 +33,11 @@ import { buildLintResult, createFixPredicate, runAutofixLoop } from "./fix.mjs";
 import { encodeIllFormedFixes, finalizeHost } from "./results.mjs";
 import { hostCommand, useEngineBinding } from "./host-command.mjs";
 import { tracer } from "./trace.mjs";
-import { createTypeServices, isTypedConfig } from "./type-services.mjs";
+import {
+  createTypeServices,
+  hasFallbackNativeProjects,
+  isTypedConfig,
+} from "./type-services.mjs";
 
 // An autofix pass whose rules failed: the failure is already recorded.
 const PASS_FAILED = Symbol("lintrs autofix pass failed");
@@ -1209,19 +1213,59 @@ export async function runHost({
           this[S_REPORT] = report;
         };
         AdaptedContext.prototype = prototype;
+        const isValidLocPoint = pt =>
+          pt !== null &&
+          typeof pt === "object" &&
+          Number.isInteger(pt.line) &&
+          Number.isInteger(pt.column);
+        const canReplaceRuntimeLoc = loc => {
+          if (loc == null || typeof loc !== "object") return false;
+          if (Object.hasOwn(loc, "start")) {
+            return (
+              isValidLocPoint(loc.start) &&
+              (loc.end == null || isValidLocPoint(loc.end))
+            );
+          }
+          return isValidLocPoint(loc);
+        };
+        const SAFE_RUNTIME_LOC = Object.freeze({ line: 1, column: 0 });
         const makeReport =
           level =>
           (descriptor, ...args) => {
             const suggestionData = [];
-            context.report(
-              collectSuggestionData(descriptor, suggestionData),
-              ...args,
+            let rawLoc;
+            let runtimeDescriptor = collectSuggestionData(
+              descriptor,
+              suggestionData,
             );
+            let runtimeArgs = args;
+            if (args.length === 0) {
+              if (
+                runtimeDescriptor !== null &&
+                typeof runtimeDescriptor === "object" &&
+                Object.hasOwn(runtimeDescriptor, "loc") &&
+                runtimeDescriptor.loc != null
+              ) {
+                rawLoc = runtimeDescriptor.loc;
+                if (canReplaceRuntimeLoc(rawLoc)) {
+                  runtimeDescriptor = {
+                    ...runtimeDescriptor,
+                    loc: SAFE_RUNTIME_LOC,
+                  };
+                }
+              }
+            } else if (typeof args[0] !== "string" && args[0] != null) {
+              rawLoc = args[0];
+              if (canReplaceRuntimeLoc(rawLoc)) {
+                runtimeArgs = [SAFE_RUNTIME_LOC, ...args.slice(1)];
+              }
+            }
+            context.report(runtimeDescriptor, ...runtimeArgs);
             current.reports.push({
               id,
               severity: level,
-              nodeType: descriptor.node?.type ?? descriptor.type ?? null,
-              loc: descriptor.loc,
+              nodeType: descriptor?.node?.type ?? descriptor?.type ?? null,
+              loc: rawLoc,
               suggestionData,
             });
           };
@@ -1595,6 +1639,7 @@ export async function runHost({
           files: scriptFiles,
           root,
           textOverrides,
+          nativeRules: nativeRules.size > 0,
         });
       services ??= await (profile?.phaseAsync(
         "Type service initialization",
@@ -1771,7 +1816,7 @@ export async function runHost({
             ? diagnostic.end === diagnostic.start
               ? undefined
               : position(diagnostic.end)
-            : report.loc.end === undefined
+            : report.loc.end == null
               ? undefined
               : {
                   line: report.loc.end.line,
@@ -2129,6 +2174,7 @@ export async function runHost({
             root,
             dynamic: true,
             sharedProjects,
+            nativeRules: nativeRules.size > 0,
             textOverrides,
           });
         services = await (profile?.phaseAsync(
@@ -2141,7 +2187,10 @@ export async function runHost({
       // binding), which Linux refuses (ENOMEM) once the parser holds its
       // raw-transfer buffers. Claimed files only ever use these configs.
       for (const config of baseConfigs)
-        if (isTypedConfig(config)) {
+        if (
+          isTypedConfig(config) ||
+          (nativeRules.size > 0 && hasFallbackNativeProjects(config))
+        ) {
           await ensureTypedServices();
           break;
         }
@@ -2188,7 +2237,12 @@ export async function runHost({
             graphqlFiles.push(file);
             continue;
           }
-          if (!typedServicesReady && isTypedConfig(config)) needsTyped = true;
+          if (
+            !typedServicesReady &&
+            (isTypedConfig(config) ||
+              (nativeRules.size > 0 && hasFallbackNativeProjects(config)))
+          )
+            needsTyped = true;
           batchJs.push([file, config]);
         }
         if (needsTyped) await ensureTypedServices();

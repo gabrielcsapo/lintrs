@@ -148,6 +148,14 @@ export function isTypedConfig(config) {
   );
 }
 
+export function hasFallbackNativeProjects(config) {
+  return Array.isArray(
+    config?.languageOptions?.parserOptions?.[
+      Symbol.for("lintrs.disabledLintrsProjects")
+    ],
+  );
+}
+
 export async function createTypeServices({
   configs,
   files = [],
@@ -155,6 +163,9 @@ export async function createTypeServices({
   dynamic = false,
   sharedProjects,
   textOverrides,
+  // Whether native rules run: only they use a project that
+  // `disableTypeChecked` turned off, so without them it is never loaded.
+  nativeRules = false,
 }) {
   const projects = new Map();
   // Work-stealing threads: each project's count of files left in the whole
@@ -167,6 +178,7 @@ export async function createTypeServices({
           remaining: new Int32Array(sharedProjects.buffer),
         };
   const nativeProjects = new Map();
+  const fallbackProjects = new Map();
   const resolveProject = (file, config = configs.getConfig(file)) => {
     if (projects.has(file)) return projects.get(file);
     const options = config.languageOptions.parserOptions ?? {};
@@ -174,8 +186,41 @@ export async function createTypeServices({
     projects.set(file, project);
     return project;
   };
+  const resolveFallbackNativeProject = (
+    file,
+    config = configs.getConfig(file),
+  ) => {
+    if (!nativeRules) return undefined;
+    if (fallbackProjects.has(file)) return fallbackProjects.get(file);
+    const options = config?.languageOptions?.parserOptions;
+    const disabledProjects =
+      options?.[Symbol.for("lintrs.disabledLintrsProjects")];
+    if (!Array.isArray(disabledProjects)) {
+      fallbackProjects.set(file, undefined);
+      return undefined;
+    }
+    const project = projectForFile(
+      file,
+      { ...options, lintrsProjects: disabledProjects },
+      root,
+      nativeProjects,
+    );
+    fallbackProjects.set(file, project);
+    return project;
+  };
+  let anyFallbackProjects = false;
   if (!dynamic) {
-    for (const file of files) resolveProject(file);
+    for (const file of files) {
+      const cfg = configs.getConfig(file);
+      resolveProject(file, cfg);
+      if (
+        nativeRules &&
+        !anyFallbackProjects &&
+        hasFallbackNativeProjects(cfg)
+      ) {
+        anyFallbackProjects = true;
+      }
+    }
   }
   const untyped = (file, _sourceCode, config) => {
     const options =
@@ -207,7 +252,8 @@ export async function createTypeServices({
     );
   };
   untyped.updateFile = () => {};
-  if (!dynamic && ![...projects.values()].some(Boolean)) return untyped;
+  if (!dynamic && ![...projects.values()].some(Boolean) && !anyFallbackProjects)
+    return untyped;
   // Load the consumer's TypeScript lazily: native-only and syntax-only runs
   // never touch the JS compatibility adapter or need the 10 MB compiler.
   let targetTypeScriptLoaded = false;
@@ -665,9 +711,9 @@ export async function createTypeServices({
     services.exitRule = plans.exitRule;
   }
   services.updateFile = (file, text, config) => {
-    const projectPath = dynamic
-      ? resolveProject(file, config)
-      : projects.get(file);
+    const projectPath =
+      (dynamic ? resolveProject(file, config) : projects.get(file)) ??
+      resolveFallbackNativeProject(file, config);
     if (projectPath === undefined) return;
     const baseEntry = ensureEntry(projectPath);
     disposeOverlay(file);
@@ -745,9 +791,9 @@ export async function createTypeServices({
     return id;
   };
   services.runNative = (file, { libraries, rules, jsSkipped, config }) => {
-    const projectPath = dynamic
-      ? resolveProject(file, config)
-      : projects.get(file);
+    const projectPath =
+      (dynamic ? resolveProject(file, config) : projects.get(file)) ??
+      resolveFallbackNativeProject(file, config);
     if (projectPath === undefined)
       throw new Error(
         `Native rules require ${file} to be included in a tsconfig project`,
