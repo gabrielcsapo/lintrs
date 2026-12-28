@@ -35,12 +35,12 @@ test("value-is-string", () => {
 });
 ```
 
-| Option        | Meaning                                                                     |
-| ------------- | --------------------------------------------------------------------------- |
-| `plugin`      | Required. Module exporting the plugin.                                      |
-| `binary`      | lintrs binary. Default: under `target/lintrs-native`                        |
-| `env`         | Extra environment for the run.                                              |
-| `nodeModules` | `node_modules` directory symlinked into the temp project. Default: lintrs's |
+| Option        | Meaning                                                                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugin`      | Required. Module exporting the plugin.                                                                                                        |
+| `binary`      | lintrs binary. Default: `LINTRS_BINARY`, else the installed one                                                                               |
+| `env`         | Extra environment for the run.                                                                                                                |
+| `nodeModules` | `node_modules` directory symlinked into the temp project. Default: the nearest with `typescript`, from the working directory, then the plugin |
 
 Case fields: `code`, `filename`, `options`; invalid cases add
 `errors: { message, line, column, endLine, endColumn }` and `output` (source
