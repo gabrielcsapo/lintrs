@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { ESLint } from "eslint";
@@ -477,4 +486,75 @@ test("--max-warnings enforces warning thresholds, passes maxWarningsExceeded to 
   assert.equal(mixedResult.warningCount, 0);
   assert.equal(mixedResult.messages.length, 1);
   assert.equal(mixedResult.messages[0].ruleId, "no-debugger");
+});
+
+test("-f loads external CJS formatters that resolve ESLint dependencies via process.argv[1]", t => {
+  const f = fixture(t, {
+    rules: { "no-debugger": "error" },
+    source: "debugger;\n",
+  });
+  const extDir = mkdtempSync(join(tmpdir(), "lintrs-external-fmt-"));
+  t.after(() => rmSync(extDir, { recursive: true, force: true }));
+
+  // Simulate a non-hoisted package layout where an ESLint-scoped dependency is
+  // only resolvable from inside `eslint`'s package directory, not from lintrs's
+  // host entry (`process.argv[1]`) or the external formatter's own directory.
+  const realEslintDir = dirname(
+    createRequire(import.meta.url).resolve("eslint/package.json"),
+  );
+  const localEslintDir = join(f.dir, "node_modules", "eslint");
+  mkdirSync(join(localEslintDir, "node_modules", "eslint-internal-fmt-dep"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(localEslintDir, "package.json"),
+    readFileSync(join(realEslintDir, "package.json"), "utf8"),
+  );
+  symlinkSync(join(realEslintDir, "lib"), join(localEslintDir, "lib"), "dir");
+  symlinkSync(join(realEslintDir, "conf"), join(localEslintDir, "conf"), "dir");
+  for (const dep of [
+    "espree",
+    "@eslint",
+    "@humanwhocodes",
+    "ajv",
+    "globals",
+    "minimatch",
+    "ignore",
+  ]) {
+    const target = join(realEslintDir, "..", dep);
+    try {
+      symlinkSync(target, join(localEslintDir, "node_modules", dep), "dir");
+    } catch {}
+  }
+  writeFileSync(
+    join(
+      localEslintDir,
+      "node_modules",
+      "eslint-internal-fmt-dep",
+      "package.json",
+    ),
+    JSON.stringify({ name: "eslint-internal-fmt-dep", main: "index.js" }),
+  );
+  writeFileSync(
+    join(localEslintDir, "node_modules", "eslint-internal-fmt-dep", "index.js"),
+    'module.exports = { tag: "RESOLVED_VIA_ESLINT_ARGV1" };\n',
+  );
+
+  const externalFormatter = join(extDir, "bazel.stylish-formatter.js");
+  writeFileSync(
+    externalFormatter,
+    `const fs = require("node:fs");
+const { createRequire } = require("node:module");
+const eslintEntry = fs.realpathSync(process.argv[1]);
+const helper = createRequire(eslintEntry)("eslint-internal-fmt-dep");
+module.exports = results => \`\${helper.tag}:\${results[0].errorCount}\`;
+`,
+  );
+
+  const run = runLintrs(
+    ["-c", f.config, "-f", externalFormatter, f.file],
+    f.dir,
+  );
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.stdout, "RESOLVED_VIA_ESLINT_ARGV1:1\n");
 });
