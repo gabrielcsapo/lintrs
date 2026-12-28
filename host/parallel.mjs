@@ -362,12 +362,30 @@ function canEagerSpawn() {
   return false;
 }
 
+const MAX_GRAPHQL_WORKERS = 4;
+const FILES_PER_GRAPHQL_WORKER = 256;
+const GRAPHQL_CHUNK_MAX_FILES = 64;
+
+function desiredGraphqlWorkerCount(graphqlCount) {
+  if (graphqlCount <= 0) return 0;
+  return Math.min(
+    MAX_GRAPHQL_WORKERS,
+    Math.max(1, Math.ceil(graphqlCount / FILES_PER_GRAPHQL_WORKER)),
+  );
+}
+
 // Fast bounded walk (<1ms) to size eager worker spawning before `loadConfig`,
 // stopping as soon as enough candidate files are seen to saturate `limit`.
 function estimateFileCount(paths, limit, basePath) {
-  let count = 0;
+  let scriptCount = 0;
+  let graphqlCount = 0;
+  const effective = () => {
+    const gqlWorkers = desiredGraphqlWorkerCount(graphqlCount);
+    if (gqlWorkers === 0) return scriptCount;
+    return scriptCount + gqlWorkers * AUTO_FILES_PER_WORKER;
+  };
   const visit = target => {
-    if (count >= limit) return;
+    if (effective() >= limit) return;
     let stat;
     try {
       stat = lstatSync(target);
@@ -383,23 +401,25 @@ function estimateFileCount(paths, limit, basePath) {
         return;
       }
       for (const entry of entries) {
-        if (count >= limit) return;
+        if (effective() >= limit) return;
         if (entry.isDirectory()) {
           if (!SKIP_ESTIMATE_DIRS.has(entry.name))
             visit(join(target, entry.name));
         } else if (entry.isFile() && CANDIDATE_FILE_RE.test(entry.name)) {
-          count++;
+          if (entry.name.endsWith(".graphql")) graphqlCount++;
+          else scriptCount++;
         }
       }
     } else if (CANDIDATE_FILE_RE.test(target)) {
-      count++;
+      if (target.endsWith(".graphql")) graphqlCount++;
+      else scriptCount++;
     }
   };
   for (const path of paths) {
     visit(resolve(basePath ?? process.cwd(), path));
-    if (count >= limit) break;
+    if (effective() >= limit) break;
   }
-  return count;
+  return effective();
 }
 
 // Whether a rule enabled in a config entry that may apply to the run's files
@@ -490,11 +510,22 @@ function createBatchClaimer(
   workers,
   workerIndex,
   governor,
+  scriptTotal = files.length,
+  graphqlWorkers = 0,
 ) {
   let seeded = false;
   let started = workerIndex < startingThreads(workers, governor);
   let stopped = false;
-  const total = files.length;
+  const total = scriptTotal;
+  const graphqlEnd = files.length;
+  const canClaimGraphql =
+    graphqlWorkers > 0 &&
+    workerIndex < graphqlWorkers &&
+    scriptTotal < graphqlEnd;
+  const allWorkDone = () =>
+    Atomics.load(cursor, 1) !== 0 ||
+    (Atomics.load(cursor, 0) >= total &&
+      (!canClaimGraphql || Atomics.load(cursor, 2) >= graphqlEnd));
   const claim = () => {
     const batch = next();
     if (batch !== undefined) claim.claimed += batch.length;
@@ -510,11 +541,9 @@ function createBatchClaimer(
       seeded = true;
       if (started && workerIndex < total) return [files[workerIndex]];
     }
-    if (stopped || Atomics.load(cursor, 0) >= total) return undefined;
+    if (stopped || allWorkDone()) return undefined;
     if (!started) {
-      started = governor.waitToStart(
-        () => Atomics.load(cursor, 0) >= total || Atomics.load(cursor, 1) !== 0,
-      );
+      started = governor.waitToStart(allWorkDone);
       stopped = !started;
     }
     if (stopped || (governor !== undefined && !governor.check())) {
@@ -522,26 +551,39 @@ function createBatchClaimer(
       return undefined;
     }
     const pos = Atomics.load(cursor, 0);
-    if (pos >= total) return undefined;
-    const remaining = total - pos;
-    const maxCount = Math.min(
-      CHUNK_MAX_FILES,
-      Math.max(1, Math.floor(remaining / (workers * 3))),
-    );
-    let count = 1;
-    let bytes = sizes[pos] ?? 0;
-    while (
-      count < maxCount &&
-      pos + count < total &&
-      bytes < CHUNK_TARGET_BYTES
-    ) {
-      bytes += sizes[pos + count] ?? 0;
-      count++;
+    if (pos < total) {
+      const remaining = total - pos;
+      const maxCount = Math.min(
+        CHUNK_MAX_FILES,
+        Math.max(1, Math.floor(remaining / (workers * 3))),
+      );
+      let count = 1;
+      let bytes = sizes[pos] ?? 0;
+      while (
+        count < maxCount &&
+        pos + count < total &&
+        bytes < CHUNK_TARGET_BYTES
+      ) {
+        bytes += sizes[pos + count] ?? 0;
+        count++;
+      }
+      const start = Atomics.add(cursor, 0, count);
+      if (start < total) {
+        const end = Math.min(start + count, total);
+        return files.slice(start, end);
+      }
     }
-    const start = Atomics.add(cursor, 0, count);
-    if (start >= total) return undefined;
-    const end = Math.min(start + count, total);
-    return files.slice(start, end);
+    if (!canClaimGraphql) return undefined;
+    const gqlPos = Atomics.load(cursor, 2);
+    if (gqlPos >= graphqlEnd) return undefined;
+    const gqlRemaining = graphqlEnd - gqlPos;
+    const gqlCount = Math.min(
+      GRAPHQL_CHUNK_MAX_FILES,
+      Math.max(1, Math.ceil(gqlRemaining / (graphqlWorkers * 3))),
+    );
+    const gqlStart = Atomics.add(cursor, 2, gqlCount);
+    if (gqlStart >= graphqlEnd) return undefined;
+    return files.slice(gqlStart, Math.min(gqlStart + gqlCount, graphqlEnd));
   }
 }
 
@@ -924,7 +966,7 @@ export async function lint({
       );
       if (eagerWorkers > 1) {
         workerEnv = await prepareWorkerEnv(ownerRef);
-        cursorBuffer = new SharedArrayBuffer(8);
+        cursorBuffer = new SharedArrayBuffer(12);
         cursor = new Int32Array(cursorBuffer);
         Atomics.store(cursor, 1, 0);
         const abortAll = () => Atomics.store(cursor, 1, 1);
@@ -985,12 +1027,31 @@ export async function lint({
       keepSourceOption ??= directOutput.format === "json";
       directOutput = undefined;
     }
-    const workers = workerCount(
-      files.length,
+    const scriptFiles = [];
+    const graphqlInputFiles = [];
+    for (const file of files) {
+      if (file.endsWith(".graphql")) graphqlInputFiles.push(file);
+      else scriptFiles.push(file);
+    }
+    const desiredGqlWorkers = desiredGraphqlWorkerCount(
+      graphqlInputFiles.length,
+    );
+    const effectiveFilesForWorkers =
+      desiredGqlWorkers === 0
+        ? files.length
+        : concurrency === "auto"
+          ? scriptFiles.length + desiredGqlWorkers * AUTO_FILES_PER_WORKER
+          : scriptFiles.length + desiredGqlWorkers;
+    const rawWorkers = workerCount(
+      effectiveFilesForWorkers,
       concurrency,
       cpus,
       maxConcurrency,
     );
+    const workers =
+      graphqlInputFiles.length > 0 && scriptFiles.length === 0
+        ? Math.min(desiredGqlWorkers, rawWorkers)
+        : rawWorkers;
     if (workers === 1) {
       // A cancelled worker's failure is its own: it must not stop the run.
       for (const item of eagerRunning) {
@@ -1025,7 +1086,7 @@ export async function lint({
       workerEnv = await prepareWorkerEnv(ownerRef);
     }
     if (cursorBuffer === undefined) {
-      cursorBuffer = new SharedArrayBuffer(8);
+      cursorBuffer = new SharedArrayBuffer(12);
       cursor = new Int32Array(cursorBuffer);
       Atomics.store(cursor, 1, 0);
     }
@@ -1112,17 +1173,30 @@ export async function lint({
             workers,
             memoryLimitSetting ?? autoMemoryBudget(),
           );
+    const initialStarted = startingThreads(workers, governor);
+    const scriptTotal = scriptFiles.length;
+    const graphqlWorkers =
+      graphqlInputFiles.length === 0 ? 0 : Math.min(workers, desiredGqlWorkers);
     // Past the seeds of the threads that start at once.
-    Atomics.store(cursor, 0, startingThreads(workers, governor));
+    Atomics.store(cursor, 0, Math.min(scriptTotal, initialStarted));
+    Atomics.store(cursor, 2, scriptTotal);
     for (const item of running) item.setOnAbort(abortAll);
 
-    const { files: orderedFiles, sizes } = orderBySizeDescending(files);
+    const { files: orderedScriptFiles, sizes: scriptSizes } =
+      orderBySizeDescending(scriptFiles);
     if (governor !== undefined)
       seedSmallestFirst(
-        orderedFiles,
-        sizes,
-        startingThreads(workers, governor),
+        orderedScriptFiles,
+        scriptSizes,
+        Math.min(scriptTotal, initialStarted),
       );
+    let orderedFiles = orderedScriptFiles;
+    let sizes = scriptSizes;
+    if (graphqlInputFiles.length > 0) {
+      orderedFiles = [...orderedScriptFiles, ...graphqlInputFiles];
+      sizes = new Int32Array(orderedFiles.length);
+      sizes.set(scriptSizes, 0);
+    }
     const inlineSources = noInlineConfig
       ? []
       : (profile?.phase("Inline configuration", () =>
@@ -1145,6 +1219,8 @@ export async function lint({
         mode: "steal",
         files: orderedFiles,
         sizes,
+        scriptTotal,
+        graphqlWorkers,
         inlineSources,
         workers,
         governor,
@@ -1224,6 +1300,8 @@ export async function lint({
             workers,
             0,
             mainGovernor,
+            scriptTotal,
+            graphqlWorkers,
           ),
           quiet,
           fixQuiet,
@@ -1343,9 +1421,11 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
       // Warm this worker's guaranteed seed file config (loading active rule
       // modules and compiling rule schemas) while the main thread prepares
       // shared type-service projects and native rule libraries.
+      const scriptTotal = work.scriptTotal ?? files.length;
+      const graphqlWorkers = work.graphqlWorkers ?? 0;
       if (
         workerData.workerIndex < startingThreads(workers, work.governor) &&
-        workerData.workerIndex < files.length
+        workerData.workerIndex < scriptTotal
       ) {
         const warmSeedConfig = () => {
           try {
@@ -1375,6 +1455,8 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
           workers,
           workerData.workerIndex,
           governor,
+          scriptTotal,
+          graphqlWorkers,
         ),
         quiet: workerData.quiet,
         fixQuiet: workerData.fixQuiet,

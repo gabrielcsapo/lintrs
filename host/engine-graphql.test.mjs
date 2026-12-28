@@ -108,3 +108,105 @@ test("every GraphQL node has its parent before rules run, as in ESLint", async t
   assert.match(expected.messages[0].message, /Name < FieldDefinition/u);
   assert.deepEqual(JSON.parse(actual.stdout)[0], expected);
 });
+
+test("large GraphQL schemas and multi-worker GraphQL work stealing match single-threaded results without JS GraphQL parsing", async t => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } =
+    await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { binary, root } = await import("./test-support/fixture.mjs");
+
+  const dir = mkdtempSync(join(root, "host", ".fixture-gql-scale-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+
+  // Build an external > 70 KiB schema file to exercise unlocated Apollo schema AST loading.
+  const schemaLines = ["type Query {"];
+  for (let i = 0; i < 600; i++) {
+    schemaLines.push(`  item${i}(limit: Int = 10): Item${i}`);
+  }
+  schemaLines.push("}");
+  for (let i = 0; i < 600; i++) {
+    schemaLines.push(
+      `"""Description for Item${i}"""\ntype Item${i} {\n  id: ID!\n  label: String\n  count: Int\n}`,
+    );
+  }
+  const schemaText = schemaLines.join("\n") + "\n";
+  assert.ok(schemaText.length > 70 * 1024);
+  writeFileSync(join(dir, "schema.graphql"), schemaText);
+
+  const opsDir = join(dir, "ops");
+  mkdirSync(opsDir, { recursive: true });
+  const files = [];
+  // > 256 .graphql files exercises multi-worker GraphQL batch stealing (cursor[2]).
+  for (let i = 0; i < 270; i++) {
+    const rel = `ops/op-${String(i).padStart(3, "0")}.graphql`;
+    const body =
+      i === 5 || i === 265
+        ? `query BadOp${i} {\n  item0 {\n    id\n    missingField\n  }\n}\n`
+        : `query GoodOp${i} {\n  item${i % 600} {\n    id\n    label\n  }\n}\n`;
+    writeFileSync(join(dir, rel), body);
+    files.push(rel);
+  }
+
+  writeFileSync(
+    join(dir, "guard.mjs"),
+    `import { createRequire } from 'node:module';
+const Module = createRequire(import.meta.url)('node:module');
+const orig = Module._load;
+Module._load = function(specifier, ...args) {
+  const loaded = orig.call(this, specifier, ...args);
+  if (specifier === 'graphql') return new Proxy(loaded, {
+    get(target, key) {
+      if (['parse', 'parseValue', 'parseType', 'parseConstValue', 'buildSchema', 'Lexer'].includes(key))
+        return () => { throw new Error('JavaScript GraphQL parser must not execute: ' + key); };
+      return Reflect.get(target, key);
+    },
+  });
+  return loaded;
+};
+`,
+  );
+
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `import plugin from '@graphql-eslint/eslint-plugin';
+export default [{
+  files: ['ops/**/*.graphql'],
+  plugins: { '@graphql-eslint': plugin },
+  languageOptions: {
+    parser: plugin.parser,
+    parserOptions: { graphQLConfig: { schema: './schema.graphql' } },
+  },
+  rules: {
+    '@graphql-eslint/fields-on-correct-type': 'error',
+    '@graphql-eslint/known-type-names': 'error',
+  },
+}];
+`,
+  );
+
+  const env = {
+    ...process.env,
+    NODE_OPTIONS: `--import=${join(dir, "guard.mjs")}`,
+  };
+  const single = spawnSync(
+    binary,
+    ["-f", "json", "--concurrency", "off", ...files],
+    { cwd: dir, encoding: "utf8", env, maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.equal(single.status, 1, single.stderr);
+  const parallel = spawnSync(
+    binary,
+    ["-f", "json", "--concurrency", "2", ...files],
+    { cwd: dir, encoding: "utf8", env, maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.equal(parallel.status, 1, parallel.stderr);
+
+  const singleResults = JSON.parse(single.stdout);
+  const parallelResults = JSON.parse(parallel.stdout);
+  assert.equal(singleResults.length, 270);
+  assert.deepEqual(parallelResults, singleResults);
+  const failing = singleResults.filter(r => r.errorCount > 0);
+  assert.equal(failing.length, 2);
+});

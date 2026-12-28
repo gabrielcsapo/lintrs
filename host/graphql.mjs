@@ -1,10 +1,33 @@
 import { loadSourceCode } from "./eslint-internals.mjs";
 import { hostCommand } from "./host-command.mjs";
-import { globSync, readFileSync } from "node:fs";
+import { profiler } from "./profile.mjs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
 const hostRequire = createRequire(import.meta.url);
+
+const ARRAY_KEYS = new Set([
+  "definitions",
+  "selections",
+  "values",
+  "types",
+  "operationTypes",
+  "locations",
+  "fields",
+  "arguments",
+  "directives",
+  "interfaces",
+  "variableDefinitions",
+]);
+const VALUE_TEXT_KINDS = new Set([
+  "Name",
+  "IntValue",
+  "FloatValue",
+  "EnumValue",
+  "StringValue",
+]);
+const GLOB_META_RE = /[*?[{!+@]/u;
 
 export function createGraphQLHost(root) {
   const require = createRequire(join(root, "eslint.config.mjs"));
@@ -28,6 +51,7 @@ export function createGraphQLHost(root) {
   const { getSiblings } = require(join(pluginPath, "siblings.js"));
   const schemas = new Map();
   const siblings = new Map();
+  const selectorCache = new Map();
   const visitorKeys = Object.fromEntries(
     Object.entries(QueryDocumentKeys).map(([kind, keys]) => [
       kind,
@@ -37,73 +61,113 @@ export function createGraphQLHost(root) {
   visitorKeys.Program = ["body"];
 
   const pending = new Map();
-  const parseMany = sources => {
+  const parsedByLocation = new Map();
+  const astOnlyByLocation = new Map();
+  const parseManyUncached = (sources, { includeTokens = true } = {}) => {
+    if (sources.length === 0) return [];
+    const payload = includeTokens
+      ? sources.map(source => source.text)
+      : sources.map(source => ({ text: source.text, tokens: false }));
     const parsed = hostCommand(
       "parse-graphql",
-      JSON.stringify(sources.map(source => source.text)),
-      256 * 1024 * 1024,
+      JSON.stringify(payload),
+      512 * 1024 * 1024,
     );
     return JSON.parse(parsed).map((wire, sourceIndex) => {
       const { text, filePath } = sources[sourceIndex];
-      const source = new gql.Source(text, filePath);
-      const tokens = wire.tokens.map(
-        token =>
-          new gql.Token(
-            token.kind,
-            token.start,
-            token.end,
-            token.line,
-            token.column,
-            token.value ?? undefined,
+      let tokens;
+      let nodes;
+      if (wire.tokens !== undefined) {
+        const source = new gql.Source(text, filePath);
+        tokens = wire.tokens.map(
+          token =>
+            new gql.Token(
+              token.kind,
+              token.start,
+              token.end,
+              token.line,
+              token.column,
+              token.value ?? undefined,
+            ),
+        );
+        for (let index = 0; index < tokens.length; index++) {
+          tokens[index].prev = index > 0 ? tokens[index - 1] : null;
+          tokens[index].next =
+            index + 1 < tokens.length ? tokens[index + 1] : null;
+        }
+        nodes = wire.nodes.map(node => ({
+          kind: node.kind,
+          loc: new gql.Location(
+            tokens[node.startToken],
+            tokens[node.endToken],
+            source,
           ),
-      );
-      for (const [index, token] of tokens.entries()) {
-        token.prev = tokens[index - 1] ?? null;
-        token.next = tokens[index + 1] ?? null;
+        }));
+      } else {
+        tokens = [];
+        nodes = wire.nodes.map(node => ({ kind: node.kind }));
       }
-      const nodes = wire.nodes.map(node => ({
-        kind: node.kind,
-        loc: new gql.Location(
-          tokens[node.startToken],
-          tokens[node.endToken],
-          source,
-        ),
-      }));
-      for (const [index, wireNode] of wire.nodes.entries()) {
+      for (let index = 0; index < wire.nodes.length; index++) {
+        const wireNode = wire.nodes[index];
         const node = nodes[index];
+        const wireFields = wireNode.fields;
         for (const key of QueryDocumentKeys[node.kind]) {
-          const value = wireNode.fields[key];
+          const value = wireFields?.[key];
           if (Array.isArray(value)) node[key] = value.map(id => nodes[id]);
           else if (value !== undefined) node[key] = nodes[value];
+          else if (ARRAY_KEYS.has(key)) node[key] = [];
         }
-        if (
-          [
-            "Name",
-            "IntValue",
-            "FloatValue",
-            "EnumValue",
-            "StringValue",
-          ].includes(node.kind)
-        )
-          node.value = wireNode.text;
+        if (VALUE_TEXT_KINDS.has(node.kind)) node.value = wireNode.text ?? "";
         if (node.kind === "BooleanValue") node.value = wireNode.text === "true";
-        if (node.kind === "StringValue") node.block = wireNode.block;
+        if (node.kind === "StringValue") node.block = wireNode.block === true;
         if (node.kind === "DirectiveDefinition")
-          node.repeatable = wireNode.repeatable;
-        if (wireNode.operation !== null) node.operation = wireNode.operation;
+          node.repeatable = wireNode.repeatable === true;
+        if (wireNode.operation !== undefined && wireNode.operation !== null)
+          node.operation = wireNode.operation;
       }
-      return { document: nodes[0], tokens };
+      return { text, document: nodes[0], tokens };
     });
+  };
+  // `retain` keeps the parsed documents for the run: only `documents`, which
+  // every file's rules read, not each linted file.
+  const parseMany = (sources, { retain = false } = {}) => {
+    if (sources.length === 0) return [];
+    const results = new Array(sources.length);
+    const misses = [];
+    const missIndices = [];
+    for (let i = 0; i < sources.length; i++) {
+      const { filePath, text } = sources[i];
+      const cached = parsedByLocation.get(filePath);
+      if (cached !== undefined && cached.text === text) {
+        results[i] = cached;
+      } else {
+        misses.push(sources[i]);
+        missIndices.push(i);
+      }
+    }
+    if (misses.length > 0) {
+      const freshlyParsed = parseManyUncached(misses);
+      for (let j = 0; j < freshlyParsed.length; j++) {
+        const idx = missIndices[j];
+        const entry = freshlyParsed[j];
+        const filePath = misses[j].filePath;
+        if (retain && filePath !== "inline.graphql") {
+          parsedByLocation.set(filePath, entry);
+        }
+        results[idx] = entry;
+      }
+    }
+    return results;
   };
   const parse = (text, filePath) => {
     const cached = pending.get(filePath);
     if (cached !== undefined) {
       pending.delete(filePath);
-      return cached;
+      if (cached.text === text) return cached;
     }
     return parseMany([{ text, filePath }])[0];
   };
-  const loadDocuments = (pointer, cwd) => {
+  const loadDocuments = (pointer, cwd, { includeTokens = true } = {}) => {
     if (!pointer) return [];
     const patterns = typeof pointer === "string" ? [pointer] : pointer;
     if (
@@ -113,48 +177,109 @@ export function createGraphQLHost(root) {
       throw new Error(
         "GraphQL schema and document pointers must be paths or SDL strings",
       );
-    return patterns.flatMap(pattern => {
+    const sources = [];
+    for (const pattern of patterns) {
+      if (!GLOB_META_RE.test(pattern) && !/\s/u.test(pattern)) {
+        const direct = resolve(cwd, pattern);
+        if (existsSync(direct)) {
+          const cached = parsedByLocation.get(direct);
+          sources.push({
+            filePath: direct,
+            text:
+              cached !== undefined ? cached.text : readFileSync(direct, "utf8"),
+          });
+          continue;
+        }
+      }
       const paths = globSync(pattern, { cwd });
       if (paths.length === 0) {
-        if (/\s/u.test(pattern))
-          return [
-            { location: "inline.graphql", ...parse(pattern, "inline.graphql") },
-          ];
+        if (/\s/u.test(pattern)) {
+          sources.push({ filePath: "inline.graphql", text: pattern });
+          continue;
+        }
         throw new Error(`GraphQL pointer did not match any files: ${pattern}`);
       }
-      return paths.map(path => {
+      for (const path of paths) {
         const location = resolve(cwd, path);
-        return { location, ...parse(readFileSync(location, "utf8"), location) };
-      });
-    });
+        const cached = parsedByLocation.get(location);
+        sources.push({
+          filePath: location,
+          text:
+            cached !== undefined ? cached.text : readFileSync(location, "utf8"),
+        });
+      }
+    }
+    const results = new Array(sources.length);
+    const batchSources = [];
+    const batchIndices = [];
+    for (let i = 0; i < sources.length; i++) {
+      const src = sources[i];
+      const existing = includeTokens
+        ? parsedByLocation.get(src.filePath)
+        : (parsedByLocation.get(src.filePath) ??
+          astOnlyByLocation.get(src.filePath));
+      if (existing !== undefined && existing.text === src.text) {
+        results[i] = existing;
+      } else {
+        batchSources.push(src);
+        batchIndices.push(i);
+      }
+    }
+    if (batchSources.length > 0) {
+      const batchParsed = includeTokens
+        ? parseMany(batchSources, { retain: true })
+        : parseManyUncached(batchSources, { includeTokens: false });
+      for (let j = 0; j < batchParsed.length; j++) {
+        const entry = batchParsed[j];
+        const filePath = batchSources[j].filePath;
+        if (!includeTokens && filePath !== "inline.graphql") {
+          astOnlyByLocation.set(filePath, entry);
+        }
+        results[batchIndices[j]] = entry;
+      }
+    }
+    return results.map((doc, idx) => ({
+      location: sources[idx].filePath,
+      document: doc.document,
+      tokens: doc.tokens,
+    }));
   };
   const services = (options, filePath) => {
+    const profile = profiler();
     const config = options.graphQLConfig ?? {};
     if (config.projects !== undefined)
       throw new Error(`GraphQL project selection is unsupported: ${filePath}`);
     const pointer = options.schemaSdl ?? config.schema;
     const schemaKey = JSON.stringify(pointer);
     if (!schemas.has(schemaKey)) {
-      const documents = loadDocuments(pointer, root);
-      const definitions = documents.flatMap(
-        source => source.document.definitions,
-      );
-      schemas.set(
-        schemaKey,
-        definitions.length === 0
+      const buildSchema = () => {
+        const documents = loadDocuments(pointer, root, {
+          includeTokens: false,
+        });
+        const definitions = documents.flatMap(
+          source => source.document.definitions,
+        );
+        return definitions.length === 0
           ? null
           : gql.buildASTSchema(
               { kind: "Document", definitions },
               { assumeValidSDL: true },
-            ),
+            );
+      };
+      schemas.set(
+        schemaKey,
+        profile?.phase("GraphQL schema", buildSchema) ?? buildSchema(),
       );
     }
     const documentKey = JSON.stringify(config.documents);
-    if (!siblings.has(documentKey))
+    if (!siblings.has(documentKey)) {
+      const buildSiblings = () =>
+        getSiblings(loadDocuments(config.documents, root));
       siblings.set(
         documentKey,
-        getSiblings(loadDocuments(config.documents, root)),
+        profile?.phase("GraphQL schema", buildSiblings) ?? buildSiblings(),
       );
+    }
     return {
       schema: schemas.get(schemaKey),
       siblingOperations: siblings.get(documentKey),
@@ -163,6 +288,11 @@ export function createGraphQLHost(root) {
 
   const lint = ({ filePath, text, config, rules }) => {
     const parsed = parse(text, filePath);
+    const activeEntries = [];
+    for (const [id, setting] of Object.entries(config.rules ?? {})) {
+      if (setting[0] !== 0) activeEntries.push([id, setting]);
+    }
+    if (activeEntries.length === 0) return [];
     const parserServices = services(
       config.languageOptions.parserOptions ?? {},
       filePath,
@@ -206,9 +336,9 @@ export function createGraphQLHost(root) {
       sourceCode,
       language: { lineStart: 1, columnStart: 0 },
     });
+    const profile = profiler();
     const listeners = new Map();
-    for (const [id, setting] of Object.entries(config.rules ?? {})) {
-      if (setting[0] === 0) continue;
+    for (const [id, setting] of activeEntries) {
       const rule = rules.get(id);
       if (rule === undefined)
         throw new Error(`No implementation for GraphQL rule ${id}`);
@@ -229,13 +359,26 @@ export function createGraphQLHost(root) {
         getCwd: () => root,
         report: (...args) => report.addRuleMessage(id, setting[0], ...args),
       };
-      for (const [selector, listener] of Object.entries(rule.create(context))) {
-        const entry = listeners.get(selector) ?? {
-          selector: selectors.parse(selector),
-          callbacks: [],
-        };
-        entry.callbacks.push(listener);
-        listeners.set(selector, entry);
+      const created =
+        profile !== undefined
+          ? profile.rule(id, () => rule.create(context))
+          : rule.create(context);
+      for (const [selector, listener] of Object.entries(created)) {
+        let entry = listeners.get(selector);
+        if (entry === undefined) {
+          let parsedSelector = selectorCache.get(selector);
+          if (parsedSelector === undefined) {
+            parsedSelector = selectors.parse(selector);
+            selectorCache.set(selector, parsedSelector);
+          }
+          entry = { selector: parsedSelector, callbacks: [] };
+          listeners.set(selector, entry);
+        }
+        entry.callbacks.push(
+          profile !== undefined
+            ? node => profile.rule(id, () => listener(node))
+            : listener,
+        );
       }
     }
     const ordered = [...listeners.values()].sort((a, b) =>
