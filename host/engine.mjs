@@ -1639,6 +1639,7 @@ export async function runHost({
           files: scriptFiles,
           root,
           textOverrides,
+          nativeRules: nativeRules.size > 0,
         });
       services ??= await (profile?.phaseAsync(
         "Type service initialization",
@@ -2173,6 +2174,7 @@ export async function runHost({
             root,
             dynamic: true,
             sharedProjects,
+            nativeRules: nativeRules.size > 0,
             textOverrides,
           });
         services = await (profile?.phaseAsync(

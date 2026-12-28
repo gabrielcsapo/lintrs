@@ -163,6 +163,9 @@ export async function createTypeServices({
   dynamic = false,
   sharedProjects,
   textOverrides,
+  // Whether native rules run: only they use a project that
+  // `disableTypeChecked` turned off, so without them it is never loaded.
+  nativeRules = false,
 }) {
   const projects = new Map();
   // Work-stealing threads: each project's count of files left in the whole
@@ -187,6 +190,7 @@ export async function createTypeServices({
     file,
     config = configs.getConfig(file),
   ) => {
+    if (!nativeRules) return undefined;
     if (fallbackProjects.has(file)) return fallbackProjects.get(file);
     const options = config?.languageOptions?.parserOptions;
     const disabledProjects =
@@ -209,7 +213,11 @@ export async function createTypeServices({
     for (const file of files) {
       const cfg = configs.getConfig(file);
       resolveProject(file, cfg);
-      if (!anyFallbackProjects && hasFallbackNativeProjects(cfg)) {
+      if (
+        nativeRules &&
+        !anyFallbackProjects &&
+        hasFallbackNativeProjects(cfg)
+      ) {
         anyFallbackProjects = true;
       }
     }
