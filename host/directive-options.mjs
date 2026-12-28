@@ -1,3 +1,4 @@
+import { hasLazyPluginGetter } from "./config-array.mjs";
 import { skippedRuleIds } from "./rule-filter.mjs";
 
 export function skippedDirectiveRules(config, quiet, isKnownRule) {
@@ -12,10 +13,17 @@ export function skippedDirectiveRules(config, quiet, isKnownRule) {
     throw new Error(
       "settings.lintrs.quietUnusedDisableDirectives must map rule IDs to booleans",
     );
-  for (const id of Object.keys(overrides))
-    if (!isKnownRule(id))
-      throw new Error(`Unknown unused-directive rule: ${id}`);
   const skipped = config[skippedRuleIds] ?? [];
+  const overrideIds = Object.keys(overrides);
+  if (overrideIds.length > 0) {
+    const skippedSet = skipped.length > 0 ? new Set(skipped) : undefined;
+    for (const id of overrideIds) {
+      if (skippedSet?.has(id) && hasLazyPluginGetter(id, config.plugins))
+        continue;
+      if (!isKnownRule(id))
+        throw new Error(`Unknown unused-directive rule: ${id}`);
+    }
+  }
   if (!quiet) return skipped;
   return [
     ...skipped,

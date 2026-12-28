@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { nativeDiagnosticLocation } from "./native/diagnostic.mjs";
 import { nativeFixText } from "./native/fix-text.mjs";
 import { nativeBinding } from "./native/home.mjs";
-import { prematchFiles } from "./config-array.mjs";
+import { prematchFiles, setLazySelectRule } from "./config-array.mjs";
 import { loadConfig, resolveRules } from "./config.mjs";
 import { loadSourceCode } from "./eslint-internals.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
@@ -659,11 +659,7 @@ export async function discoverFilesForLint(
     const activeSearches = [...searches.entries()].filter(
       ([, patterns]) => patterns.length > 0,
     );
-    if (
-      activeSearches.length > 1 ||
-      (!warnIgnored &&
-        (activeSearches.length === 0 || !errorOnUnmatchedPattern))
-    ) {
+    if (activeSearches.length > 1) {
       return { fallback: true };
     }
     if (errorOnUnmatchedPattern && missing.length > 0)
@@ -711,6 +707,19 @@ export async function discoverFilesForLint(
       }),
     );
     return { ...result, scopedConfig: undefined };
+  }
+  if (
+    !warnIgnored &&
+    (scanned.activeSearches.length === 0 || !errorOnUnmatchedPattern)
+  ) {
+    return {
+      files: scanned.allCandidates
+        .filter(filePath => LINTABLE_FILE.test(filePath))
+        .sort(),
+      ignored: [],
+      candidateScopedConfig: undefined,
+      scopedConfig: undefined,
+    };
   }
 
   const scopedConfig =
@@ -788,16 +797,21 @@ export async function discoverFilesForLint(
 export function selectFiles(
   paths,
   configs,
-  { allowEmpty = false, textOverrides } = {},
+  { allowEmpty = false, textOverrides, prevalidated = false } = {},
 ) {
-  const candidates = findFiles(paths, configs, {
-    textOverrides,
-    warnIgnored: false,
-    errorOnUnmatchedPattern: !allowEmpty,
-  }).files;
+  const candidates = prevalidated
+    ? paths
+    : findFiles(paths, configs, {
+        textOverrides,
+        warnIgnored: false,
+        errorOnUnmatchedPattern: !allowEmpty,
+      }).files;
   prematchFiles(configs, candidates);
-  const files = candidates.filter(
-    file => configs.getConfig(file) !== undefined,
+  const hasFastStatus = typeof configs.getConfigStatus === "function";
+  const files = candidates.filter(file =>
+    hasFastStatus
+      ? configs.getConfigStatus(file) === "matched"
+      : configs.getConfig(file) !== undefined,
   );
   if (!allowEmpty && files.length === 0)
     throw new Error("No configured files selected");
@@ -858,6 +872,7 @@ export async function runHost({
   allowMultipleRegistrations = false,
   textOverrides,
   allowEmpty = false,
+  prevalidatedPaths = false,
 }) {
   const isFixing = Boolean(fix || fixDryRun);
   // The text of every file the caller holds in memory (an editor's unsaved
@@ -885,7 +900,7 @@ export async function runHost({
   // after inline configuration. Skipped rules are off in every config the
   // run sees, so nothing below checks --quiet for rule selection.
   const selectRule = ruleFilterFor({ quiet, ruleFilter });
-  const filter = createConfigFilter(rules, selectRule);
+  const filter = createConfigFilter(rules, selectRule, lookupRule);
   const dynamic = nextBatch !== undefined;
   let configs = baseConfigs;
   let files = [];
@@ -894,12 +909,21 @@ export async function runHost({
     inlineSourcesMap = new Map(
       (inlineSources ?? []).map(source => [source.filePath, source]),
     );
+    const inlineRuleIds =
+      inlineSourcesMap.size > 0
+        ? new Set(collectInlineRuleIds(inlineSources))
+        : undefined;
+    setLazySelectRule(baseConfigs, selectRule, inlineRuleIds);
     // A thread cannot know which files it will claim, so it registers the
     // rules of every config entry that may apply to the run's files, without
     // evaluating other threads' file configs.
-    resolveRules(loaded, baseConfigs, { entries: true });
-    if (inlineSourcesMap.size > 0 && lookupRule !== undefined) {
-      for (const id of collectInlineRuleIds(inlineSources)) {
+    resolveRules(loaded, baseConfigs, {
+      entries: true,
+      selectRule,
+      inlineRuleIds,
+    });
+    if (inlineRuleIds !== undefined && lookupRule !== undefined) {
+      for (const id of inlineRuleIds) {
         if (rules.has(id)) continue;
         const rule = lookupRule(id);
         if (rule !== undefined && typeof rule.create === "function")
@@ -907,8 +931,13 @@ export async function runHost({
       }
     }
   } else {
+    setLazySelectRule(configs, selectRule);
     const select = () =>
-      selectFiles(paths, configs, { allowEmpty, textOverrides: sources });
+      selectFiles(paths, configs, {
+        allowEmpty,
+        textOverrides: sources,
+        prevalidated: prevalidatedPaths,
+      });
     files = profile?.phase("File configuration", select) ?? select();
     // `allowEmpty`: an ignored file (an editor's) lints to no results.
     if (files.length === 0)
@@ -925,6 +954,7 @@ export async function runHost({
     resolveRules(
       loaded,
       files.map(file => configs.getConfig(file)),
+      { selectRule },
     );
     const overrides = noInlineConfig
       ? new Map()

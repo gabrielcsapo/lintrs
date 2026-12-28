@@ -223,14 +223,16 @@ export function inlineConfigFromSource(source, base, rules) {
           typeof setting[0] === "number" ? setting[0] : levels[setting[0]];
         let validate = true;
         if (setting.length === 1 && Object.hasOwn(base.rules ?? {}, id)) {
+          const wasDeferred =
+            base.rules[id][0] === 0 ||
+            base[Symbol.for("lintrs.deferredRuleIds")]?.has(id) === true;
           const baseOptions = base.rules[id].slice(1);
-          const mergedOptions =
-            base.rules[id][0] > 0
-              ? baseOptions
-              : deepMergeArrays(rule.meta?.defaultOptions, baseOptions);
+          const mergedOptions = wasDeferred
+            ? deepMergeArrays(rule.meta?.defaultOptions, baseOptions)
+            : baseOptions;
           if (mergedOptions.length > 0) setting.push(...mergedOptions);
-          // An enabled rule's options were validated with its config.
-          if (base.rules[id][0] > 0) validate = false;
+          // An enabled non-deferred rule's options were validated with its config.
+          if (!wasDeferred) validate = false;
         } else {
           const mergedOptions = deepMergeArrays(
             rule.meta?.defaultOptions,
@@ -265,7 +267,9 @@ export function inlineConfigFromSource(source, base, rules) {
       }
     }
   }
+  const baseDeferred = base[Symbol.for("lintrs.deferredRuleIds")];
   let deferredOff;
+  let deferredSet;
   for (const [ruleId, rawSetting] of Object.entries(merged)) {
     if (inline.has(ruleId)) continue;
     const severity = Array.isArray(rawSetting) ? rawSetting[0] : rawSetting;
@@ -278,11 +282,24 @@ export function inlineConfigFromSource(source, base, rules) {
         ? [0, ...rawSetting.slice(1)]
         : [0];
       delete merged[ruleId];
+    } else if (baseDeferred?.has(ruleId) === true) {
+      deferredOff ??= Object.create(null);
+      deferredOff[ruleId] = rawSetting;
+      deferredSet ??= new Set();
+      deferredSet.add(ruleId);
+      delete merged[ruleId];
     }
   }
   const normalized = new Config({ ...base, language: "@/js", rules: merged });
   if (deferredOff !== undefined) {
     Object.assign(normalized.rules, deferredOff);
+  }
+  if (deferredSet !== undefined) {
+    Object.defineProperty(normalized, Symbol.for("lintrs.deferredRuleIds"), {
+      value: deferredSet,
+      enumerable: false,
+      configurable: true,
+    });
   }
   if (globals !== undefined) globalConfigs.set(normalized, globals);
   if (problems.length > 0) problemConfigs.set(normalized, problems);

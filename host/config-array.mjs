@@ -3,12 +3,16 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { compileFastGlobSource } from "./glob-match.mjs";
 import { nativeBinding } from "./native/home.mjs";
+import { lazyRuleProxy } from "./rule-filter.mjs";
+
+export const deferredRuleIds = Symbol.for("lintrs.deferredRuleIds");
 
 const META_FIELDS = new Set(["name", "basePath"]);
 const EXTERNAL_PATH_REGEX = /^\.\.(?:\/|$)/u;
 const UNIVERSAL_PATTERN = /^\*$|^!|\/\*{1,2}$/u;
 const MINIMATCH_OPTIONS = { dot: true, allowWindowsEscape: true };
 const PREMATCH_FILES = Symbol("lintrs.prematchFiles");
+const CLEAR_CONFIG_CACHE = Symbol("lintrs.clearConfigCache");
 const MIN_PREMATCH_BATCH = 16;
 // Paths the Rust matcher cannot match as minimatch does: NUL separates paths
 // in a batch, and `?` matches one UTF-16 unit, so half of a surrogate pair,
@@ -28,6 +32,7 @@ const MATCH_STATUS_UNKNOWN = -4;
 const recordedFileMatches = new WeakMap();
 const prematchedFileGroups = new WeakMap();
 const lazyOffConfigArrays = new WeakSet();
+const lazySelectFilters = new WeakMap();
 
 let cachedRegexBinding;
 function loadRegexSetBinding() {
@@ -59,7 +64,7 @@ export function prematchFiles(configs, filePaths) {
   }
 }
 
-function propertyDescriptor(obj, key) {
+export function propertyDescriptor(obj, key) {
   let cur = obj;
   while (cur !== null && cur !== undefined) {
     const desc = Object.getOwnPropertyDescriptor(cur, key);
@@ -67,6 +72,22 @@ function propertyDescriptor(obj, key) {
     cur = Object.getPrototypeOf(cur);
   }
   return undefined;
+}
+
+/**
+ * Returns `true` when `ruleId`'s plugin itself exposes `plugin.rules` via an
+ * unloaded property getter.
+ */
+export function hasLazyPluginGetter(ruleId, plugins) {
+  if (!ruleId.includes("/")) return false;
+  const split = ruleId.startsWith("@")
+    ? ruleId.lastIndexOf("/")
+    : ruleId.indexOf("/");
+  const pluginName = ruleId.slice(0, split);
+  if (pluginName === "@") return false;
+  const plugin = plugins?.[pluginName];
+  if (plugin === null || typeof plugin !== "object") return false;
+  return propertyDescriptor(plugin, "rules")?.get !== undefined;
 }
 
 /**
@@ -92,6 +113,27 @@ export function hasLazyRuleGetter(ruleId, plugins) {
   return propertyDescriptor(rules, ruleName)?.get !== undefined;
 }
 
+function lookupPluginRule(ruleId, plugins) {
+  if (!ruleId.includes("/")) return undefined;
+  const split = ruleId.startsWith("@")
+    ? ruleId.lastIndexOf("/")
+    : ruleId.indexOf("/");
+  const pluginName = ruleId.slice(0, split);
+  if (pluginName === "@") return undefined;
+  return plugins?.[pluginName]?.rules?.[ruleId.slice(split + 1)];
+}
+
+function fastNumericSeverity(severity) {
+  if (severity === 0 || severity === 1 || severity === 2) return severity;
+  if (typeof severity === "string") {
+    const lower = severity.toLowerCase();
+    if (lower === "off") return 0;
+    if (lower === "warn") return 1;
+    if (lower === "error") return 2;
+  }
+  return undefined;
+}
+
 /**
  * Opts `configs` into skipping lazy plugin/rule getters for disabled (`"off"`
  * / `0`) rules during `finalizeConfig`. Kept off by default so standalone
@@ -105,9 +147,49 @@ export function enableLazyOffRules(configs) {
   return configs;
 }
 
+/**
+ * Attaches the active run's `selectRule` filter (`--quiet` / `ruleFilter`) and
+ * inline-configured rule IDs so `finalizeConfig` also skips invoking lazy
+ * plugin getters and compiling AJV schemas for rules excluded by the run.
+ */
+export function setLazySelectRule(configs, selectRule, inlineRuleIds) {
+  if (configs === null || typeof configs !== "object") return configs;
+  const inlineKey =
+    inlineRuleIds === undefined || inlineRuleIds.size === 0
+      ? ""
+      : [...inlineRuleIds].sort().join("\0");
+  const prev = lazySelectFilters.get(configs);
+  if (prev !== undefined) {
+    if (prev.selectRule === selectRule && prev.inlineKey === inlineKey) {
+      return configs;
+    }
+    configs[CLEAR_CONFIG_CACHE]?.();
+  }
+  if (selectRule === undefined) {
+    lazySelectFilters.delete(configs);
+  } else {
+    lazySelectFilters.set(configs, {
+      selectRule,
+      inlineRuleIds,
+      inlineKey,
+      memo: new Map(),
+    });
+  }
+  return configs;
+}
+
 /** Copies lintrs-internal `ConfigArray` flags (such as lazy `"off"` rules) onto a scoped clone. */
 export function copyConfigArrayOptions(from, to) {
   if (lazyOffConfigArrays.has(from)) lazyOffConfigArrays.add(to);
+  const filter = lazySelectFilters.get(from);
+  if (filter !== undefined) {
+    lazySelectFilters.set(to, {
+      selectRule: filter.selectRule,
+      inlineRuleIds: filter.inlineRuleIds,
+      inlineKey: filter.inlineKey,
+      memo: filter.memo,
+    });
+  }
   return to;
 }
 
@@ -838,31 +920,79 @@ export function configArrayClass(eslintRequire) {
       })[ConfigArraySymbol.schema];
     }
 
+    [CLEAR_CONFIG_CACHE]() {
+      this[ConfigArraySymbol.configCache]?.clear();
+    }
+
     [ConfigArraySymbol.finalizeConfig](config) {
       // ESLint applies default options in place; each final config needs its own copy.
       if (config.rules) {
         const mergedRules = rulesSchema.merge({}, config.rules);
         if (lazyOffConfigArrays.has(this)) {
+          const lazyFilter = lazySelectFilters.get(this);
           let deferredOff;
+          let deferredSkipped;
+          let deferredSet;
           for (const [ruleId, rawSetting] of Object.entries(mergedRules)) {
             const severity = Array.isArray(rawSetting)
               ? rawSetting[0]
               : rawSetting;
+            const numSeverity = fastNumericSeverity(severity);
+            if (numSeverity === undefined) continue;
+            if (numSeverity === 0) {
+              if (hasLazyRuleGetter(ruleId, config.plugins)) {
+                deferredOff ??= Object.create(null);
+                deferredOff[ruleId] = Array.isArray(rawSetting)
+                  ? [0, ...rawSetting.slice(1)]
+                  : [0];
+                delete mergedRules[ruleId];
+              }
+              continue;
+            }
             if (
-              (severity === 0 || severity === "off") &&
+              lazyFilter !== undefined &&
+              !lazyFilter.inlineRuleIds?.has(ruleId) &&
               hasLazyRuleGetter(ruleId, config.plugins)
             ) {
-              deferredOff ??= Object.create(null);
-              deferredOff[ruleId] = Array.isArray(rawSetting)
-                ? [0, ...rawSetting.slice(1)]
-                : [0];
-              delete mergedRules[ruleId];
+              const memoKey = `${numSeverity}:${ruleId}`;
+              let keep = lazyFilter.memo.get(memoKey);
+              if (keep === undefined) {
+                keep = Boolean(
+                  lazyFilter.selectRule({
+                    ruleId,
+                    severity: numSeverity,
+                    rule: lazyRuleProxy(() =>
+                      lookupPluginRule(ruleId, config.plugins),
+                    ),
+                  }),
+                );
+                lazyFilter.memo.set(memoKey, keep);
+              }
+              if (!keep) {
+                deferredSkipped ??= Object.create(null);
+                deferredSkipped[ruleId] = Array.isArray(rawSetting)
+                  ? [numSeverity, ...rawSetting.slice(1)]
+                  : [numSeverity];
+                deferredSet ??= new Set();
+                deferredSet.add(ruleId);
+                delete mergedRules[ruleId];
+              }
             }
           }
           config.rules = mergedRules;
           const finalized = super[ConfigArraySymbol.finalizeConfig](config);
           if (deferredOff !== undefined) {
             Object.assign(finalized.rules, deferredOff);
+          }
+          if (deferredSkipped !== undefined) {
+            Object.assign(finalized.rules, deferredSkipped);
+          }
+          if (deferredSet !== undefined) {
+            Object.defineProperty(finalized, deferredRuleIds, {
+              value: deferredSet,
+              enumerable: false,
+              configurable: true,
+            });
           }
           return finalized;
         }
