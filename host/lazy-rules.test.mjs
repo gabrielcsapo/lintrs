@@ -363,3 +363,179 @@ export default [{
     ]);
   }
 });
+
+test("ruleFilter destructuring and --quiet defer filtered-out rule and plugin getters unless promoted by inline config", t => {
+  const dir = mkdtempSync(join(root, "host", ".fixture-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `// Destructures \`{ ruleId, rule }\` without reading properties of \`rule\`.
+export const ruleFilter = ({ ruleId, rule }) => {
+  void rule;
+  return !ruleId.startsWith("drop/");
+};
+const warnOnlyPlugin = {
+  meta: { name: "warnOnly" },
+  get rules() {
+    throw new Error("warn-only plugin getter should stay deferred under --quiet");
+  },
+};
+const dropPlugin = {
+  meta: { name: "drop" },
+  rules: {
+    get neverLoaded() {
+      throw new Error("filtered-out rule getter should stay deferred");
+    },
+    disabledByDirective: {
+      meta: { type: "problem", schema: [] },
+      create() {
+        throw new Error("filtered-out rule create() should not run");
+      },
+    },
+  },
+};
+const warnGroupPlugin = {
+  meta: { name: "warnGroup" },
+  rules: {
+    get neverPromoted() {
+      throw new Error("unpromoted --quiet warn rule getter should stay deferred");
+    },
+    get promotedInline() {
+      return {
+        meta: {
+          type: "problem",
+          defaultOptions: [{ tag: "DEF" }],
+          schema: [{
+            type: "object",
+            properties: { tag: { type: "string" }, cfg: { type: "string" } },
+            required: ["tag"],
+            additionalProperties: false,
+          }],
+        },
+        create(context) {
+          const [{ tag, cfg = "" }] = context.options;
+          return {
+            DebuggerStatement(node) {
+              context.report({ node, message: tag + ":" + cfg });
+            },
+          };
+        },
+      };
+    },
+  },
+};
+const keepPlugin = {
+  meta: { name: "keep" },
+  rules: {
+    active: {
+      meta: { type: "problem", schema: [] },
+      create(context) {
+        return {
+          EmptyStatement(node) {
+            context.report({ node, message: "kept" });
+          },
+        };
+      },
+    },
+  },
+};
+export default [{
+  files: ["**/*.js"],
+  linterOptions: { reportUnusedDisableDirectives: "error" },
+  plugins: {
+    warnOnly: warnOnlyPlugin,
+    drop: dropPlugin,
+    warnGroup: warnGroupPlugin,
+    keep: keepPlugin,
+  },
+  rules: {
+    "warnOnly/noisy": "warn",
+    "drop/neverLoaded": "error",
+    "drop/disabledByDirective": "error",
+    "warnGroup/neverPromoted": "warn",
+    "warnGroup/promotedInline": ["warn", { cfg: "BASE" }],
+    "keep/active": "error",
+  },
+}];
+`,
+  );
+  writeFileSync(
+    join(dir, "plain.js"),
+    "// eslint-disable-next-line drop/disabledByDirective\n;\n",
+  );
+  writeFileSync(
+    join(dir, "inline.js"),
+    '/* eslint warnGroup/promotedInline: "error" */\ndebugger;\n',
+  );
+  for (const concurrency of ["off", "2"]) {
+    const result = spawnSync(
+      binary,
+      [
+        "-c",
+        "eslint.config.mjs",
+        "-f",
+        "json",
+        "--quiet",
+        "--concurrency",
+        concurrency,
+        "plain.js",
+        "inline.js",
+      ],
+      { cwd: dir, encoding: "utf8", env: process.env },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    const byFile = new Map(
+      JSON.parse(result.stdout).map(r => [
+        r.filePath.endsWith("plain.js") ? "plain.js" : "inline.js",
+        r.messages.map(m => `${m.ruleId}:${m.message}`),
+      ]),
+    );
+    assert.deepEqual(byFile.get("plain.js"), ["keep/active:kept"]);
+    assert.deepEqual(byFile.get("inline.js"), [
+      "warnGroup/promotedInline:DEF:BASE",
+    ]);
+  }
+});
+
+test("a ruleFilter may copy a frozen lazily loaded rule, and directives know a Proxy's rules", t => {
+  const dir = mkdtempSync(join(root, "host", ".fixture-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `const create = context => ({
+  DebuggerStatement(node) { context.report({ node, message: "found" }); },
+});
+const frozen = Object.freeze({ meta: { type: "problem", schema: [] }, create });
+export const ruleFilter = ({ rule }) => ({ ...rule }).meta.type === "problem";
+export default [{
+  files: ["**/*.js"],
+  linterOptions: { reportUnusedDisableDirectives: "off" },
+  plugins: {
+    lazy: { get rules() { return { frozen }; } },
+    proxied: {
+      rules: new Proxy({}, { get: (_, id) => id === "known" ? frozen : undefined }),
+    },
+  },
+  rules: { "lazy/frozen": "error" },
+}];
+`,
+  );
+  writeFileSync(
+    join(dir, "a.js"),
+    "// eslint-disable-next-line proxied/known\ndebugger;\n",
+  );
+  for (const concurrency of ["off", "2"]) {
+    const { status, stderr, results } = lintrs(dir, [
+      "--concurrency",
+      concurrency,
+      "a.js",
+    ]);
+    assert.equal(status, 1, stderr);
+    assert.deepEqual(
+      results[0].messages.map(m => `${m.ruleId}:${m.message}`),
+      ["lazy/frozen:found"],
+    );
+  }
+});

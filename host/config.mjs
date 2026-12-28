@@ -2,8 +2,14 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { configArrayClass, enableLazyOffRules } from "./config-array.mjs";
+import {
+  configArrayClass,
+  enableLazyOffRules,
+  hasLazyRuleGetter,
+  propertyDescriptor,
+} from "./config-array.mjs";
 import { loadBuiltinRules } from "./eslint-internals.mjs";
+import { lazyRuleProxy } from "./rule-filter.mjs";
 import { ensureTypeScriptLoader } from "./ts-loader.mjs";
 
 const MAX_STATIC_CONFIG_CACHE = 64;
@@ -218,7 +224,11 @@ async function evaluateConfig(
       return false;
     let found = known.get(id);
     if (found === undefined) {
-      found = Boolean(lookupRule(id));
+      // A rule behind a getter is known without loading it.
+      const rules = plugins.get(pluginName)?.rules;
+      found =
+        propertyDescriptor(rules, ruleName)?.get !== undefined ||
+        Boolean(lookupRule(id));
       known.set(id, found);
     }
     return found;
@@ -229,6 +239,8 @@ async function evaluateConfig(
     const { pluginName } = parseRuleId(id);
     return pluginName !== "@" && config?.plugins?.[pluginName] !== undefined;
   };
+  const pluginsObj = Object.fromEntries(plugins);
+  const hasLazyGetter = id => hasLazyRuleGetter(id, pluginsObj);
   const loaded = {
     configs,
     rules: new Map(),
@@ -239,11 +251,23 @@ async function evaluateConfig(
     lookupRule,
     isKnownRule,
     needsLookup,
+    hasLazyGetter,
   };
   if (!isFactory && overrideConfig.length === 0) {
     setCachedStaticConfig(cacheKey, loaded);
   }
   return loaded;
+}
+
+function numericLevel(level) {
+  if (level === 0 || level === 1 || level === 2) return level;
+  if (typeof level === "string") {
+    const lower = level.toLowerCase();
+    if (lower === "off") return 0;
+    if (lower === "warn") return 1;
+    if (lower === "error") return 2;
+  }
+  return undefined;
 }
 
 /**
@@ -253,16 +277,45 @@ async function evaluateConfig(
  * turn it off; ESLint's config validation rejects it for any file whose
  * config enables it. A file's enabled rule must exist.
  */
-export function resolveRules(loaded, configs, { entries = false } = {}) {
+export function resolveRules(
+  loaded,
+  configs,
+  { entries = false, selectRule, inlineRuleIds } = {},
+) {
   const { rules } = loaded;
-  const ids = new Set();
+  const ids = new Map();
   for (const config of new Set(configs)) {
     for (const [id, setting] of Object.entries(config?.rules ?? {})) {
       const level = Array.isArray(setting) ? setting[0] : setting;
-      if (level !== 0 && level !== "off" && !rules.has(id)) ids.add(id);
+      if (level !== 0 && level !== "off" && !rules.has(id)) {
+        const num = numericLevel(level);
+        let mask = ids.get(id) ?? 0;
+        if (num === 1) mask |= 1;
+        else if (num === 2) mask |= 2;
+        else mask |= 4;
+        ids.set(id, mask);
+      }
     }
   }
-  for (const id of [...ids].sort()) {
+  for (const id of [...ids.keys()].sort()) {
+    if (
+      selectRule !== undefined &&
+      !inlineRuleIds?.has(id) &&
+      loaded.hasLazyGetter?.(id)
+    ) {
+      const mask = ids.get(id);
+      if ((mask & 4) === 0) {
+        const proxy = lazyRuleProxy(() => loaded.lookupRule(id));
+        const keptAtWarn =
+          (mask & 1) !== 0 &&
+          Boolean(selectRule({ ruleId: id, severity: 1, rule: proxy }));
+        const keptAtError =
+          !keptAtWarn &&
+          (mask & 2) !== 0 &&
+          Boolean(selectRule({ ruleId: id, severity: 2, rule: proxy }));
+        if (!keptAtWarn && !keptAtError) continue;
+      }
+    }
     const rule = loaded.lookupRule(id);
     if (rule === undefined) {
       if (entries) continue;

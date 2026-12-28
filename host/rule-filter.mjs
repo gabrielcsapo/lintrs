@@ -21,23 +21,71 @@ export function ruleFilterFor({ quiet = false, ruleFilter } = {}) {
 }
 
 /**
+ * Wraps a lazy rule loader in a Proxy so `ruleFilter({ ruleId, rule })`
+ * parameter destructuring does not trigger plugin/rule `require()` getters
+ * unless the filter actually inspects a property on `rule`.
+ */
+export function lazyRuleProxy(load) {
+  let resolved = false;
+  let target;
+  const getTarget = () => {
+    if (!resolved) {
+      resolved = true;
+      target = load();
+    }
+    return target;
+  };
+  return new Proxy(Object.create(null), {
+    get(_, prop) {
+      const rule = getTarget();
+      const value = rule?.[prop];
+      return typeof value === "function" ? value.bind(rule) : value;
+    },
+    has(_, prop) {
+      const rule = getTarget();
+      return rule != null && prop in rule;
+    },
+    ownKeys() {
+      const rule = getTarget();
+      return rule != null ? Reflect.ownKeys(rule) : [];
+    },
+    getOwnPropertyDescriptor(_, prop) {
+      const rule = getTarget();
+      const descriptor =
+        rule != null ? Object.getOwnPropertyDescriptor(rule, prop) : undefined;
+      // A proxy may not report a property its target lacks as non-configurable,
+      // as a frozen rule's are.
+      return descriptor && { ...descriptor, configurable: true };
+    },
+  });
+}
+
+/**
  * `config` with the rules `selectRule` skips turned off, after inline
  * configuration. Skipped rule IDs are recorded under `skippedRuleIds`, so
  * their disable directives are not reported as unused, as in ESLint.
  */
-export function filterConfigRules(config, rules, selectRule) {
+export function filterConfigRules(config, rules, selectRule, lookupRule) {
   if (selectRule === undefined || config === undefined) return config;
   const skipped = [];
   const filtered = {};
   for (const [ruleId, setting] of Object.entries(config.rules ?? {})) {
     const severity = setting[0];
-    if (
-      severity > 0 &&
-      !selectRule({ ruleId, severity, rule: rules.get(ruleId) })
-    ) {
-      skipped.push(ruleId);
-      filtered[ruleId] = [0, ...setting.slice(1)];
-    } else filtered[ruleId] = setting;
+    if (severity > 0) {
+      const existing = rules.get(ruleId);
+      const rule =
+        existing !== undefined
+          ? existing
+          : lookupRule !== undefined
+            ? lazyRuleProxy(() => lookupRule(ruleId))
+            : lazyRuleProxy(() => config.getRuleDefinition?.(ruleId));
+      if (!selectRule({ ruleId, severity, rule })) {
+        skipped.push(ruleId);
+        filtered[ruleId] = [0, ...setting.slice(1)];
+        continue;
+      }
+    }
+    filtered[ruleId] = setting;
   }
   if (skipped.length === 0) return config;
   return copyInlineGlobals(config, {
@@ -48,14 +96,14 @@ export function filterConfigRules(config, rules, selectRule) {
 }
 
 /** `filterConfigRules` once per config object: files share configs. */
-export function createConfigFilter(rules, selectRule) {
+export function createConfigFilter(rules, selectRule, lookupRule) {
   if (selectRule === undefined) return config => config;
   const filtered = new WeakMap();
   return config => {
     if (config === undefined) return config;
     let result = filtered.get(config);
     if (result === undefined) {
-      result = filterConfigRules(config, rules, selectRule);
+      result = filterConfigRules(config, rules, selectRule, lookupRule);
       filtered.set(config, result);
     }
     return result;

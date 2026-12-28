@@ -26,6 +26,7 @@ import {
   applyMatchedGroups,
   exportMatchedGroups,
   prematchFiles,
+  setLazySelectRule,
 } from "./config-array.mjs";
 import { createConfigFilter, ruleFilterFor } from "./rule-filter.mjs";
 import {
@@ -405,11 +406,16 @@ function estimateFileCount(paths, limit, basePath) {
 // (as `scopeConfig` keeps them), or named by inline configuration, runs
 // natively. Only those rules are read, so a plugin none of whose rules apply
 // is never loaded; files' final configs then decide which libraries build.
-function hasAnyNativeRules(loadedConfig, inlineSources) {
-  resolveRules(loadedConfig, loadedConfig.configs, { entries: true });
+function hasAnyNativeRules(loadedConfig, inlineSources, selectRule) {
+  const inlineRuleIds = new Set(collectInlineRuleIds(inlineSources));
+  resolveRules(loadedConfig, loadedConfig.configs, {
+    entries: true,
+    selectRule,
+    inlineRuleIds,
+  });
   for (const rule of loadedConfig.rules.values())
     if (rule.meta?.lintrs?.native === true) return true;
-  for (const id of collectInlineRuleIds(inlineSources))
+  for (const id of inlineRuleIds)
     if (loadedConfig.lookupRule(id)?.meta?.lintrs?.native === true) return true;
   return false;
 }
@@ -592,6 +598,7 @@ async function lintFiles(options) {
       // Discovery's candidates may all lack a config (with
       // --no-error-on-unmatched-pattern); that run lints nothing.
       allowEmpty: true,
+      prevalidatedPaths: true,
     });
     return result.alreadyFinalized || result.files.length === 0
       ? result.files
@@ -614,6 +621,7 @@ async function lintFiles(options) {
       // Discovery's candidates may all lack a config (with
       // --no-error-on-unmatched-pattern); that run lints nothing.
       allowEmpty: true,
+      prevalidatedPaths: true,
     });
     // Rust writes the report straight to fd 1, past Node's `process.stdout`
     // queue. Where that stream writes asynchronously (pipes on macOS), text
@@ -1120,6 +1128,15 @@ export async function lint({
       : (profile?.phase("Inline configuration", () =>
           scanInlineComments(orderedFiles, textOverrides),
         ) ?? scanInlineComments(orderedFiles, textOverrides));
+    const mainSelectRule = ruleFilterFor({
+      quiet,
+      ruleFilter: loadedConfig.ruleFilter,
+    });
+    const mainInlineRuleIds =
+      inlineSources.length > 0
+        ? new Set(collectInlineRuleIds(inlineSources))
+        : undefined;
+    setLazySelectRule(loadedConfig.configs, mainSelectRule, mainInlineRuleIds);
 
     // Workers scope their configs while this thread decides what may run
     // natively; they start linting on the second message.
@@ -1139,13 +1156,18 @@ export async function lint({
       (await (profile?.phaseAsync("Configuration scoping", () =>
         scopeConfig(loadedConfig, orderedFiles),
       ) ?? scopeConfig(loadedConfig, orderedFiles)));
+    setLazySelectRule(scopedConfig.configs, mainSelectRule, mainInlineRuleIds);
     prematchFiles(scopedConfig.configs, orderedFiles);
     // When native Rust rules are present, resolve/build enabled native
     // libraries on the main thread BEFORE any thread starts linting so cargo
     // never forks after a thread allocates raw-transfer buffers. Both use
     // each file's config after inline settings and rule filtering, so a
     // parallel run builds, and rejects, exactly what a serial run does.
-    const hasNativeRules = hasAnyNativeRules(scopedConfig, inlineSources);
+    const hasNativeRules = hasAnyNativeRules(
+      scopedConfig,
+      inlineSources,
+      mainSelectRule,
+    );
     let resolvedNativeLibraries;
     if (hasNativeRules || requireNative) {
       const entries = [
@@ -1300,10 +1322,24 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
       const { files, sizes, inlineSources, workers } = work;
       if (work.governor !== undefined)
         governor = createMemoryGovernor(work.governor, workerData.workerIndex);
+      const workerSelectRule = ruleFilterFor({
+        quiet: workerData.quiet,
+        ruleFilter: loaded.ruleFilter,
+      });
+      const workerInlineRuleIds =
+        inlineSources.length > 0
+          ? new Set(collectInlineRuleIds(inlineSources))
+          : undefined;
+      setLazySelectRule(loaded.configs, workerSelectRule, workerInlineRuleIds);
       const scopedConfig = await (profile?.phaseAsync(
         "Configuration scoping",
         () => scopeConfig(loaded, files),
       ) ?? scopeConfig(loaded, files));
+      setLazySelectRule(
+        scopedConfig.configs,
+        workerSelectRule,
+        workerInlineRuleIds,
+      );
       // Warm this worker's guaranteed seed file config (loading active rule
       // modules and compiling rule schemas) while the main thread prepares
       // shared type-service projects and native rule libraries.
