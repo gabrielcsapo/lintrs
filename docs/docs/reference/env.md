@@ -2,15 +2,17 @@
 
 ## Locations
 
-| Variable                    | Effect                                                                                                            |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `LINTRS_BINARY`             | `lintrs` binary the host uses for subprocess work. Set by the binary itself.                                      |
-| `LINTRS_HOST_DIR`           | Directory with `cli.mjs` and the other `host/*.mjs` modules.                                                      |
-| `LINTRS_TSRS_SDK`           | tsrs `npm/tsrs` SDK directory (with `package.json` and `src/`). Skips auto-detection and Cargo.                   |
-| `LINTRS_NATIVE_HOME`        | Native layout directory (`lib/` with `liblintrs.*` and `liblintrs.node`).                                         |
-| `LINTRS_IN_PROCESS_BINDING` | Absolute path to a `.node` copy of `liblintrs`. Uses the in-process binding, not the pipe.                        |
-| `LINTRS_SDK_DIR`            | Rule-crate SDK directory (`sdk/deps`). Checked before `<prefix>/sdk` and `@lintrs/sdk`.                           |
-| `LINTRS_CACHE_DIR`          | Cache for source-built rule crates and Node's module compile cache (`node-compile/`). Default: `~/.cache/lintrs`. |
+| Variable                    | Effect                                                                                                                                  |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `LINTRS_BINARY`             | `lintrs` binary the host uses for subprocess work. Set by the binary itself.                                                            |
+| `LINTRS_HOST_DIR`           | Directory with `cli.mjs` and the other `host/*.mjs` modules.                                                                            |
+| `LINTRS_TSRS_SDK`           | tsrs `npm/tsrs` SDK directory (with `package.json` and `src/`). Skips auto-detection and Cargo.                                         |
+| `LINTRS_NATIVE_HOME`        | Native layout directory (`lib/` with `liblintrs.*` and `liblintrs.node`).                                                               |
+| `LINTRS_IN_PROCESS_BINDING` | Absolute path to a `.node` copy of `liblintrs`. Uses the in-process binding, not the pipe.                                              |
+| `LINTRS_SDK_DIR`            | Rule-crate SDK directory (`sdk/deps`). Checked before `<prefix>/sdk` and `@lintrs/sdk`.                                                 |
+| `LINTRS_NATIVE_PREBUILT`    | Maps local native rule crates to prebuilt package directories (`<crate>=<dir>` separated by `PATH` delimiter, `<dir>`, or JSON object). |
+| `LINTRS_NO_NATIVE_BUILD`    | `1` forbids compiling native rule crates with Cargo at lint time; rules without a prebuilt library fail immediately.                    |
+| `LINTRS_CACHE_DIR`          | Cache for source-built rule crates and Node's module compile cache (`node-compile/`). Default: `~/.cache/lintrs`.                       |
 
 ## Execution
 
