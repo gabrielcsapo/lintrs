@@ -224,25 +224,11 @@ async function evaluateConfig(
       return false;
     let found = known.get(id);
     if (found === undefined) {
-      const plugin = plugins.get(pluginName);
-      if (plugin === null || typeof plugin !== "object") {
-        found = false;
-      } else {
-        const rulesObj = plugin.rules;
-        if (rulesObj === null || typeof rulesObj !== "object") {
-          found = false;
-        } else {
-          // Avoid invoking per-rule lazy getters (`get ruleName() { return require(...) }`)
-          // when checking rule existence.
-          const desc = propertyDescriptor(rulesObj, ruleName);
-          found =
-            desc === undefined
-              ? false
-              : desc.get !== undefined
-                ? true
-                : Boolean(desc.value);
-        }
-      }
+      // A rule behind a getter is known without loading it.
+      const rules = plugins.get(pluginName)?.rules;
+      found =
+        propertyDescriptor(rules, ruleName)?.get !== undefined ||
+        Boolean(lookupRule(id));
       known.set(id, found);
     }
     return found;

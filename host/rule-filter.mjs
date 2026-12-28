@@ -51,9 +51,11 @@ export function lazyRuleProxy(load) {
     },
     getOwnPropertyDescriptor(_, prop) {
       const rule = getTarget();
-      return rule != null
-        ? Object.getOwnPropertyDescriptor(rule, prop)
-        : undefined;
+      const descriptor =
+        rule != null ? Object.getOwnPropertyDescriptor(rule, prop) : undefined;
+      // A proxy may not report a property its target lacks as non-configurable,
+      // as a frozen rule's are.
+      return descriptor && { ...descriptor, configurable: true };
     },
   });
 }

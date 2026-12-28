@@ -497,3 +497,45 @@ export default [{
     ]);
   }
 });
+
+test("a ruleFilter may copy a frozen lazily loaded rule, and directives know a Proxy's rules", t => {
+  const dir = mkdtempSync(join(root, "host", ".fixture-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `const create = context => ({
+  DebuggerStatement(node) { context.report({ node, message: "found" }); },
+});
+const frozen = Object.freeze({ meta: { type: "problem", schema: [] }, create });
+export const ruleFilter = ({ rule }) => ({ ...rule }).meta.type === "problem";
+export default [{
+  files: ["**/*.js"],
+  linterOptions: { reportUnusedDisableDirectives: "off" },
+  plugins: {
+    lazy: { get rules() { return { frozen }; } },
+    proxied: {
+      rules: new Proxy({}, { get: (_, id) => id === "known" ? frozen : undefined }),
+    },
+  },
+  rules: { "lazy/frozen": "error" },
+}];
+`,
+  );
+  writeFileSync(
+    join(dir, "a.js"),
+    "// eslint-disable-next-line proxied/known\ndebugger;\n",
+  );
+  for (const concurrency of ["off", "2"]) {
+    const { status, stderr, results } = lintrs(dir, [
+      "--concurrency",
+      concurrency,
+      "a.js",
+    ]);
+    assert.equal(status, 1, stderr);
+    assert.deepEqual(
+      results[0].messages.map(m => `${m.ruleId}:${m.message}`),
+      ["lazy/frozen:found"],
+    );
+  }
+});
