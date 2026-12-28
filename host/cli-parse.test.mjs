@@ -416,3 +416,51 @@ test(
     assert.equal(results[0].messages[0].ruleId, "no-debugger");
   },
 );
+
+test("large @flagfile path lists (> 64 KiB) spill through --paths-file without E2BIG and normalize process.argv", t => {
+  const dir = mkdtempSync(join(import.meta.dirname, ".fixture-paths-file-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
+  const longDir = join(
+    dir,
+    "packages",
+    "nested-component-library-with-a-very-long-directory-name",
+    "src",
+  );
+  spawnSync("mkdir", ["-p", longDir]);
+  const targetA = join(longDir, "first-module-entry-point.js");
+  const targetB = join(longDir, "second-module-entry-point.js");
+  writeFileSync(targetA, "debugger;\n");
+  writeFileSync(targetB, "export const ok = 1;\n");
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `if (process.argv.some(arg => arg.startsWith("--paths-file"))) {
+  throw new Error("--paths-file leaked into process.argv");
+}
+if (!process.argv.includes(${JSON.stringify(targetA)})) {
+  throw new Error("positional paths missing from process.argv");
+}
+export default [{ files: ["**/*.js"], rules: { "no-debugger": "error" } }];
+`,
+  );
+  const repeatedPaths = [];
+  let totalBytes = 0;
+  while (totalBytes < 80 * 1024) {
+    const pick = repeatedPaths.length % 2 === 0 ? targetA : targetB;
+    repeatedPaths.push(pick);
+    totalBytes += pick.length + 1;
+  }
+  writeFileSync(
+    join(dir, "many.args"),
+    ["-f", "json", "--concurrency", "off", ...repeatedPaths].join("\n") + "\n",
+  );
+  const run = spawnSync(binary, ["@many.args"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 1, run.stderr);
+  const results = JSON.parse(run.stdout);
+  assert.equal(results.length, 2);
+  const errors = results.reduce((sum, r) => sum + r.errorCount, 0);
+  assert.equal(errors, 1);
+});
