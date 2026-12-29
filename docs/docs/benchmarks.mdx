@@ -250,6 +250,12 @@ n8n's own CI. On n8n's own config both tools get a 16 GB heap limit: ESLint
 runs out of memory on this project at Node's default. `RUNS_LARGE` sets that
 suite's run count (default 3); the JS-plugin suite uses `RUNS`.
 
+`node bench/large-repo.mjs` generates a synthetic monorepo in
+`bench/.work/large-repo` (1,000 tsconfig projects, 61,000 TypeScript files and
+2,000 GraphQL operations by default) for what only shows at scale. `--projects`,
+`--files` and `--graphql` change its size. It is not part of the published
+suites.
+
 The harness runs on macOS (BSD `/usr/bin/time -l`) and Linux (GNU
 `/usr/bin/time`). Run `npm ci`, `cargo fetch --locked`, and
 `npm run build:native` first; Linux also
