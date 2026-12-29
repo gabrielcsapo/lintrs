@@ -100,6 +100,7 @@ struct FinalizerQueue {
 enum FinalizerJob {
     Single(String),
     Batch(String),
+    CleanBatch(Vec<String>),
 }
 
 /// Streams `HostFile` JSON payloads onto a background finalizer thread so JS
@@ -108,12 +109,17 @@ enum FinalizerJob {
 pub struct StreamingFinalizer {
     known_rules: Arc<HashSet<String>>,
     keep_source: bool,
+    drop_clean: bool,
     queue: Arc<(Mutex<FinalizerQueue>, Condvar)>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl StreamingFinalizer {
     pub fn new(known_rules: HashSet<String>, keep_source: bool) -> Self {
+        Self::with_options(known_rules, keep_source, false)
+    }
+
+    pub fn with_options(known_rules: HashSet<String>, keep_source: bool, drop_clean: bool) -> Self {
         let known_rules = Arc::new(known_rules);
         let queue = Arc::new((
             Mutex::new(FinalizerQueue {
@@ -132,9 +138,14 @@ impl StreamingFinalizer {
         Self {
             known_rules,
             keep_source,
+            drop_clean,
             queue,
             worker: Mutex::new(Some(worker)),
         }
+    }
+
+    pub fn drops_clean(&self) -> bool {
+        self.drop_clean
     }
 
     pub fn push_json(&self, file_json: String) -> anyhow::Result<()> {
@@ -143,6 +154,22 @@ impl StreamingFinalizer {
 
     pub fn push_batch_json(&self, files_json: String) -> anyhow::Result<()> {
         self.push_job(FinalizerJob::Batch(files_json))
+    }
+
+    pub fn push_clean_paths(&self, paths: Vec<String>) -> anyhow::Result<()> {
+        if self.drop_clean || paths.is_empty() {
+            return Ok(());
+        }
+        self.push_job(FinalizerJob::CleanBatch(paths))
+    }
+
+    pub fn push_clean_batch_json(&self, paths_json: String) -> anyhow::Result<()> {
+        if self.drop_clean {
+            return Ok(());
+        }
+        let paths: Vec<String> =
+            serde_json::from_str(&paths_json).context("invalid clean path batch JSON")?;
+        self.push_clean_paths(paths)
     }
 
     fn push_job(&self, job: FinalizerJob) -> anyhow::Result<()> {
@@ -319,6 +346,12 @@ fn drain_finalizer(
                         .map(|file| finalize_file(file, known_rules, keep_source))
                         .collect()
                 }),
+            FinalizerJob::CleanBatch(paths) => Ok(paths
+                .into_iter()
+                .map(|file_path| {
+                    LintResult::from_owned(file_path, String::new(), Vec::new(), Vec::new(), false)
+                })
+                .collect()),
         };
         let mut state = lock.lock().expect("finalizer lock poisoned");
         match finalized {

@@ -170,16 +170,10 @@ export async function loadFormatter(name, { cwd = process.cwd() } = {}) {
     formatter = mod.default;
   } catch (error) {
     // External build-tool formatters (such as aspect_rules_lint's stylish
-    // formatter) resolve ESLint's transitive dependencies at load time via
-    // `createRequire(fs.realpathSync(process.argv[1]))`, expecting argv[1] to
-    // sit inside `eslint` rather than `lintrs`.
-    if (
-      (error?.code === "MODULE_NOT_FOUND" ||
-        error?.code === "ERR_MODULE_NOT_FOUND" ||
-        error?.code === "ENOENT" ||
-        error?.code === "ERR_INVALID_ARG_TYPE") &&
-      statSync(formatterPath, { throwIfNoEntry: false })?.isFile()
-    ) {
+    // formatter) inspect or resolve ESLint's transitive dependencies at load
+    // time via `process.argv[1]`, expecting argv[1] to sit inside `eslint`
+    // rather than `lintrs`.
+    if (statSync(formatterPath, { throwIfNoEntry: false })?.isFile()) {
       const eslintPkg = resolveEslintPackagePath(searchRoots(cwd));
       if (eslintPkg !== undefined) {
         const previousEntry = process.argv[1];

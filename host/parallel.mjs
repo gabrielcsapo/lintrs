@@ -617,9 +617,14 @@ async function lintFiles(options) {
   const keepSource =
     options.keepSource ??
     (directOutput === undefined || directOutput.format === "json");
+  const dropClean = Boolean(directOutput?.quiet && !directOutput?.filesReport);
   const finalizer =
     !isFixing && options.loadedConfig?.knownRules !== undefined
-      ? createStreamingFinalizer(options.loadedConfig.knownRules, keepSource)
+      ? createStreamingFinalizer(
+          options.loadedConfig.knownRules,
+          keepSource,
+          dropClean,
+        )
       : undefined;
   if (finalizer === undefined) {
     const result = await runHost({
@@ -1094,10 +1099,14 @@ export async function lint({
     const finalizedSource =
       keepSourceOption ??
       (directOutput === undefined || directOutput.format === "json");
+    const dropClean = Boolean(
+      directOutput?.quiet && !directOutput?.filesReport,
+    );
     if (!isFixing && loadedConfig.knownRules !== undefined) {
       finalizer = createStreamingFinalizer(
         loadedConfig.knownRules,
         finalizedSource,
+        dropClean,
       );
     }
     const finalizerToken =

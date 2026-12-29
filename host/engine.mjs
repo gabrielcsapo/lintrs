@@ -1023,12 +1023,26 @@ export async function runHost({
   let lintedCount = 0;
   let hasIllFormedFix = false;
   // The last linted file's stats, for LINTRS_TRACE.
+  const trace = tracer();
   let lastFileBytes = 0;
   let lastFilePath;
   let lastFileMessages = 0;
+  const finalizerDropsClean =
+    finalizer !== undefined &&
+    typeof finalizer.dropsClean === "function" &&
+    finalizer.dropsClean() === true;
+  const finalizerSupportsCleanBatch =
+    finalizer !== undefined && typeof finalizer.pushCleanBatch === "function";
+  const cleanPathBatch = [];
+  const flushCleanPaths = () => {
+    if (cleanPathBatch.length === 0) return;
+    finalizer.pushCleanBatch(cleanPathBatch);
+    cleanPathBatch.length = 0;
+  };
   const finalizerBatch = [];
   let finalizerBatchBytes = 0;
   const flushFinalizer = () => {
+    flushCleanPaths();
     if (finalizerBatch.length === 0) return;
     finalizer.pushBatch(JSON.stringify(finalizerBatch));
     finalizerBatch.length = 0;
@@ -1086,6 +1100,19 @@ export async function runHost({
     lastFilePath = entry.filePath;
     lastFileMessages = entry.messages.length;
     if (finalizer !== undefined) {
+      if (
+        entry.messages.length === 0 &&
+        entry.skipComments === true &&
+        !entry.parseFailed &&
+        entry.usedDeprecatedRules.length === 0
+      ) {
+        if (finalizerDropsClean) return;
+        if (finalizerSupportsCleanBatch) {
+          cleanPathBatch.push(entry.filePath);
+          if (cleanPathBatch.length >= 128) flushCleanPaths();
+          return;
+        }
+      }
       if (entry.messages.length > 0 && encodeIllFormedFixes(entry.messages))
         hasIllFormedFix = true;
       finalizerBatch.push(entry);
@@ -1175,21 +1202,32 @@ export async function runHost({
       if (ruleSetting === undefined) return {};
       const { severity, options } = ruleSetting;
       if (!current.normalized) {
-        // The file's buffer is reused once its rules ran; keep the text
-        // the runtime decodes from it rather than reading the file again.
-        const text = context.sourceCode.text;
-        current.text = text;
-        current.hasBOM = context.sourceCode.hasBOM === true;
-        const prefixes = current.cached.prefixes;
-        current.hasDirectiveComments =
-          !noInlineConfig && textMayHaveDirectives(text, prefixes)
-            ? commentsMayHaveDirectives(
-                context.sourceCode.getAllComments(),
-                prefixes,
-              )
-            : false;
-        if (current.cached.handledInlineGlobals)
-          applyInlineGlobals(context.sourceCode, current.config);
+        if (
+          (noInlineConfig || current.cached.noInlineConfig) &&
+          !current.cached.handledInlineGlobals &&
+          !isFixing &&
+          !keepSource &&
+          trace === undefined
+        ) {
+          current.deferredSourceCode = context.sourceCode;
+          current.hasDirectiveComments = false;
+        } else {
+          // The file's buffer is reused once its rules ran; keep the text
+          // the runtime decodes from it rather than reading the file again.
+          const text = context.sourceCode.text;
+          current.text = text;
+          current.hasBOM = context.sourceCode.hasBOM === true;
+          const prefixes = current.cached.prefixes;
+          current.hasDirectiveComments =
+            !noInlineConfig && textMayHaveDirectives(text, prefixes)
+              ? commentsMayHaveDirectives(
+                  context.sourceCode.getAllComments(),
+                  prefixes,
+                )
+              : false;
+          if (current.cached.handledInlineGlobals)
+            applyInlineGlobals(context.sourceCode, current.config);
+        }
         current.normalized = true;
       }
       const sourceCode = (current.sourceCode ??= buildSourceCode(
@@ -1262,6 +1300,13 @@ export async function runHost({
         const makeReport =
           level =>
           (descriptor, ...args) => {
+            if (
+              current.text === undefined &&
+              current.deferredSourceCode !== undefined
+            ) {
+              current.text = current.deferredSourceCode.text;
+              current.hasBOM = current.deferredSourceCode.hasBOM === true;
+            }
             const suggestionData = [];
             let rawLoc;
             let runtimeDescriptor = collectSuggestionData(
@@ -1822,12 +1867,36 @@ export async function runHost({
       // The text the runtime decoded for the file's rules (without its
       // BOM), if any ran.
       let text = current.text;
+      let ensureText;
       if (text === undefined) {
-        text = readSource(filePath);
-        lastHasBOM = text.charCodeAt(0) === 0xfeff;
-        if (lastHasBOM) text = text.slice(1);
+        if (
+          current.deferredSourceCode !== undefined &&
+          (current.diagnostics?.length ?? 0) === 0
+        ) {
+          text = "";
+          lastHasBOM = false;
+          ensureText = () => {
+            if (text === "") {
+              const raw = readSource(filePath);
+              lastHasBOM = raw.charCodeAt(0) === 0xfeff;
+              text = lastHasBOM ? raw.slice(1) : raw;
+            }
+            return text;
+          };
+        } else {
+          text = readSource(filePath);
+          lastHasBOM = text.charCodeAt(0) === 0xfeff;
+          if (lastHasBOM) text = text.slice(1);
+        }
       } else lastHasBOM = current.hasBOM;
-      const position = lazyPositions(text);
+      let lazyPos;
+      const position =
+        ensureText === undefined
+          ? lazyPositions(text)
+          : offset => {
+              lazyPos ??= lazyPositions(ensureText());
+              return lazyPos(offset);
+            };
       const nativeMessages =
         nativeRules.size === 0
           ? undefined
@@ -2139,7 +2208,6 @@ export async function runHost({
   };
   // LINTRS_TRACE: one span per file, with each rule's time on it and the
   // process's memory once the file finished.
-  const trace = tracer();
   const lintFile =
     trace === undefined
       ? lintFileBody
