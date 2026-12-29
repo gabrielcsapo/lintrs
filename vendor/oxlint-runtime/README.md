@@ -79,8 +79,11 @@ host cannot reach the code it changes:
   references in place; a rule's `options` is redefined on its context only
   when it changes; visitor keys (`Type:exit`, selectors) are parsed once,
   attribute selectors compile to direct property checks instead of calling
-  into esquery on every node, `ScopeManager.acquire` avoids per-call closure
-  allocation, and visit functions are sorted only when they are out of order.
+  into esquery on every node, parent/descendant/field selectors walk
+  `node.parent` directly, `walkProgramWithCfg` records only active visitor
+  steps without maintaining `ancestors`, `VisitorBase.visitChildren` and
+  `ScopeManager.acquire` avoid per-node `Set` and closure allocations, and
+  visit functions are sorted only when they are out of order.
 
 Files in `build/` are lintrs's: the entry, the bundling script, the patch,
 and the pinned tool and dependency versions (`package.json`,
