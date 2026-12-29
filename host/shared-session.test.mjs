@@ -233,6 +233,41 @@ test(
 );
 
 test(
+  "pushCleanBatch accepts direct string arrays and respects dropClean",
+  { skip: binding === undefined },
+  t => {
+    const keepFin = binding.createFinalizer(
+      JSON.stringify(["no-debugger"]),
+      false,
+      false,
+    );
+    t.after(() => keepFin.close());
+    assert.equal(keepFin.dropsClean(), false);
+    keepFin.pushCleanBatch(["/b.ts", "/a.ts"]);
+    keepFin.pushCleanBatch(JSON.stringify(["/c.ts"]));
+    const kept = JSON.parse(keepFin.finishJson());
+    assert.deepEqual(
+      kept.map(r => [r.filePath, r.errorCount, r.warningCount]),
+      [
+        ["/a.ts", 0, 0],
+        ["/b.ts", 0, 0],
+        ["/c.ts", 0, 0],
+      ],
+    );
+
+    const dropFin = binding.createFinalizer(
+      JSON.stringify(["no-debugger"]),
+      false,
+      true,
+    );
+    t.after(() => dropFin.close());
+    assert.equal(dropFin.dropsClean(), true);
+    dropFin.pushCleanBatch(["/b.ts", "/a.ts"]);
+    assert.deepEqual(JSON.parse(dropFin.finishJson()), []);
+  },
+);
+
+test(
   "releaseSharedSnapshot frees shared snapshots idempotently",
   { skip: binding === undefined },
   t => {

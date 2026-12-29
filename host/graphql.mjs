@@ -318,17 +318,26 @@ export function createGraphQLHost(root) {
     // As ESLint's SourceCode#traverse, which walks the whole tree before any
     // rule is created: every node has its parent, so a rule may look below
     // the node it is visiting (getNodeByRangeIndex, then `parent`).
-    const children = node => {
-      const nodes = [];
-      for (const key of visitorKeys[node.type] ?? []) {
-        const values = Array.isArray(node[key]) ? node[key] : [node[key]];
-        for (const child of values) if (child != null) nodes.push(child);
-      }
-      return nodes;
-    };
     const setParents = (node, parent) => {
-      Object.defineProperty(node, "parent", { value: parent, writable: true });
-      for (const child of children(node)) setParents(child, node);
+      Object.defineProperty(node, "parent", {
+        value: parent,
+        writable: true,
+        configurable: true,
+      });
+      const keys = visitorKeys[node.type];
+      if (keys === undefined) return;
+      for (let i = 0; i < keys.length; i++) {
+        const child = node[keys[i]];
+        if (child == null) continue;
+        if (Array.isArray(child)) {
+          for (let j = 0; j < child.length; j++) {
+            const elem = child[j];
+            if (elem != null) setParents(elem, node);
+          }
+        } else {
+          setParents(child, node);
+        }
+      }
     };
     setParents(ast, null);
     const report = new FileReport({
@@ -371,7 +380,14 @@ export function createGraphQLHost(root) {
             parsedSelector = selectors.parse(selector);
             selectorCache.set(selector, parsedSelector);
           }
-          entry = { selector: parsedSelector, callbacks: [] };
+          entry = {
+            selector: parsedSelector,
+            simpleType:
+              parsedSelector.root.type === "identifier"
+                ? parsedSelector.root.value
+                : null,
+            callbacks: [],
+          };
           listeners.set(selector, entry);
         }
         entry.callbacks.push(
@@ -384,30 +400,97 @@ export function createGraphQLHost(root) {
     const ordered = [...listeners.values()].sort((a, b) =>
       a.selector.compare(b.selector),
     );
+    let hasComplex = false;
+    for (let i = 0; i < ordered.length; i++) {
+      if (ordered[i].simpleType === null) {
+        hasComplex = true;
+        break;
+      }
+    }
+    if (!hasComplex) {
+      const enterByType = new Map();
+      const exitByType = new Map();
+      for (let i = 0; i < ordered.length; i++) {
+        const { selector, simpleType, callbacks } = ordered[i];
+        const target = selector.isExit ? exitByType : enterByType;
+        let list = target.get(simpleType);
+        if (list === undefined) {
+          list = [];
+          target.set(simpleType, list);
+        }
+        for (let j = 0; j < callbacks.length; j++) list.push(callbacks[j]);
+      }
+      const hasExit = exitByType.size > 0;
+      const visitFast = node => {
+        const type = node.type;
+        const enterFns = enterByType.get(type);
+        if (enterFns !== undefined) {
+          for (let i = 0; i < enterFns.length; i++) enterFns[i](node);
+        }
+        const keys = visitorKeys[type];
+        if (keys !== undefined) {
+          for (let i = 0; i < keys.length; i++) {
+            const child = node[keys[i]];
+            if (child == null) continue;
+            if (Array.isArray(child)) {
+              for (let j = 0; j < child.length; j++) {
+                const elem = child[j];
+                if (elem != null) visitFast(elem);
+              }
+            } else {
+              visitFast(child);
+            }
+          }
+        }
+        if (hasExit) {
+          const exitFns = exitByType.get(type);
+          if (exitFns !== undefined) {
+            for (let i = 0; i < exitFns.length; i++) exitFns[i](node);
+          }
+        }
+      };
+      visitFast(ast);
+      return report.messages;
+    }
     const enter = ordered.filter(entry => !entry.selector.isExit);
     const exit = ordered.filter(entry => entry.selector.isExit);
     const ancestors = [];
+    const fallback = () => [];
+    const matchOptions = { visitorKeys, fallback };
     const dispatch = (node, entries) => {
-      for (const { selector, callbacks } of entries) {
-        if (
-          selector.nodeTypes !== null &&
-          !selector.nodeTypes.includes(node.type)
-        )
-          continue;
-        if (
-          selectors.matches(node, selector.root, ancestors, {
-            visitorKeys,
-            fallback: () => [],
-          })
-        )
-          for (const callback of callbacks) callback(node);
+      const type = node.type;
+      for (let i = 0; i < entries.length; i++) {
+        const { selector, simpleType, callbacks } = entries[i];
+        if (simpleType !== null) {
+          if (simpleType !== type) continue;
+        } else {
+          if (selector.nodeTypes !== null && !selector.nodeTypes.includes(type))
+            continue;
+          if (!selectors.matches(node, selector.root, ancestors, matchOptions))
+            continue;
+        }
+        for (let j = 0; j < callbacks.length; j++) callbacks[j](node);
       }
     };
     const visit = node => {
       dispatch(node, enter);
-      ancestors.unshift(node);
-      for (const child of children(node)) visit(child);
-      ancestors.shift();
+      const keys = visitorKeys[node.type];
+      if (keys !== undefined) {
+        ancestors.unshift(node);
+        for (let i = 0; i < keys.length; i++) {
+          const child = node[keys[i]];
+          if (child == null) continue;
+          if (Array.isArray(child)) {
+            for (let j = 0; j < child.length; j++) {
+              const elem = child[j];
+              if (elem != null) visit(elem);
+            }
+          } else {
+            visit(child);
+          }
+        }
+        ancestors.shift();
+      }
       dispatch(node, exit);
     };
     visit(ast);

@@ -123,6 +123,9 @@ unsafe extern "C" {
     fn clock_is_arraybuffer(env: Env, value: Value, result: *mut bool) -> i32;
     #[link_name = "napi_is_detached_arraybuffer"]
     fn clock_is_detached(env: Env, value: Value, result: *mut bool) -> i32;
+    fn napi_is_array(env: Env, value: Value, result: *mut bool) -> i32;
+    fn napi_get_array_length(env: Env, value: Value, result: *mut u32) -> i32;
+    fn napi_get_element(env: Env, object: Value, index: u32, result: *mut Value) -> i32;
 }
 
 static SHARED_SESSIONS: Mutex<Option<HashMap<String, Weak<SharedSession>>>> = Mutex::new(None);
@@ -1097,6 +1100,8 @@ fn wrap_finalizer(
     checked(unsafe { napi_type_tag_object(env, object, &FINALIZER_TAG) })?;
     method(env, object, c"push", finalizer_push)?;
     method(env, object, c"pushBatch", finalizer_push_batch)?;
+    method(env, object, c"pushCleanBatch", finalizer_push_clean_batch)?;
+    method(env, object, c"dropsClean", finalizer_drops_clean)?;
     method(env, object, c"share", finalizer_share)?;
     method(env, object, c"finishJson", finalizer_finish_json)?;
     method(env, object, c"finishToOutput", finalizer_finish_to_output)?;
@@ -1104,22 +1109,44 @@ fn wrap_finalizer(
     Ok(object)
 }
 
-/// `createFinalizer(knownRulesJson, keepSource)` starts a background finalizer
-/// thread that processes `HostFile` JSON payloads as files finish linting.
+/// `createFinalizer(knownRulesJson, keepSource, dropClean?)` starts a background
+/// finalizer thread that processes `HostFile` JSON payloads as files finish linting.
 unsafe extern "C" fn create_finalizer(env: Env, info: CallbackInfo) -> Value {
     boundary(env, || {
-        let ([known_rules_arg, keep_source_arg], _) = arguments(env, info)?;
-        let known_rules_json = string(env, known_rules_arg)?;
+        let mut argc = 3;
+        let mut argv = [ptr::null_mut(); 3];
+        let mut this = ptr::null_mut();
+        // SAFETY: Outputs point at live stack allocations sized for up to 3 arguments.
+        checked(unsafe {
+            napi_get_cb_info(
+                env,
+                info,
+                &mut argc,
+                argv.as_mut_ptr(),
+                &mut this,
+                ptr::null_mut(),
+            )
+        })?;
+        if argc != 2 && argc != 3 {
+            return Err(format!("Expected 2 or 3 arguments, received {argc}"));
+        }
+        let known_rules_json = string(env, argv[0])?;
         let known_rules: std::collections::HashSet<String> =
             serde_json::from_str(&known_rules_json)
                 .map_err(|error| format!("Invalid knownRules JSON: {error}"))?;
         let mut keep_source = true;
         // SAFETY: Node writes into a live bool slot; non-booleans return an error status.
-        checked(unsafe { napi_get_value_bool(env, keep_source_arg, &mut keep_source) })?;
+        checked(unsafe { napi_get_value_bool(env, argv[1], &mut keep_source) })?;
+        let mut drop_clean = false;
+        if argc == 3 {
+            // SAFETY: Node writes into a live bool slot; non-booleans return an error status.
+            checked(unsafe { napi_get_value_bool(env, argv[2], &mut drop_clean) })?;
+        }
 
-        let finalizer = Arc::new(crate::host::StreamingFinalizer::new(
+        let finalizer = Arc::new(crate::host::StreamingFinalizer::with_options(
             known_rules,
             keep_source,
+            drop_clean,
         ));
         wrap_finalizer(env, finalizer, false)
     })
@@ -1188,6 +1215,55 @@ unsafe extern "C" fn finalizer_push_batch(env: Env, info: CallbackInfo) -> Value
             .push_batch_json(files_json)
             .map_err(|error| format!("lintrs: {error:#}"))?;
         undefined(env)
+    })
+}
+
+unsafe extern "C" fn finalizer_push_clean_batch(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([paths_arg], this) = arguments(env, info)?;
+        let pointer = finalizer_pointer(env, this)?;
+        // SAFETY: Node roots the receiver for the entire callback.
+        let finalizer = unsafe { &*pointer }.active()?;
+        if finalizer.drops_clean() {
+            return undefined(env);
+        }
+        let mut is_array = false;
+        // SAFETY: `is_array` is a live stack slot.
+        checked(unsafe { napi_is_array(env, paths_arg, &mut is_array) })?;
+        if is_array {
+            let mut len = 0u32;
+            // SAFETY: `len` is a live stack slot.
+            checked(unsafe { napi_get_array_length(env, paths_arg, &mut len) })?;
+            let mut paths = Vec::with_capacity(len as usize);
+            for i in 0..len {
+                let mut elem = ptr::null_mut();
+                // SAFETY: `elem` is a live stack slot and `i < len`.
+                checked(unsafe { napi_get_element(env, paths_arg, i, &mut elem) })?;
+                paths.push(string(env, elem)?);
+            }
+            finalizer
+                .push_clean_paths(paths)
+                .map_err(|error| format!("lintrs: {error:#}"))?;
+        } else {
+            let paths_json = string(env, paths_arg)?;
+            finalizer
+                .push_clean_batch_json(paths_json)
+                .map_err(|error| format!("lintrs: {error:#}"))?;
+        }
+        undefined(env)
+    })
+}
+
+unsafe extern "C" fn finalizer_drops_clean(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let (_, this) = arguments::<0>(env, info)?;
+        let pointer = finalizer_pointer(env, this)?;
+        // SAFETY: Node roots the receiver for the entire callback.
+        let finalizer = unsafe { &*pointer }.active()?;
+        let mut result = ptr::null_mut();
+        // SAFETY: Node writes a boolean handle into a live output slot.
+        checked(unsafe { napi_get_boolean(env, finalizer.drops_clean(), &mut result) })?;
+        Ok(result)
     })
 }
 

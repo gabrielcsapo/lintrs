@@ -12967,10 +12967,49 @@ var require_VisitorBase = /* @__PURE__ */ __commonJSMin(((exports) => {
 		* @param node the node whose children should be visited
 		* @param excludeArr a list of keys to not visit
 		*/
-		visitChildren(node, excludeArr = []) {
-			if (node?.type == null) return;
-			const exclude = /* @__PURE__ */ new Set([...excludeArr, "parent"]);
-			const children = this.#childVisitorKeys[node.type] ?? Object.keys(node);
+		visitChildren(node, excludeArr) {
+			if (node == null) return;
+			const nodeType = node.type;
+			if (nodeType == null) return;
+			const knownKeys = this.#childVisitorKeys[nodeType];
+			if (knownKeys !== void 0) {
+				const keysLen = knownKeys.length;
+				if (excludeArr === void 0 || excludeArr.length === 0) {
+					for (let i = 0; i < keysLen; i++) {
+						const key = knownKeys[i];
+						if (key === "parent") continue;
+						const child = node[key];
+						if (!child) continue;
+						if (Array.isArray(child)) {
+							const childLen = child.length;
+							for (let j = 0; j < childLen; j++) {
+								const subChild = child[j];
+								if (isNode(subChild)) this.visit(subChild);
+							}
+						} else if (isNode(child)) this.visit(child);
+					}
+					return;
+				}
+				if (excludeArr.length === 1) {
+					const skip = excludeArr[0];
+					for (let i = 0; i < keysLen; i++) {
+						const key = knownKeys[i];
+						if (key === skip || key === "parent") continue;
+						const child = node[key];
+						if (!child) continue;
+						if (Array.isArray(child)) {
+							const childLen = child.length;
+							for (let j = 0; j < childLen; j++) {
+								const subChild = child[j];
+								if (isNode(subChild)) this.visit(subChild);
+							}
+						} else if (isNode(child)) this.visit(child);
+					}
+					return;
+				}
+			}
+			const exclude = /* @__PURE__ */ new Set(excludeArr === void 0 ? ["parent"] : [...excludeArr, "parent"]);
+			const children = knownKeys ?? Object.keys(node);
 			for (const key of children) {
 				if (exclude.has(key)) continue;
 				const child = node[key];
@@ -25336,92 +25375,91 @@ function resetCfgWalk() {
 * @param ast - AST
 * @param visitors - Visitors array
 */
+const CFG_TYPE_INFO = Object.create(null);
+for (const [name, id] of NODE_TYPE_IDS_MAP) {
+	CFG_TYPE_INFO[name] = id < 165 ? { typeId: id, keys: keys_default[name] } : id;
+}
+let currentStepTypeId = 0;
 function walkProgramWithCfg(ast, visitors) {
-	prepareSteps(ast);
+	prepareSteps(ast, visitors);
 	const stepsLen = stepTypeIds.length;
 	for (let i = 0; i < stepsLen; i++) {
-		let typeId = stepTypeIds[i];
-		if (typeId < 165) {
-			const visit = visitors[typeId];
-			if (typeId < 27) {
-				if (visit !== null) visit(stepData[i]);
-			} else {
-				const node = stepData[i];
-				if (visit !== null) {
-					/* @__PURE__ */ debugAssertIsEnterExitObject(visit);
-					const { enter } = visit;
-					if (enter !== null) enter(node);
-				}
-				ancestors.unshift(node);
-			}
-		} else if (typeId >= EXIT_TYPE_ID_OFFSET) {
-			typeId -= EXIT_TYPE_ID_OFFSET;
-			ancestors.shift();
-			const enterExit = visitors[typeId];
-			if (enterExit !== null) {
-				/* @__PURE__ */ debugAssertIsEnterExitObject(enterExit);
-				const { exit } = enterExit;
-				if (exit !== null) exit(stepData[i]);
-			}
-		} else {
-			const visit = visitors[typeId];
-			if (visit !== null) visit.apply(void 0, stepData[i]);
-		}
+		const typeId = stepTypeIds[i];
+		if (typeId < 27) visitors[typeId](stepData[i]);
+		else if (typeId < 165) visitors[typeId].enter(stepData[i]);
+		else if (typeId >= EXIT_TYPE_ID_OFFSET) visitors[typeId - EXIT_TYPE_ID_OFFSET].exit(stepData[i]);
+		else visitors[typeId].apply(void 0, stepData[i]);
 	}
 	stepTypeIds.length = 0;
 	stepData.length = 0;
 }
 /**
-* Walk AST and put a list of all steps to walk AST into the SoA arrays.
+* Walk AST and put a list of active steps to walk AST into the SoA arrays.
 * @param ast - AST
+* @param visitors - Compiled visitors array
 */
-function prepareSteps(ast) {
+function prepareSteps(ast, visitors) {
 	const analyzer = new import_code_path_analyzer.default({
 		enterNode(node) {
-			const typeId = NODE_TYPE_IDS_MAP.get(node.type);
-			stepTypeIds.push(typeId);
-			stepData.push(node);
+			const typeId = currentStepTypeId;
+			if (typeId < 27) {
+				if (visitors[typeId] !== null) {
+					stepTypeIds.push(typeId);
+					stepData.push(node);
+				}
+			} else {
+				const visit = visitors[typeId];
+				if (visit !== null && visit.enter !== null) {
+					stepTypeIds.push(typeId);
+					stepData.push(node);
+				}
+			}
 		},
 		leaveNode(node) {
-			const typeId = NODE_TYPE_IDS_MAP.get(node.type);
+			const typeId = currentStepTypeId;
 			if (typeId >= 27) {
-				stepTypeIds.push(typeId | EXIT_TYPE_ID_OFFSET);
-				stepData.push(node);
+				const visit = visitors[typeId];
+				if (visit !== null && visit.exit !== null) {
+					stepTypeIds.push(typeId | EXIT_TYPE_ID_OFFSET);
+					stepData.push(node);
+				}
 			}
 		},
 		emit(eventName, args) {
-			const typeId = NODE_TYPE_IDS_MAP.get(eventName);
-			stepTypeIds.push(typeId);
-			stepData.push(args);
+			const typeId = CFG_TYPE_INFO[eventName];
+			if (visitors[typeId] !== null) {
+				stepTypeIds.push(typeId);
+				stepData.push(args);
+			}
 		}
 	});
-	traverseNode(ast, analyzer.enterNode.bind(analyzer), analyzer.leaveNode.bind(analyzer));
+	traverseCfgNode(ast, analyzer);
 }
 /**
 * Lightweight AST traverser for CFG building.
-* This is a simplified version that only calls enter/leave callbacks,
-* without building ancestors array or other overhead that ESLint's `Traverser` has.
-*
 * @param node - AST node to traverse
-* @param enter - Callback for entering a node
-* @param leave - Callback for leaving a node
+* @param analyzer - CodePathAnalyzer instance
 */
-function traverseNode(node, enter, leave) {
-	enter(node);
-	const keys = keys_default[node.type];
+function traverseCfgNode(node, analyzer) {
+	const info = CFG_TYPE_INFO[node.type];
+	const typeId = info.typeId;
+	currentStepTypeId = typeId;
+	analyzer.enterNode(node);
+	const keys = info.keys;
 	const keysLen = keys.length;
 	for (let i = 0; i < keysLen; i++) {
 		const child = node[keys[i]];
 		if (child == null) continue;
 		if (ArrayIsArray$3(child)) {
 			const len = child.length;
-			for (let i = 0; i < len; i++) {
-				const element = child[i];
-				if (element !== null) traverseNode(element, enter, leave);
+			for (let j = 0; j < len; j++) {
+				const element = child[j];
+				if (element !== null) traverseCfgNode(element, analyzer);
 			}
-		} else traverseNode(child, enter, leave);
+		} else traverseCfgNode(child, analyzer);
 	}
-	leave(node);
+	currentStepTypeId = typeId;
+	analyzer.leaveNode(node);
 }
 /**
 * Debug assert that `enterExit` is an `EnterExit` object.
@@ -32876,7 +32914,7 @@ function analyzeSelector(esquerySelector, selector) {
 */
 function wrapVisitFnWithSelectorMatch(visitFn, matcher) {
 	return (node) => {
-		if (matcher(node, 0)) visitFn(node);
+		if (matcher(node)) visitFn(node);
 	};
 }
 const EMPTY_ANCESTRY = [];
@@ -32890,12 +32928,26 @@ function compileMatcher(selector) {
 		}
 		case "field": {
 			const path = selector.name.split(".");
-			return (node, depth) => isInPath(node, ancestors[depth + path.length - 1], path, 0);
+			const steps = path.length;
+			if (steps === 1) {
+				const key = path[0];
+				return (node) => {
+					const parent = node.parent;
+					if (parent == null) return false;
+					const field = parent[key];
+					return ArrayIsArray(field) ? field.includes(node) : field === node;
+				};
+			}
+			return (node) => {
+				let anc = node;
+				for (let i = 0; i < steps && anc !== null; i++) anc = anc.parent;
+				return anc !== null && isInPath(node, anc, path, 0);
+			};
 		}
 		case "matches": {
 			const matchers = selector.selectors.map(compileMatcher);
-			return (node, depth) => {
-				for (let i = 0; i < matchers.length; i++) if (matchers[i](node, depth)) return true;
+			return (node) => {
+				for (let i = 0; i < matchers.length; i++) if (matchers[i](node)) return true;
 				return false;
 			};
 		}
@@ -32904,24 +32956,24 @@ function compileMatcher(selector) {
 				...selector,
 				type: "matches"
 			});
-			return (node, depth) => !matches(node, depth);
+			return (node) => !matches(node);
 		}
 		case "compound": {
 			const matchers = selector.selectors.toSorted((a, b) => Number(isExpensive(a)) - Number(isExpensive(b))).map(compileMatcher);
-			return (node, depth) => {
-				for (let i = 0; i < matchers.length; i++) if (!matchers[i](node, depth)) return false;
+			return (node) => {
+				for (let i = 0; i < matchers.length; i++) if (!matchers[i](node)) return false;
 				return true;
 			};
 		}
 		case "child": {
 			const [left, right] = [selector.left, selector.right].map(compileMatcher);
-			return (node, depth) => depth < ancestors.length && right(node, depth) && left(ancestors[depth], depth + 1);
+			return (node) => node.parent !== null && right(node) && left(node.parent);
 		}
 		case "descendant": {
 			const [left, right] = [selector.left, selector.right].map(compileMatcher);
-			return (node, depth) => {
-				if (!right(node, depth)) return false;
-				for (let i = depth; i < ancestors.length; i++) if (left(ancestors[i], i + 1)) return true;
+			return (node) => {
+				if (!right(node)) return false;
+				for (let cur = node.parent; cur !== null; cur = cur.parent) if (left(cur)) return true;
 				return false;
 			};
 		}
@@ -32932,8 +32984,9 @@ function compileMatcher(selector) {
 		case "has": return (node) => {
 			return esqueryMatches(node, selector, EMPTY_ANCESTRY, ESQUERY_OPTIONS);
 		};
-		default: return (node, depth) => {
-			const ancestry = depth === 0 ? ancestors : ancestors.slice(depth);
+		default: return (node) => {
+			const ancestry = [];
+			for (let cur = node.parent; cur !== null; cur = cur.parent) ancestry.push(cur);
 			return esqueryMatches(node, selector, ancestry, ESQUERY_OPTIONS);
 		};
 	}
