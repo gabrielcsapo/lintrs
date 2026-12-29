@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import {
@@ -239,4 +242,22 @@ test("disableTypeChecked on projectService configs synthesizes syntax-only fallb
     1,
   );
   assert.equal(mapped.fileProjects.has("/repo/src/explicit-clear.ts"), false);
+});
+
+test("a project glob is matched again by the next run in the same process", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lintrs-project-glob-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const options = { project: ["./tsconfig*.json"], tsconfigRootDir: dir };
+  const file = join(dir, "a.ts");
+  writeFileSync(join(dir, "tsconfig.json"), "{}");
+  assert.equal(
+    projectForFile(file, options, dir, new Map()),
+    join(dir, "tsconfig.json"),
+  );
+  rmSync(join(dir, "tsconfig.json"));
+  writeFileSync(join(dir, "tsconfig.lint.json"), "{}");
+  assert.equal(
+    projectForFile(file, options, dir, new Map()),
+    join(dir, "tsconfig.lint.json"),
+  );
 });

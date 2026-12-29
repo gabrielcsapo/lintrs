@@ -1442,13 +1442,19 @@ export async function runHost({
         severityById.set(id, severity);
         return { name, id, library, options };
       });
-      payload = { rules, severityById };
+      const typedRules = specs
+        .map(({ id }) => id)
+        .filter(
+          id => nativeRules.get(id)?.meta?.docs?.requiresTypeChecking === true,
+        );
+      payload = { rules, severityById, typedRules };
       nativePayloads.set(specs, payload);
     }
     const runNative = () =>
       services.runNative(filePath, {
         libraries,
         rules: payload.rules,
+        typedRules: payload.typedRules,
         jsSkipped,
       });
     const diagnostics = profile

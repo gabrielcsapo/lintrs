@@ -968,6 +968,70 @@ export default [{
   },
 );
 
+test(
+  "a native rule that needs types fails where disableTypeChecked leaves it none",
+  { skip: skipNative },
+  () => {
+    const dir = temporaryDirectory("lintrs-native-untyped-");
+    const cache = temporaryDirectory("lintrs-native-untyped-cache-");
+    symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+    const crateDir = join(dir, "rules");
+    cpSync(fixtureCrate, crateDir, { recursive: true });
+    writeFileSync(
+      join(dir, "tsconfig.json"),
+      JSON.stringify({ include: ["**/*.ts"] }),
+    );
+    writeFileSync(join(dir, "sample.ts"), "export const oldName = 'a';\n");
+    const lintWith = meta => {
+      writeFileSync(
+        join(dir, "eslint.config.mjs"),
+        `import { nativePlugin } from ${JSON.stringify(`file://${join(root, "host/native/index.mjs")}`)};
+export default [
+  {
+    files: ['**/*.ts'],
+    plugins: {
+      demo: nativePlugin({
+        name: 'demo',
+        rules: ['rename-value'],
+        crate: ${JSON.stringify(crateDir)},
+        meta: { 'rename-value': ${JSON.stringify(meta)} },
+      }),
+    },
+    languageOptions: { parserOptions: { projectService: true } },
+    rules: { 'demo/rename-value': ['error', { match: 'oldName', replacement: 'value' }] },
+  },
+  {
+    files: ['**/*.ts'],
+    languageOptions: { parserOptions: { program: null, project: false, projectService: false } },
+  },
+];\n`,
+      );
+      return spawnSync(nativeBin, ["-f", "json", "sample.ts"], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          LINTRS_TYPED_NATIVE: "1",
+          LINTRS_IN_PROCESS_BINDING: nativeBinding,
+          LINTRS_BINARY: nativeBin,
+          LINTRS_CACHE_DIR: cache,
+        },
+      });
+    };
+
+    const syntaxOnly = lintWith({ type: "suggestion", fixable: "code" });
+    assert.equal(syntaxOnly.status, 1, syntaxOnly.stderr);
+    assert.equal(JSON.parse(syntaxOnly.stdout)[0].messages.length, 1);
+
+    const typed = lintWith({ docs: { requiresTypeChecking: true } });
+    assert.equal(typed.status, 2, typed.stdout);
+    assert.match(
+      typed.stderr,
+      /Native rule demo\/rename-value needs type information, but type checking is turned off for .*sample\.ts/u,
+    );
+  },
+);
+
 // With only native rules configured, no JavaScript rule needs the runtime
 // until a native fix adds inline configuration that turns one on; ESLint
 // runs it in the next pass.

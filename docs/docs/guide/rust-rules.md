@@ -81,6 +81,12 @@ For [`--fix-type`](/reference/cli#fixing-problems), give each rule its ESLint
 `meta.type` (`problem`, `suggestion` or `layout`) with `nativePlugin`'s
 `meta` option, as in `meta: { "call-returns-union": { type: "problem" } }`.
 
+Set `docs: { requiresTypeChecking: true }` in a rule's `meta` when it reads
+types. Where a config turns type checking off, as typescript-eslint's
+`disableTypeChecked` does, native rules may run on the file alone, without its
+imports or the standard library. A rule marked this way then fails with an
+error instead of silently missing problems.
+
 ## `RuleContext`
 
 | Member                                                      | What it is                                                  |

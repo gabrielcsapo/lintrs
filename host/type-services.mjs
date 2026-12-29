@@ -885,13 +885,22 @@ export async function createTypeServices({
     nativeRuleSetByRef.set(rules, id);
     return id;
   };
-  services.runNative = (file, { libraries, rules, jsSkipped, config }) => {
+  services.runNative = (
+    file,
+    { libraries, rules, jsSkipped, config, typedRules = [] },
+  ) => {
     const projectPath =
       (dynamic ? resolveProject(file, config) : projects.get(file)) ??
       resolveFallbackNativeProject(file, config);
     if (projectPath === undefined)
       throw new Error(
         `Native rules require ${file} to be included in a tsconfig project`,
+      );
+    // The single-file fallback resolves no imports and has no lib, so a rule
+    // that asks for types would silently miss problems there.
+    if (projectPath.transientSyntaxOnly === true && typedRules.length > 0)
+      throw new Error(
+        `Native rule ${typedRules[0]} needs type information, but type checking is turned off for ${file}`,
       );
     if (api.client.nativeMethods?.has("lintrsRunNativeRules") !== true)
       throw new Error(

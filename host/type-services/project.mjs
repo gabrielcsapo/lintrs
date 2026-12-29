@@ -7,7 +7,9 @@ const metadataKeys = new WeakMap();
 // so each project list indexes its first matching project per root file once.
 const rootSets = new WeakMap();
 const projectListMaps = new WeakMap();
-const resolvedGlobProjects = new Map();
+// Per run (its `nativeProjects`), so a later run in the same process sees
+// tsconfig files added or removed since.
+const resolvedGlobProjects = new WeakMap();
 
 function hasRoot(project, file) {
   let roots = rootSets.get(project);
@@ -86,11 +88,19 @@ export function projectForFile(file, options, root, nativeProjects) {
     const canCache =
       nativeProjects !== undefined &&
       patterns.every(p => typeof p === "string");
-    const cacheKey = canCache ? `glob:${cwd}\0${patterns.join("\0")}` : "";
-    let projects = canCache ? resolvedGlobProjects.get(cacheKey) : undefined;
+    const cacheKey = canCache ? `${cwd}\0${patterns.join("\0")}` : "";
+    let resolved;
+    if (canCache) {
+      resolved = resolvedGlobProjects.get(nativeProjects);
+      if (resolved === undefined) {
+        resolved = new Map();
+        resolvedGlobProjects.set(nativeProjects, resolved);
+      }
+    }
+    let projects = resolved?.get(cacheKey);
     if (projects === undefined) {
       projects = globSync(patterns, { cwd });
-      if (canCache) resolvedGlobProjects.set(cacheKey, projects);
+      resolved?.set(cacheKey, projects);
     }
     if (projects.length !== 1)
       throw new Error(
