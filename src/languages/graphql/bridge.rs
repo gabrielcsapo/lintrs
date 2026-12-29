@@ -266,7 +266,11 @@ fn parse_unlocated_cached(text: &str) -> anyhow::Result<Arc<String>> {
                 .expect("GraphQL schema waiter poisoned");
         }
     }
-    let computed = parse_wire_json_uncached(text, false).map(Arc::new);
+    // A panic must still resolve the in-flight entry, or every other thread
+    // that asked for this schema waits forever.
+    let computed = std::panic::catch_unwind(|| parse_wire_json_uncached(text, false))
+        .unwrap_or_else(|_| Err(anyhow!("GraphQL schema parser panicked")))
+        .map(Arc::new);
     let stored_outcome = match &computed {
         Ok(value) => Ok(Arc::clone(value)),
         Err(error) => Err(error.to_string()),
