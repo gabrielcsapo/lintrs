@@ -1442,10 +1442,12 @@ export async function runHost({
         severityById.set(id, severity);
         return { name, id, library, options };
       });
+      // A native rule reads types through its context, which nothing here can
+      // see, so it is taken to need them unless its `meta` says otherwise.
       const typedRules = specs
         .map(({ id }) => id)
         .filter(
-          id => nativeRules.get(id)?.meta?.docs?.requiresTypeChecking === true,
+          id => nativeRules.get(id)?.meta?.docs?.requiresTypeChecking !== false,
         );
       payload = { rules, severityById, typedRules };
       nativePayloads.set(specs, payload);

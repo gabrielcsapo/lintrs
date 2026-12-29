@@ -897,10 +897,10 @@ export async function createTypeServices({
         `Native rules require ${file} to be included in a tsconfig project`,
       );
     // The single-file fallback resolves no imports and has no lib, so a rule
-    // that asks for types would silently miss problems there.
+    // that reads types would silently miss problems there.
     if (projectPath.transientSyntaxOnly === true && typedRules.length > 0)
       throw new Error(
-        `Native rule ${typedRules[0]} needs type information, but type checking is turned off for ${file}`,
+        `Native rule ${typedRules[0]} needs type information, but type checking is turned off for ${file}. Turn the rule off there, or set \`docs: { requiresTypeChecking: false }\` in its meta if it reads no types`,
       );
     if (api.client.nativeMethods?.has("lintrsRunNativeRules") !== true)
       throw new Error(

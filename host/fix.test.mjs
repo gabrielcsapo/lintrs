@@ -969,7 +969,7 @@ export default [{
 );
 
 test(
-  "a native rule that needs types fails where disableTypeChecked leaves it none",
+  "a native rule runs without type checking only when its meta says it reads no types",
   { skip: skipNative },
   () => {
     const dir = temporaryDirectory("lintrs-native-untyped-");
@@ -1019,16 +1019,22 @@ export default [
       });
     };
 
-    const syntaxOnly = lintWith({ type: "suggestion", fixable: "code" });
+    const syntaxOnly = lintWith({
+      type: "suggestion",
+      fixable: "code",
+      docs: { requiresTypeChecking: false },
+    });
     assert.equal(syntaxOnly.status, 1, syntaxOnly.stderr);
     assert.equal(JSON.parse(syntaxOnly.stdout)[0].messages.length, 1);
 
-    const typed = lintWith({ docs: { requiresTypeChecking: true } });
-    assert.equal(typed.status, 2, typed.stdout);
-    assert.match(
-      typed.stderr,
-      /Native rule demo\/rename-value needs type information, but type checking is turned off for .*sample\.ts/u,
-    );
+    for (const meta of [{}, { docs: { requiresTypeChecking: true } }]) {
+      const typed = lintWith(meta);
+      assert.equal(typed.status, 2, typed.stdout);
+      assert.match(
+        typed.stderr,
+        /Native rule demo\/rename-value needs type information, but type checking is turned off for .*sample\.ts/u,
+      );
+    }
   },
 );
 
