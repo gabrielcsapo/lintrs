@@ -11,7 +11,7 @@ use std::ffi::CStr;
 #[cfg(feature = "in-process-node")]
 use std::ffi::{c_char, c_void};
 #[cfg(feature = "typed-native")]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 #[cfg(feature = "typed-native")]
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(feature = "typed-native")]
@@ -157,37 +157,58 @@ static PREPARED_RULE_SETS: OnceLock<Mutex<PreparedRuleSets>> = OnceLock::new();
 #[cfg(feature = "typed-native")]
 const KIND_COUNT: usize = Kind::Count as usize + 1;
 
+/// Contiguous listener lookup table indexed by `kind as usize`: rule indices
+/// whose `listens_to(kind)` is true, populated lazily once per
+/// `(PreparedRuleSet, Kind)` without per-kind heap allocations and shared
+/// across files and worker threads.
 #[cfg(feature = "typed-native")]
 struct ListenerTable {
-    /// Indexed by `kind as usize`: rule indices whose `listens_to(kind)` is
-    /// true, populated once per `(PreparedRuleSet, Kind)` and shared across
-    /// files and worker threads.
-    slots: [OnceLock<Box<[u32]>>; KIND_COUNT],
+    stride: usize,
+    arena: Box<[AtomicU32]>,
+    counts: [AtomicU32; KIND_COUNT],
 }
 
 #[cfg(feature = "typed-native")]
 impl ListenerTable {
-    fn new() -> Self {
+    fn new(stride: usize) -> Self {
+        let total = KIND_COUNT * stride;
+        let arena = (0..total)
+            .map(|_| AtomicU32::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
-            slots: std::array::from_fn(|_| OnceLock::new()),
+            stride,
+            arena,
+            counts: std::array::from_fn(|_| AtomicU32::new(u32::MAX)),
         }
     }
 
     #[inline]
-    fn get<'a>(&'a self, kind: Kind, rules: &[Box<dyn Rule>]) -> &'a [u32] {
+    fn get<'a>(&'a self, kind: Kind, rules: &[Box<dyn Rule>]) -> &'a [AtomicU32] {
         let k = kind as usize;
-        if k < KIND_COUNT {
-            self.slots[k].get_or_init(|| {
-                rules
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, rule)| rule.listens_to(kind).then_some(index as u32))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice()
-            })
-        } else {
-            &[]
+        if k >= KIND_COUNT || self.stride == 0 {
+            return &[];
         }
+        let base = k * self.stride;
+        let mut len = self.counts[k].load(Ordering::Acquire);
+        if len == u32::MAX {
+            len = self.populate(kind, k, base, rules);
+        }
+        &self.arena[base..base + len as usize]
+    }
+
+    #[cold]
+    fn populate(&self, kind: Kind, k: usize, base: usize, rules: &[Box<dyn Rule>]) -> u32 {
+        let mut count = 0usize;
+        for (index, rule) in rules.iter().enumerate() {
+            if rule.listens_to(kind) {
+                self.arena[base + count].store(index as u32, Ordering::Relaxed);
+                count += 1;
+            }
+        }
+        let count_u32 = count as u32;
+        self.counts[k].store(count_u32, Ordering::Release);
+        count_u32
     }
 }
 
@@ -293,10 +314,8 @@ unsafe fn prepare_rule_set(
             cache_key,
         });
     }
-    Ok(PreparedRuleSet {
-        rules,
-        listeners: ListenerTable::new(),
-    })
+    let listeners = ListenerTable::new(rules.len());
+    Ok(PreparedRuleSet { rules, listeners })
 }
 
 #[cfg(feature = "typed-native")]
@@ -339,8 +358,52 @@ unsafe fn execute_prepared(
     let mut diagnostics = Vec::new();
     let listeners = &prepared.listeners;
     let mut times = (PROFILERS.load(Ordering::Acquire) > 0).then(|| vec![(0.0, 0); rules.len()]);
+    fn visit_fast(
+        node: P<Node>,
+        rules: &[Box<dyn Rule>],
+        listeners: &ListenerTable,
+        call: &mut tsrs_api::native_rules::LintrsNativeCall<'_>,
+        prepared: &[PreparedRule],
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let active = listeners.get(node.kind(), rules);
+        for slot in active {
+            let index = slot.load(Ordering::Relaxed) as usize;
+            let entry = &prepared[index];
+            let mut context = RuleContext::new(
+                call.source_file,
+                call.program,
+                call.checker,
+                &entry.options,
+                &entry.id,
+                diagnostics,
+                &call.state,
+                &entry.cache_key,
+            );
+            rules[index].visit(node, &mut context);
+        }
+        node.for_each_child(&mut |child| {
+            visit_fast(child, rules, listeners, call, prepared, diagnostics);
+            false
+        });
+        for slot in active {
+            let index = slot.load(Ordering::Relaxed) as usize;
+            let entry = &prepared[index];
+            let mut context = RuleContext::new(
+                call.source_file,
+                call.program,
+                call.checker,
+                &entry.options,
+                &entry.id,
+                diagnostics,
+                &call.state,
+                &entry.cache_key,
+            );
+            rules[index].exit(node, &mut context);
+        }
+    }
     #[allow(clippy::too_many_arguments)]
-    fn visit(
+    fn visit_timed(
         node: P<Node>,
         rules: &[Box<dyn Rule>],
         listeners: &ListenerTable,
@@ -350,8 +413,8 @@ unsafe fn execute_prepared(
         times: &mut Option<Vec<(f64, u64)>>,
     ) {
         let active = listeners.get(node.kind(), rules);
-        for &raw_index in active {
-            let index = raw_index as usize;
+        for slot in active {
+            let index = slot.load(Ordering::Relaxed) as usize;
             let entry = &prepared[index];
             let mut context = RuleContext::new(
                 call.source_file,
@@ -366,11 +429,11 @@ unsafe fn execute_prepared(
             timed(times, index, || rules[index].visit(node, &mut context));
         }
         node.for_each_child(&mut |child| {
-            visit(child, rules, listeners, call, prepared, diagnostics, times);
+            visit_timed(child, rules, listeners, call, prepared, diagnostics, times);
             false
         });
-        for &raw_index in active {
-            let index = raw_index as usize;
+        for slot in active {
+            let index = slot.load(Ordering::Relaxed) as usize;
             let entry = &prepared[index];
             let mut context = RuleContext::new(
                 call.source_file,
@@ -399,18 +462,32 @@ unsafe fn execute_prepared(
         );
         timed(&mut times, index, || rule.initialize(&mut context));
     }
-    call.source_file.as_node().for_each_child(&mut |child| {
-        visit(
-            child,
-            &rules,
-            listeners,
-            call,
-            &prepared.rules,
-            &mut diagnostics,
-            &mut times,
-        );
-        false
-    });
+    if times.is_none() {
+        call.source_file.as_node().for_each_child(&mut |child| {
+            visit_fast(
+                child,
+                &rules,
+                listeners,
+                call,
+                &prepared.rules,
+                &mut diagnostics,
+            );
+            false
+        });
+    } else {
+        call.source_file.as_node().for_each_child(&mut |child| {
+            visit_timed(
+                child,
+                &rules,
+                listeners,
+                call,
+                &prepared.rules,
+                &mut diagnostics,
+                &mut times,
+            );
+            false
+        });
+    }
     if let Some(times) = times
         && let Ok(mut totals) = RULE_TIMES.lock()
     {
@@ -623,13 +700,20 @@ mod export_rules_tests {
                 queries: Rc::clone(&queries),
             }),
         ];
-        let table = super::ListenerTable::new();
-        assert_eq!(table.get(Kind::Identifier, &rules), &[0]);
-        assert_eq!(table.get(Kind::CallExpression, &rules), &[1]);
-        assert_eq!(table.get(Kind::BinaryExpression, &rules), &[] as &[u32]);
+        let table = super::ListenerTable::new(rules.len());
+        let values = |kind| {
+            table
+                .get(kind, &rules)
+                .iter()
+                .map(|slot| slot.load(std::sync::atomic::Ordering::Relaxed))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values(Kind::Identifier), vec![0]);
+        assert_eq!(values(Kind::CallExpression), vec![1]);
+        assert_eq!(values(Kind::BinaryExpression), Vec::<u32>::new());
         assert_eq!(queries.get(), 6);
-        assert_eq!(table.get(Kind::Identifier, &rules), &[0]);
-        assert_eq!(table.get(Kind::CallExpression, &rules), &[1]);
+        assert_eq!(values(Kind::Identifier), vec![0]);
+        assert_eq!(values(Kind::CallExpression), vec![1]);
         assert_eq!(queries.get(), 6);
     }
 }

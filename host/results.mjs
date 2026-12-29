@@ -137,10 +137,18 @@ export function parseFinalizedJson(json, hasIllFormedFix) {
   return hasIllFormedFix ? JSON.parse(json, reviveUtf16Fix) : JSON.parse(json);
 }
 
-export function createStreamingFinalizer(knownRules, keepSource = true) {
+export function createStreamingFinalizer(
+  knownRules,
+  keepSource = true,
+  dropClean = false,
+) {
   const binding = inProcessBinding();
   if (typeof binding?.createFinalizer !== "function") return undefined;
-  return binding.createFinalizer(JSON.stringify(knownRules), keepSource);
+  return binding.createFinalizer(
+    JSON.stringify(knownRules),
+    keepSource,
+    dropClean,
+  );
 }
 
 export function attachStreamingFinalizer(token) {
