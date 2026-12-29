@@ -108,24 +108,87 @@ function fetchCompactTypes(api, snapshot, project) {
  * whose project cannot be resolved, are not counted. Work-stealing threads
  * share these counts to release a project once none of its files are left.
  */
-export function countProjectFiles(files, configs, root) {
+const SYNTAX_ONLY_COMPILER_OPTIONS = Object.freeze({
+  allowJs: true,
+  jsx: 4,
+  module: 99,
+  noLib: true,
+  noResolve: true,
+  skipLibCheck: true,
+  target: 99,
+  types: [],
+});
+
+function createSyntaxOnlyNativeProject(file, nativeProjects) {
+  const name = `<syntax-only:${file}>`;
+  if (nativeProjects !== undefined && nativeProjects.has(name)) {
+    return nativeProjects.get(name);
+  }
+  const project = {
+    name,
+    transientSyntaxOnly: true,
+    fileNames: [file],
+    options: SYNTAX_ONLY_COMPILER_OPTIONS,
+  };
+  nativeProjects?.set(name, project);
+  return project;
+}
+
+function resolveDisabledNativeProject(file, rawOptions, root, nativeProjects) {
+  const disabledProjects =
+    rawOptions?.[Symbol.for("lintrs.disabledLintrsProjects")];
+  if (Array.isArray(disabledProjects)) {
+    try {
+      const project = projectForFile(
+        file,
+        { ...rawOptions, lintrsProjects: disabledProjects },
+        root,
+        nativeProjects,
+      );
+      if (project !== undefined) return project;
+    } catch {
+      // Fall through to syntax-only project when `disableTypeChecked` was
+      // applied to a file excluded from the explicit project list.
+    }
+  }
+  if (rawOptions?.[Symbol.for("lintrs.disabledTypeChecking")] === true) {
+    return createSyntaxOnlyNativeProject(file, nativeProjects);
+  }
+  return undefined;
+}
+
+export function countProjectFilesWithMap(
+  files,
+  configs,
+  root,
+  { nativeRules = false } = {},
+) {
   const counts = new Map();
+  const fileProjects = new Map();
   const nativeProjects = new Map();
   // A project-service project depends only on the file's directory.
   const byDirectory = new Map();
   for (const file of files) {
     const config = configs.getConfig(file);
-    if (!isTypedConfig(config)) continue;
-    const options = config.languageOptions.parserOptions;
+    const typed = isTypedConfig(config);
+    if (!typed && !(nativeRules && hasFallbackNativeProjects(config))) continue;
+    const rawOptions = config?.languageOptions?.parserOptions ?? {};
     const directoryKey =
-      options.projectService || options.project === true
+      typed && (rawOptions.projectService || rawOptions.project === true)
         ? dirname(file)
         : undefined;
     let key =
       directoryKey === undefined ? undefined : byDirectory.get(directoryKey);
     if (key === undefined) {
       try {
-        const project = projectForFile(file, options, root, nativeProjects);
+        const project = typed
+          ? projectForFile(file, rawOptions, root, nativeProjects)
+          : resolveDisabledNativeProject(
+              file,
+              rawOptions,
+              root,
+              nativeProjects,
+            );
         if (project === undefined) continue;
         key = projectName(project);
       } catch {
@@ -134,8 +197,13 @@ export function countProjectFiles(files, configs, root) {
       if (directoryKey !== undefined) byDirectory.set(directoryKey, key);
     }
     counts.set(key, (counts.get(key) ?? 0) + 1);
+    fileProjects.set(file, key);
   }
-  return counts;
+  return { counts, fileProjects };
+}
+
+export function countProjectFiles(files, configs, root, options) {
+  return countProjectFilesWithMap(files, configs, root, options).counts;
 }
 
 export function isTypedConfig(config) {
@@ -149,10 +217,10 @@ export function isTypedConfig(config) {
 }
 
 export function hasFallbackNativeProjects(config) {
-  return Array.isArray(
-    config?.languageOptions?.parserOptions?.[
-      Symbol.for("lintrs.disabledLintrsProjects")
-    ],
+  const options = config?.languageOptions?.parserOptions;
+  return (
+    Array.isArray(options?.[Symbol.for("lintrs.disabledLintrsProjects")]) ||
+    options?.[Symbol.for("lintrs.disabledTypeChecking")] === true
   );
 }
 
@@ -193,15 +261,9 @@ export async function createTypeServices({
     if (!nativeRules) return undefined;
     if (fallbackProjects.has(file)) return fallbackProjects.get(file);
     const options = config?.languageOptions?.parserOptions;
-    const disabledProjects =
-      options?.[Symbol.for("lintrs.disabledLintrsProjects")];
-    if (!Array.isArray(disabledProjects)) {
-      fallbackProjects.set(file, undefined);
-      return undefined;
-    }
-    const project = projectForFile(
+    const project = resolveDisabledNativeProject(
       file,
-      { ...options, lintrsProjects: disabledProjects },
+      options,
       root,
       nativeProjects,
     );
@@ -212,13 +274,14 @@ export async function createTypeServices({
   if (!dynamic) {
     for (const file of files) {
       const cfg = configs.getConfig(file);
-      resolveProject(file, cfg);
+      const primary = resolveProject(file, cfg);
       if (
+        primary === undefined &&
         nativeRules &&
-        !anyFallbackProjects &&
         hasFallbackNativeProjects(cfg)
       ) {
-        anyFallbackProjects = true;
+        if (resolveFallbackNativeProject(file, cfg) !== undefined)
+          anyFallbackProjects = true;
       }
     }
   }
@@ -373,9 +436,12 @@ export async function createTypeServices({
   const snapshots = new Map();
   const fileOverlays = new Map();
   const remaining = new Map();
-  for (const project of projects.values()) {
-    if (project !== undefined)
-      remaining.set(project, (remaining.get(project) ?? 0) + 1);
+  if (!dynamic) {
+    for (const file of files) {
+      const project = projects.get(file) ?? fallbackProjects.get(file);
+      if (project !== undefined)
+        remaining.set(project, (remaining.get(project) ?? 0) + 1);
+    }
   }
   const nativeRuns = [];
   const ensureEntry = projectPath => {
@@ -617,7 +683,7 @@ export async function createTypeServices({
     }
     overlay.snapshot.dispose();
   };
-  const disposeProject = project => {
+  const disposeProject = (project, releaseShared = false) => {
     const entry = snapshots.get(project);
     if (entry === undefined) return;
     const stats = entry.hasAdapter() ? entry.adapter.lazyStats() : undefined;
@@ -628,9 +694,12 @@ export async function createTypeServices({
       : undefined;
     if (symbols !== undefined)
       symbolStats.push({ path: projectName(project), ...symbols });
+    const sharedSnapshotId = (entry.base ?? entry.snapshot)?.id;
     const dispose = () => {
       entry.snapshot?.dispose();
       entry.base?.dispose();
+      if (releaseShared && sharedSnapshotId !== undefined)
+        api.client.session?.releaseSharedSnapshot?.(sharedSnapshotId);
     };
     if (profile === undefined) dispose();
     else profile.phase("Project release", dispose);
@@ -742,11 +811,32 @@ export async function createTypeServices({
       ),
     );
   };
-  services.finish = file => {
+  services.finish = (file, config) => {
     plans?.finishFile();
     disposeOverlay(file);
-    const project = projects.get(file);
-    if (dynamic) projects.delete(file);
+    let project;
+    if (dynamic) {
+      try {
+        project = projects.has(file)
+          ? projects.get(file)
+          : resolveProject(file, config);
+      } catch {
+        project = undefined;
+      }
+      if (project === undefined) {
+        try {
+          project = fallbackProjects.has(file)
+            ? fallbackProjects.get(file)
+            : resolveFallbackNativeProject(file, config);
+        } catch {
+          project = undefined;
+        }
+      }
+      projects.delete(file);
+      fallbackProjects.delete(file);
+    } else {
+      project = projects.get(file) ?? fallbackProjects.get(file);
+    }
     if (project === undefined) return;
     const finished = snapshots.get(project);
     const path = finished?.paths.get(file);
@@ -756,19 +846,24 @@ export async function createTypeServices({
       releaseSourceFile(api, finished.snapshot.id, finished.project.id, path);
     }
     if (dynamic) {
-      if (shared === undefined) return;
+      if (shared === undefined) {
+        if (project.transientSyntaxOnly === true) disposeProject(project, true);
+        return;
+      }
       // This file is done: release every project this thread holds that no
       // thread has files left in. A file whose project the counts do not
       // know leaves its project open until close().
       const slot = shared.slots.get(projectName(project));
       if (slot !== undefined) Atomics.sub(shared.remaining, slot, 1);
+      else if (project.transientSyntaxOnly === true)
+        disposeProject(project, true);
       for (const open of [...snapshots.keys()]) {
         const openSlot = shared.slots.get(projectName(open));
         if (
           openSlot !== undefined &&
           Atomics.load(shared.remaining, openSlot) <= 0
         )
-          disposeProject(open);
+          disposeProject(open, true);
       }
       return;
     }
@@ -851,7 +946,13 @@ export async function createTypeServices({
   };
   services.close = () => {
     for (const file of [...fileOverlays.keys()]) disposeOverlay(file);
-    for (const project of [...snapshots.keys()]) disposeProject(project);
+    for (const project of [...snapshots.keys()]) {
+      const openSlot = shared?.slots.get(projectName(project));
+      disposeProject(
+        project,
+        openSlot !== undefined && Atomics.load(shared.remaining, openSlot) <= 0,
+      );
+    }
     if (
       profile !== undefined &&
       typeof session?.nativeRuleTiming === "function"

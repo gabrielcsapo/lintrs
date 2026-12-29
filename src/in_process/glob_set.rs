@@ -172,3 +172,90 @@ pub(super) unsafe extern "C" fn scope_prune(env: Env, info: CallbackInfo) -> Val
         Ok(buffer)
     })
 }
+
+/// `orderFilesBySize(count, joinedPaths, projectIdsInt32ArrayOrUndefined)`
+/// -> `Buffer` of `2 * count` `i32` words (`[order..., sizes...]`).
+pub(super) unsafe extern "C" fn order_files_by_size(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let mut argc = 3;
+        let mut argv = [ptr::null_mut(); 3];
+        // SAFETY: `argv` holds 3 stack slots.
+        checked(unsafe {
+            super::napi_get_cb_info(
+                env,
+                info,
+                &mut argc,
+                argv.as_mut_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        })?;
+        if argc < 2 {
+            return Err("orderFilesBySize requires at least 2 arguments".to_owned());
+        }
+        let mut count_u32 = 0u32;
+        // SAFETY: `count_u32` is a live stack slot.
+        checked(unsafe { napi_get_value_uint32(env, argv[0], &mut count_u32) })?;
+        let count = count_u32 as usize;
+        let joined_paths = string(env, argv[1])?;
+
+        let mut project_ids_vec: Option<Vec<i32>> = None;
+        if argc >= 3 && !argv[2].is_null() {
+            let mut val_type = 0i32;
+            // SAFETY: `val_type` is a live stack slot; 0 is `napi_undefined`, 1 is `napi_null`.
+            checked(unsafe { super::clock_typeof(env, argv[2], &mut val_type) })?;
+            if val_type != 0 && val_type != 1 {
+                let (mut kind, mut length, mut data, mut ab, mut offset) =
+                    (0i32, 0usize, ptr::null_mut(), ptr::null_mut(), 0usize);
+                // SAFETY: All outputs are live stack slots; `napi_int32_array` is 5.
+                const NAPI_INT32_ARRAY: i32 = 5;
+                checked(unsafe {
+                    super::clock_typedarray_info(
+                        env,
+                        argv[2],
+                        &mut kind,
+                        &mut length,
+                        &mut data,
+                        &mut ab,
+                        &mut offset,
+                    )
+                })?;
+                if kind != NAPI_INT32_ARRAY {
+                    return Err("projectIds must be an Int32Array".to_owned());
+                }
+                let mut detached = true;
+                // SAFETY: `ab` is the ArrayBuffer returned by `napi_get_typedarray_info`.
+                checked(unsafe { super::clock_is_detached(env, ab, &mut detached) })?;
+                if detached {
+                    return Err("projectIds ArrayBuffer is detached".to_owned());
+                }
+                let slice = if length == 0 {
+                    &[][..]
+                } else {
+                    // SAFETY: Verified non-detached Int32Array of `length` i32 elements.
+                    unsafe { std::slice::from_raw_parts(data.cast::<i32>(), length) }
+                };
+                project_ids_vec = Some(slice.to_vec());
+            }
+        }
+
+        let words =
+            crate::glob_set::order_files_by_size(count, &joined_paths, project_ids_vec.as_deref())?;
+        let byte_len = words
+            .len()
+            .checked_mul(std::mem::size_of::<i32>())
+            .ok_or_else(|| "Ordered file buffer byte length overflow".to_owned())?;
+        let mut buffer = ptr::null_mut();
+        // SAFETY: `words.as_ptr()` is valid for `byte_len` bytes during the copy.
+        checked(unsafe {
+            super::napi_create_buffer_copy(
+                env,
+                byte_len,
+                words.as_ptr().cast(),
+                ptr::null_mut(),
+                &mut buffer,
+            )
+        })?;
+        Ok(buffer)
+    })
+}

@@ -231,3 +231,39 @@ test(
     assert.equal(parser.next(), null);
   },
 );
+
+test(
+  "releaseSharedSnapshot frees shared snapshots idempotently",
+  { skip: binding === undefined },
+  t => {
+    const directory = mkdtempSync(join(tmpdir(), "lintrs-release-shared-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const file = join(directory, "mod.ts");
+    writeFileSync(file, "export const n: number = 42;\n");
+
+    const owner = binding.createSession(directory);
+    t.after(() => owner.close());
+    const token = owner.share();
+    const attached = binding.attachSession(token);
+    t.after(() => attached.close());
+
+    const params = JSON.stringify({
+      createPrograms: [
+        { rootFiles: [file], compilerOptions: { strict: true, target: 9 } },
+      ],
+    });
+    const created = JSON.parse(attached.request("createSnapshot", params));
+    assert.equal(JSON.parse(owner.timing()).shared.snapshotCount, 1);
+
+    // First releaseSharedSnapshot frees the snapshot; repeated calls are no-ops.
+    attached.releaseSharedSnapshot(created.snapshot);
+    attached.releaseSharedSnapshot(created.snapshot);
+    owner.releaseSharedSnapshot(created.snapshot);
+    assert.equal(JSON.parse(owner.timing()).shared.snapshotCount, 0);
+
+    // Re-requesting after release creates a fresh usable snapshot.
+    const recreated = JSON.parse(attached.request("createSnapshot", params));
+    assert.notEqual(recreated.snapshot, created.snapshot);
+    assert.equal(JSON.parse(owner.timing()).shared.snapshotCount, 1);
+  },
+);

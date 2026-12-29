@@ -2134,7 +2134,7 @@ export async function runHost({
         entry.parseFailed === true ? (_, failure) => emit(failure) : emitLinted,
       );
     } finally {
-      services?.finish?.(filePath);
+      services?.finish?.(filePath, config);
     }
   };
   // LINTRS_TRACE: one span per file, with each rule's time on it and the
@@ -2189,7 +2189,7 @@ export async function runHost({
         emitLinted,
       );
     } finally {
-      services?.finish?.(filePath);
+      services?.finish?.(filePath, config);
       if (dynamic) fileConfigs.delete(filePath);
     }
   };
@@ -2315,7 +2315,7 @@ export async function runHost({
             emit(isFixing ? finalizeOne(config, failure) : failure);
             fileConfigs.delete(file);
             // Counted in its project's files left, so release it here too.
-            services?.finish?.(file);
+            services?.finish?.(file, config);
             continue;
           }
           const cached = cachedConfig(config);

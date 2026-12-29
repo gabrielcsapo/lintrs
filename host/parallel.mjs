@@ -22,6 +22,7 @@ import {
 } from "node:worker_threads";
 
 import { loadConfig, resolveRules } from "./config.mjs";
+import { inProcessBinding } from "./host-command.mjs";
 import {
   applyMatchedGroups,
   compactWorkerGroups,
@@ -53,12 +54,26 @@ export function hasTypedConfigs(configs) {
   return false;
 }
 
+function hasFallbackProjectConfigs(configs) {
+  const projectsSym = Symbol.for("lintrs.disabledLintrsProjects");
+  const disabledSym = Symbol.for("lintrs.disabledTypeChecking");
+  for (const config of configs) {
+    const po = config?.languageOptions?.parserOptions;
+    if (Array.isArray(po?.[projectsSym]) || po?.[disabledSym] === true)
+      return true;
+  }
+  return false;
+}
+
 // Begins loading the rule engine (and the tsrs SDK when any config entry uses
 // type information) in the background so module loading overlaps with file
 // discovery and inline-comment scanning instead of stalling when work starts.
 function warmRuntime(configs) {
   void import("./engine.mjs").catch(() => {});
-  if (process.env.LINTRS_BINARY !== undefined && hasTypedConfigs(configs)) {
+  if (
+    process.env.LINTRS_BINARY !== undefined &&
+    (hasTypedConfigs(configs) || hasFallbackProjectConfigs(configs))
+  ) {
     void import("./type-services/sdk.mjs")
       .then(({ loadSdk }) => loadSdk(process.cwd()))
       .catch(() => {});
@@ -455,13 +470,53 @@ export function seedSmallestFirst(files, sizes, count) {
   sizes.set(movedSizes, 0);
 }
 
-// Directory-preserving LPT scheduling: groups files by directory (so sibling
-// files stay together on the same type-checker lane and module-resolver
-// cache), orders directories by total byte size descending so heavy areas
-// start first, and files inside each by size descending, while dynamic chunk
-// claiming balances the tail.
-function orderBySizeDescending(files) {
-  const byDir = new Map();
+// Project- and directory-preserving LPT scheduling: when `fileProjects` maps
+// files to tsconfig projects, all subdirectories of the same project form one
+// contiguous scheduling unit so `tsrs` snapshots reach remaining === 0 and
+// release their arena memory immediately instead of staying live across the
+// entire run. Inside each unit, directories are ordered by total byte size
+// descending and files inside each directory by size descending.
+function orderBySizeDescending(files, fileProjects) {
+  if (files.length === 0) {
+    return { files: [], sizes: new Int32Array(0) };
+  }
+  const binding = inProcessBinding();
+  if (
+    typeof binding?.orderFilesBySize === "function" &&
+    files.every(file => !file.includes("\0"))
+  ) {
+    let projectIds;
+    if (fileProjects !== undefined && fileProjects.size > 0) {
+      projectIds = new Int32Array(files.length);
+      const idByKey = new Map();
+      for (let i = 0; i < files.length; i++) {
+        const key = fileProjects.get(files[i]);
+        if (key === undefined) {
+          projectIds[i] = -1;
+        } else {
+          let id = idByKey.get(key);
+          if (id === undefined) {
+            id = idByKey.size;
+            idByKey.set(key, id);
+          }
+          projectIds[i] = id;
+        }
+      }
+    }
+    const buf = binding.orderFilesBySize(
+      files.length,
+      files.join("\0"),
+      projectIds,
+    );
+    const words = new Int32Array(buf.buffer, buf.byteOffset, files.length * 2);
+    const ordered = new Array(files.length);
+    for (let i = 0; i < files.length; i++) {
+      ordered[i] = files[words[i]];
+    }
+    const sizes = words.slice(files.length);
+    return { files: ordered, sizes };
+  }
+  const units = new Map();
   for (let index = 0; index < files.length; index++) {
     const file = files[index];
     let size = 0;
@@ -471,29 +526,41 @@ function orderBySizeDescending(files) {
       // Unreadable files surface normally when parsed.
     }
     const dir = dirname(file);
-    let group = byDir.get(dir);
+    const projectKey = fileProjects?.get(file);
+    const unitKey = projectKey !== undefined ? `p:${projectKey}` : `d:${dir}`;
+    let unit = units.get(unitKey);
+    if (unit === undefined) {
+      unit = { dirs: new Map(), totalSize: 0, order: units.size };
+      units.set(unitKey, unit);
+    }
+    let group = unit.dirs.get(dir);
     if (group === undefined) {
-      group = { files: [], sizes: [], totalSize: 0, order: byDir.size };
-      byDir.set(dir, group);
+      group = { files: [], sizes: [], totalSize: 0, order: unit.dirs.size };
+      unit.dirs.set(dir, group);
     }
     group.files.push(file);
     group.sizes.push(size);
     group.totalSize += size;
+    unit.totalSize += size;
   }
-  const groups = [...byDir.values()];
-  groups.sort((a, b) => b.totalSize - a.totalSize || a.order - b.order);
+  const sortedUnits = [...units.values()];
+  sortedUnits.sort((a, b) => b.totalSize - a.totalSize || a.order - b.order);
   const ordered = new Array(files.length);
   const sizes = new Int32Array(files.length);
   let out = 0;
-  for (const group of groups) {
-    // Largest first inside a directory too (stable, so equal sizes keep
-    // their order): a large file claimed last would become the tail.
-    const order = group.files.map((_, i) => i);
-    order.sort((a, b) => group.sizes[b] - group.sizes[a]);
-    for (const i of order) {
-      ordered[out] = group.files[i];
-      sizes[out] = group.sizes[i];
-      out++;
+  for (const unit of sortedUnits) {
+    const groups = [...unit.dirs.values()];
+    groups.sort((a, b) => b.totalSize - a.totalSize || a.order - b.order);
+    for (const group of groups) {
+      // Largest first inside a directory too (stable, so equal sizes keep
+      // their order): a large file claimed last would become the tail.
+      const order = group.files.map((_, i) => i);
+      order.sort((a, b) => group.sizes[b] - group.sizes[a]);
+      for (const i of order) {
+        ordered[out] = group.files[i];
+        sizes[out] = group.sizes[i];
+        out++;
+      }
     }
   }
   return { files: ordered, sizes };
@@ -1167,11 +1234,12 @@ export async function lint({
     }
 
     const typed = hasTypedConfigs(configs);
+    const fallbackProjects = hasFallbackProjectConfigs(configs);
     // Emitting the tsrs SDK forks node, which Linux refuses (ENOMEM) once a
     // thread's parser holds its raw-transfer buffers. Emit it here, before
     // any thread is given files, so later loads (warmRuntime, type
     // services) find it emitted.
-    if (typed) {
+    if (typed || fallbackProjects) {
       const { ensureCompiledSdk, tsrsSdkRoot } =
         await import("./type-services/sdk.mjs");
       try {
@@ -1199,26 +1267,15 @@ export async function lint({
     Atomics.store(cursor, 2, scriptTotal);
     for (const item of running) item.setOnAbort(abortAll);
 
-    const { files: orderedScriptFiles, sizes: scriptSizes } =
-      orderBySizeDescending(scriptFiles);
-    if (governor !== undefined)
-      seedSmallestFirst(
-        orderedScriptFiles,
-        scriptSizes,
-        Math.min(scriptTotal, initialStarted),
-      );
-    let orderedFiles = orderedScriptFiles;
-    let sizes = scriptSizes;
-    if (graphqlInputFiles.length > 0) {
-      orderedFiles = [...orderedScriptFiles, ...graphqlInputFiles];
-      sizes = new Int32Array(orderedFiles.length);
-      sizes.set(scriptSizes, 0);
-    }
+    const allInputFiles =
+      graphqlInputFiles.length > 0
+        ? [...scriptFiles, ...graphqlInputFiles]
+        : scriptFiles;
     const inlineSources = noInlineConfig
       ? []
       : (profile?.phase("Inline configuration", () =>
-          scanInlineComments(orderedFiles, textOverrides),
-        ) ?? scanInlineComments(orderedFiles, textOverrides));
+          scanInlineComments(allInputFiles, textOverrides),
+        ) ?? scanInlineComments(allInputFiles, textOverrides));
     const mainSelectRule = ruleFilterFor({
       quiet,
       ruleFilter: loadedConfig.ruleFilter,
@@ -1232,10 +1289,56 @@ export async function lint({
     const scopedConfig =
       preScopedConfig ??
       (await (profile?.phaseAsync("Configuration scoping", () =>
-        scopeConfig(loadedConfig, orderedFiles),
-      ) ?? scopeConfig(loadedConfig, orderedFiles)));
+        scopeConfig(loadedConfig, allInputFiles),
+      ) ?? scopeConfig(loadedConfig, allInputFiles)));
     setLazySelectRule(scopedConfig.configs, mainSelectRule, mainInlineRuleIds);
-    prematchFiles(scopedConfig.configs, orderedFiles);
+    prematchFiles(scopedConfig.configs, allInputFiles);
+
+    // Resolve whether native rules or typed projects participate so script
+    // files can be grouped by tsconfig project before dispatching work,
+    // allowing shared `tsrs` snapshots to be released as soon as each
+    // project's contiguous file span completes.
+    const hasNativeRules = hasAnyNativeRules(
+      scopedConfig,
+      inlineSources,
+      mainSelectRule,
+    );
+    let sharedProjects;
+    let fileProjects;
+    if (typed || (hasNativeRules && fallbackProjects)) {
+      const { countProjectFilesWithMap } = await import("./type-services.mjs");
+      const resolved = countProjectFilesWithMap(
+        allInputFiles,
+        scopedConfig.configs,
+        loadedConfig.root,
+        { nativeRules: hasNativeRules },
+      );
+      const { counts } = resolved;
+      fileProjects =
+        resolved.fileProjects.size > 0 ? resolved.fileProjects : undefined;
+      const keys = [...counts.keys()];
+      const buffer = new SharedArrayBuffer(4 * Math.max(1, keys.length));
+      const remaining = new Int32Array(buffer);
+      for (let index = 0; index < keys.length; index++)
+        remaining[index] = counts.get(keys[index]);
+      sharedProjects = { keys, buffer };
+    }
+
+    const { files: orderedScriptFiles, sizes: scriptSizes } =
+      orderBySizeDescending(scriptFiles, fileProjects);
+    if (governor !== undefined)
+      seedSmallestFirst(
+        orderedScriptFiles,
+        scriptSizes,
+        Math.min(scriptTotal, initialStarted),
+      );
+    let orderedFiles = orderedScriptFiles;
+    let sizes = scriptSizes;
+    if (graphqlInputFiles.length > 0) {
+      orderedFiles = [...orderedScriptFiles, ...graphqlInputFiles];
+      sizes = new Int32Array(orderedFiles.length);
+      sizes.set(scriptSizes, 0);
+    }
 
     const rawPrematchedGroups = exportMatchedGroups(
       scopedConfig.configs,
@@ -1265,11 +1368,6 @@ export async function lint({
     // When native Rust rules are present, resolve/build enabled native
     // libraries on the main thread BEFORE any thread starts linting so cargo
     // never forks after a thread allocates raw-transfer buffers.
-    const hasNativeRules = hasAnyNativeRules(
-      scopedConfig,
-      inlineSources,
-      mainSelectRule,
-    );
     let resolvedNativeLibraries;
     if (hasNativeRules || requireNative) {
       const entries = [
@@ -1286,24 +1384,6 @@ export async function lint({
         );
     }
 
-    // Each thread opens the projects of the files it claims. Shared counts
-    // of every project's files left let a thread release a project once no
-    // thread has any of its files left, as single-thread runs do.
-    let sharedProjects;
-    if (typed) {
-      const { countProjectFiles } = await import("./type-services.mjs");
-      const counts = countProjectFiles(
-        orderedFiles,
-        scopedConfig.configs,
-        loadedConfig.root,
-      );
-      const keys = [...counts.keys()];
-      const buffer = new SharedArrayBuffer(4 * Math.max(1, keys.length));
-      const remaining = new Int32Array(buffer);
-      for (let index = 0; index < keys.length; index++)
-        remaining[index] = counts.get(keys[index]);
-      sharedProjects = { keys, buffer };
-    }
     for (const item of running)
       item.worker.postMessage({
         sharedProjects,

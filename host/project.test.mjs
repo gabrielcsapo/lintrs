@@ -128,3 +128,115 @@ test("provided programs preserve runtime compiler overrides, roots, and referenc
   assert.doesNotThrow(() => JSON.stringify(result));
   assert.equal(projectName(program), "/tsconfig.json");
 });
+
+test("countProjectFilesWithMap indexes large lintrsProjects lists and records fallback native projects", async () => {
+  const { countProjectFilesWithMap } = await import("./type-services.mjs");
+  const disabledSym = Symbol.for("lintrs.disabledLintrsProjects");
+  const projects = Array.from({ length: 200 }, (_, i) => ({
+    fileNames: [`/repo/pkg-${i}/a.ts`, `/repo/pkg-${i}/sub/b.ts`],
+    options: { configFilePath: `/repo/pkg-${i}/tsconfig.json` },
+  }));
+  const typedConfig = {
+    languageOptions: { parserOptions: { lintrsProjects: projects } },
+  };
+  const fallbackConfig = {
+    languageOptions: {
+      parserOptions: {
+        project: false,
+        projectService: false,
+        [disabledSym]: projects,
+      },
+    },
+  };
+  const fakeConfigs = {
+    getConfig(file) {
+      if (file.includes("pkg-199")) return fallbackConfig;
+      if (file.includes("untyped")) return { languageOptions: {} };
+      return typedConfig;
+    },
+  };
+  const files = [
+    "/repo/pkg-5/a.ts",
+    "/repo/pkg-5/sub/b.ts",
+    "/repo/pkg-199/a.ts",
+    "/repo/untyped/x.ts",
+  ];
+
+  const withoutNative = countProjectFilesWithMap(files, fakeConfigs, "/repo", {
+    nativeRules: false,
+  });
+  assert.equal(withoutNative.counts.get("/repo/pkg-5/tsconfig.json"), 2);
+  assert.equal(withoutNative.counts.has("/repo/pkg-199/tsconfig.json"), false);
+
+  const withNative = countProjectFilesWithMap(files, fakeConfigs, "/repo", {
+    nativeRules: true,
+  });
+  assert.equal(withNative.counts.get("/repo/pkg-5/tsconfig.json"), 2);
+  assert.equal(withNative.counts.get("/repo/pkg-199/tsconfig.json"), 1);
+  assert.equal(
+    withNative.fileProjects.get("/repo/pkg-199/a.ts"),
+    "/repo/pkg-199/tsconfig.json",
+  );
+  assert.equal(withNative.fileProjects.has("/repo/untyped/x.ts"), false);
+});
+
+test("disableTypeChecked on projectService configs synthesizes syntax-only fallback projects for native rules", async () => {
+  const { createRequire } = await import("node:module");
+  const eslintRequire = createRequire(
+    createRequire(import.meta.url).resolve("eslint"),
+  );
+  const { configArrayClass } = await import("./config-array.mjs");
+  const { countProjectFilesWithMap, hasFallbackNativeProjects } =
+    await import("./type-services.mjs");
+  const FastConfigArray = configArrayClass(eslintRequire);
+  const configs = new FastConfigArray(
+    [
+      {
+        files: ["**/*.ts"],
+        languageOptions: { parserOptions: { projectService: true } },
+      },
+      {
+        files: ["**/heavy-template.ts"],
+        languageOptions: {
+          parserOptions: {
+            program: null,
+            project: false,
+            projectService: false,
+          },
+        },
+      },
+      {
+        files: ["**/explicit-clear.ts"],
+        languageOptions: {
+          parserOptions: {
+            lintrsProjects: null,
+            project: false,
+            projectService: false,
+          },
+        },
+      },
+    ],
+    { basePath: "/repo" },
+  );
+  await configs.normalize();
+  const disabledCfg = configs.getConfig("/repo/src/heavy-template.ts");
+  assert.equal(hasFallbackNativeProjects(disabledCfg), true);
+  const clearedCfg = configs.getConfig("/repo/src/explicit-clear.ts");
+  assert.equal(hasFallbackNativeProjects(clearedCfg), false);
+
+  const mapped = countProjectFilesWithMap(
+    ["/repo/src/heavy-template.ts", "/repo/src/explicit-clear.ts"],
+    configs,
+    "/repo",
+    { nativeRules: true },
+  );
+  assert.equal(
+    mapped.fileProjects.get("/repo/src/heavy-template.ts"),
+    "<syntax-only:/repo/src/heavy-template.ts>",
+  );
+  assert.equal(
+    mapped.counts.get("<syntax-only:/repo/src/heavy-template.ts>"),
+    1,
+  );
+  assert.equal(mapped.fileProjects.has("/repo/src/explicit-clear.ts"), false);
+});

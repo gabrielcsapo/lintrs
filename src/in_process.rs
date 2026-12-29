@@ -40,6 +40,7 @@ const FINALIZER_TAG: TypeTag = TypeTag {
 // These declarations use the stable Node-API v8 C ABI; no generated headers or npm package is needed.
 unsafe extern "C" {
     fn napi_get_value_bool(env: Env, value: Value, result: *mut bool) -> i32;
+    fn napi_get_value_double(env: Env, value: Value, result: *mut f64) -> i32;
     fn napi_get_boolean(env: Env, value: bool, result: *mut Value) -> i32;
     fn napi_create_double(env: Env, value: f64, result: *mut Value) -> i32;
     fn napi_get_cb_info(
@@ -239,19 +240,23 @@ impl SingleFlightCache {
             .count())
     }
 
-    fn any_ready(&self, predicate: impl Fn(&str) -> bool) -> Result<bool, String> {
-        let guard = self.entries.read().map_err(|_| "Shared cache poisoned")?;
-        Ok(guard.values().any(|entry| match entry {
-            CacheEntry::Ready(value) => predicate(value),
-            CacheEntry::InFlight(_) => false,
-        }))
+    fn remove(&self, key: &str) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.remove(key);
+        }
     }
+}
+
+struct SnapshotCacheMeta {
+    key: String,
+    released: bool,
 }
 
 struct SharedSession {
     session: Arc<Session>,
     open: AtomicBool,
     snapshots: SingleFlightCache,
+    snapshot_ids: RwLock<HashMap<u64, SnapshotCacheMeta>>,
     config_cache: SingleFlightCache,
     /// The next attached session's checker lane (see `NativeSession::lane`).
     next_lane: std::sync::atomic::AtomicU32,
@@ -594,6 +599,7 @@ unsafe extern "C" fn create_session(env: Env, info: CallbackInfo) -> Value {
             session: Arc::clone(&session),
             open: AtomicBool::new(true),
             snapshots: SingleFlightCache::new(),
+            snapshot_ids: RwLock::new(HashMap::new()),
             config_cache: SingleFlightCache::new(),
             next_lane: std::sync::atomic::AtomicU32::new(1),
         });
@@ -625,6 +631,12 @@ fn wrap_session(env: Env, shared: Arc<SharedSession>, attached: bool) -> Result<
     // SAFETY: Node writes the new object handle to a live output slot.
     checked(unsafe { napi_create_object(env, &mut object) })?;
     method(env, object, c"request", request)?;
+    method(
+        env,
+        object,
+        c"releaseSharedSnapshot",
+        release_shared_snapshot,
+    )?;
     method(env, object, c"close", close)?;
     method(env, object, c"timing", timing)?;
     method(env, object, c"resetTiming", reset_timing)?;
@@ -745,7 +757,25 @@ fn shared_request(
             match crate::type_api::dispatch_in_process(session, method, params.as_bytes())
                 .map_err(|error| error.to_string())?
             {
-                tsrs_api::Response::Json(value) => Ok(value),
+                tsrs_api::Response::Json(value) => {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&value)
+                        && let Some(id) = parsed["snapshot"].as_u64()
+                    {
+                        state
+                            .shared
+                            .snapshot_ids
+                            .write()
+                            .map_err(|_| "Shared snapshot registry poisoned".to_owned())?
+                            .insert(
+                                id,
+                                SnapshotCacheMeta {
+                                    key: params.to_owned(),
+                                    released: false,
+                                },
+                            );
+                    }
+                    Ok(value)
+                }
                 tsrs_api::Response::Binary(_) => {
                     Err("Unexpected binary response for createSnapshot".to_owned())
                 }
@@ -785,25 +815,83 @@ fn shared_request(
     if state.attached && method == "release" {
         let released: serde_json::Value =
             serde_json::from_str(params).map_err(|error| error.to_string())?;
-        if let Some(id) = released["snapshot"].as_u64()
-            && state.owned_snapshots.borrow_mut().remove(&id)
-        {
+        let Some(id) = released["snapshot"].as_u64() else {
+            return Err("Unknown shared snapshot release".to_owned());
+        };
+        if state.owned_snapshots.borrow_mut().remove(&id) {
             return crate::type_api::dispatch_in_process(session, method, params.as_bytes())
                 .map_err(|error| error.to_string());
         }
-        let known = state.shared.snapshots.any_ready(|response| {
-            serde_json::from_str::<serde_json::Value>(response).is_ok_and(|value| {
-                value["snapshot"] == released["snapshot"] && !released["snapshot"].is_null()
-            })
-        })?;
+        let known = state
+            .shared
+            .snapshot_ids
+            .read()
+            .map_err(|_| "Shared snapshot registry poisoned".to_owned())?
+            .contains_key(&id);
         if !known {
             return Err("Unknown shared snapshot release".to_owned());
         }
-        // Attached SDK views release their JS objects; the owner retains the Rust snapshot until join.
+        // Individual worker SDK views release their JS objects here; once every
+        // thread finishes the project's files, `releaseSharedSnapshot` releases
+        // the underlying Rust snapshot.
         return Ok(tsrs_api::Response::Json(String::new()));
     }
     crate::type_api::dispatch_in_process(session, method, params.as_bytes())
         .map_err(|error| error.to_string())
+}
+
+/// Releases a shared `createSnapshot` entry once no worker has files left in
+/// its project. Idempotent across threads: the first caller removes the cache
+/// entry and dispatches `release` to `tsrs`; later callers no-op cleanly.
+unsafe extern "C" fn release_shared_snapshot(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let ([snapshot_arg], this) = arguments(env, info)?;
+        let mut raw_id = 0.0;
+        // SAFETY: Node writes into a live f64 slot; non-numbers return an error status.
+        checked(unsafe { napi_get_value_double(env, snapshot_arg, &mut raw_id) })?;
+        if !raw_id.is_finite() || raw_id < 0.0 || raw_id.fract() != 0.0 {
+            return Err("Invalid shared snapshot id".to_owned());
+        }
+        let id = raw_id as u64;
+        let pointer = session_pointer(env, this)?;
+        // SAFETY: Node roots the receiver for the entire callback.
+        let state = unsafe { &*pointer };
+        if !state.shared.open.load(Ordering::Acquire) {
+            return undefined(env);
+        }
+        let Some(session) = state.session.borrow().clone() else {
+            return undefined(env);
+        };
+        let key_to_remove = {
+            let mut ids = state
+                .shared
+                .snapshot_ids
+                .write()
+                .map_err(|_| "Shared snapshot registry poisoned".to_owned())?;
+            match ids.get_mut(&id) {
+                Some(meta) if !meta.released => {
+                    meta.released = true;
+                    Some(meta.key.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some(key) = key_to_remove {
+            state.shared.snapshots.remove(&key);
+            let payload = format!("{{\"snapshot\":{id}}}");
+            let start = Instant::now();
+            let result = tsrs_api::with_lintrs_checker_lane(state.lane, || {
+                crate::type_api::dispatch_in_process(&session, "release", payload.as_bytes())
+                    .map_err(|error| error.to_string())
+            });
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            state.requests.set(state.requests.get() + 1);
+            state.processing_ms.set(state.processing_ms.get() + elapsed);
+            publish_compute(env, state, elapsed);
+            result?;
+        }
+        undefined(env)
+    })
 }
 
 unsafe extern "C" fn request(env: Env, info: CallbackInfo) -> Value {
@@ -1259,6 +1347,12 @@ pub unsafe extern "C" fn lintrs_napi_register_module_v1(env: Env, exports: Value
         method(env, exports, c"rawTransferLayout", raw_parse::layout_json)?;
         method(env, exports, c"createRegexSet", glob_set::create)?;
         method(env, exports, c"scopePrune", glob_set::scope_prune)?;
+        method(
+            env,
+            exports,
+            c"orderFilesBySize",
+            glob_set::order_files_by_size,
+        )?;
         Ok(exports)
     })
 }

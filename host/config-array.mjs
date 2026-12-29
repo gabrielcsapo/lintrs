@@ -1095,6 +1095,15 @@ export function configArrayClass(eslintRequire) {
       const disabledLintrsProjects = Symbol.for(
         "lintrs.disabledLintrsProjects",
       );
+      const disabledTypeChecking = Symbol.for("lintrs.disabledTypeChecking");
+      const hadTypeChecking = po =>
+        Boolean(
+          po?.projectService ||
+          po?.project ||
+          po?.lintrsProjects ||
+          po?.programs ||
+          po?.[disabledTypeChecking] === true,
+        );
       this[ConfigArraySymbol.schema] = new ConfigArray([], {
         schema: {
           ...flatConfigSchema,
@@ -1108,23 +1117,34 @@ export function configArrayClass(eslintRequire) {
                     const firstPo = first?.parserOptions;
                     const secondPo = second?.parserOptions;
                     const inheritedFallback = firstPo?.[disabledLintrsProjects];
+                    const inheritedDisabled =
+                      firstPo?.[disabledTypeChecking] === true;
                     if (
                       secondPo === null ||
                       typeof secondPo !== "object" ||
                       merged?.parserOptions === undefined
                     ) {
-                      if (
+                      const carryProjects =
                         inheritedFallback !== undefined &&
                         merged?.parserOptions !== undefined &&
                         merged.parserOptions.lintrsProjects === undefined &&
                         merged.parserOptions[disabledLintrsProjects] ===
-                          undefined
-                      ) {
+                          undefined;
+                      const carryDisabled =
+                        inheritedDisabled &&
+                        merged?.parserOptions !== undefined &&
+                        !hadTypeChecking(merged.parserOptions);
+                      if (carryProjects || carryDisabled) {
                         return {
                           ...merged,
                           parserOptions: {
                             ...merged.parserOptions,
-                            [disabledLintrsProjects]: inheritedFallback,
+                            ...(carryProjects
+                              ? { [disabledLintrsProjects]: inheritedFallback }
+                              : {}),
+                            ...(carryDisabled
+                              ? { [disabledTypeChecking]: true }
+                              : {}),
                           },
                         };
                       }
@@ -1133,13 +1153,19 @@ export function configArrayClass(eslintRequire) {
                     const explicitClearProjects =
                       secondPo.lintrsProjects === null ||
                       secondPo.lintrsProjects === false;
+                    const reenabledTypeChecking = Boolean(
+                      secondPo.projectService ||
+                      secondPo.project ||
+                      secondPo.lintrsProjects ||
+                      secondPo.programs,
+                    );
                     let clearedProjects = explicitClearProjects;
                     let clearedPrograms =
                       secondPo.programs === null || secondPo.programs === false;
                     // Support `tseslint.configs.disableTypeChecked` (`{ program: null, project: false, projectService: false }`)
                     // clearing inherited `lintrsProjects` / `programs` from earlier typed configs,
-                    // while retaining `disabledLintrsProjects` (enumerable symbol so `{ ...parserOptions }`
-                    // inside ESLint's `normalizeLanguageOptions` preserves it) for syntax-only native Rust rules.
+                    // while retaining `disabledLintrsProjects` / `disabledTypeChecking` (enumerable symbols so `{ ...parserOptions }`
+                    // inside ESLint's `normalizeLanguageOptions` preserves them) for syntax-only native Rust rules.
                     const disablesTypeChecking =
                       secondPo.program === null ||
                       (secondPo.project === false &&
@@ -1149,14 +1175,20 @@ export function configArrayClass(eslintRequire) {
                       secondPo.lintrsProjects !== undefined
                         ? undefined
                         : inheritedFallback;
+                    let fallbackDisabled =
+                      explicitClearProjects || reenabledTypeChecking
+                        ? false
+                        : inheritedDisabled;
                     if (disablesTypeChecking && firstPo !== undefined) {
                       if (!("lintrsProjects" in secondPo)) {
                         clearedProjects = true;
-                        if (
-                          !explicitClearProjects &&
-                          Array.isArray(firstPo.lintrsProjects)
-                        ) {
-                          fallbackProjects = firstPo.lintrsProjects;
+                        if (!explicitClearProjects) {
+                          if (Array.isArray(firstPo.lintrsProjects)) {
+                            fallbackProjects = firstPo.lintrsProjects;
+                          }
+                          if (hadTypeChecking(firstPo)) {
+                            fallbackDisabled = true;
+                          }
                         }
                       }
                       if (!("programs" in secondPo)) clearedPrograms = true;
@@ -1166,11 +1198,16 @@ export function configArrayClass(eslintRequire) {
                         secondPo.lintrsProjects !== undefined) &&
                       merged.parserOptions[disabledLintrsProjects] !==
                         undefined;
+                    const dropInheritedDisabled =
+                      (explicitClearProjects || reenabledTypeChecking) &&
+                      merged.parserOptions[disabledTypeChecking] !== undefined;
                     if (
                       !clearedProjects &&
                       !clearedPrograms &&
                       fallbackProjects === undefined &&
-                      !dropInheritedFallback
+                      !fallbackDisabled &&
+                      !dropInheritedFallback &&
+                      !dropInheritedDisabled
                     )
                       return merged;
                     const nextPo = { ...merged.parserOptions };
@@ -1178,11 +1215,22 @@ export function configArrayClass(eslintRequire) {
                     if (clearedPrograms) delete nextPo.programs;
                     if (dropInheritedFallback)
                       delete nextPo[disabledLintrsProjects];
+                    if (dropInheritedDisabled)
+                      delete nextPo[disabledTypeChecking];
                     if (
                       fallbackProjects !== undefined &&
                       nextPo.lintrsProjects === undefined
                     ) {
                       nextPo[disabledLintrsProjects] = fallbackProjects;
+                    }
+                    if (
+                      fallbackDisabled &&
+                      !hadTypeChecking({
+                        ...nextPo,
+                        [disabledTypeChecking]: false,
+                      })
+                    ) {
+                      nextPo[disabledTypeChecking] = true;
                     }
                     return { ...merged, parserOptions: nextPo };
                   },

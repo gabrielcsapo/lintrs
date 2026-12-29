@@ -482,6 +482,156 @@ pub(crate) fn scope_prune(
     Ok(out)
 }
 
+fn posix_dirname(path: &str) -> &str {
+    if path.is_empty() {
+        return ".";
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/";
+    }
+    let Some(slash) = trimmed.rfind('/') else {
+        return ".";
+    };
+    let head = trimmed[..slash].trim_end_matches('/');
+    if head.is_empty() { "/" } else { head }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LptUnitKey<'a> {
+    Project(i32),
+    Dir(&'a str),
+}
+
+struct LptDirGroup {
+    files: Vec<(u32, i32)>,
+    total_size: u64,
+    order: usize,
+}
+
+struct LptUnit<'a> {
+    dirs: Vec<LptDirGroup>,
+    dir_lookup: HashMap<&'a str, usize>,
+    total_size: u64,
+    order: usize,
+}
+
+/// Computes file byte sizes in parallel and produces project- and directory-coherent
+/// LPT ordering (`out[0..count]` = original file indices, `out[count..2*count]` = sizes).
+pub(crate) fn order_files_by_size(
+    count: usize,
+    joined_paths: &str,
+    project_ids: Option<&[i32]>,
+) -> Result<Vec<i32>, String> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let paths: Vec<&str> = joined_paths.split('\0').collect();
+    if paths.len() != count {
+        return Err(format!(
+            "Expected {count} NUL-delimited paths, got {}",
+            paths.len()
+        ));
+    }
+    if let Some(ids) = project_ids
+        && ids.len() != count
+    {
+        return Err(format!("Expected {count} project IDs, got {}", ids.len()));
+    }
+
+    let raw_sizes: Vec<i32> = if count >= 32 {
+        paths
+            .par_iter()
+            .map(|&p| {
+                std::fs::metadata(p)
+                    .map(|m| m.len().min(i32::MAX as u64) as i32)
+                    .unwrap_or(0)
+            })
+            .collect()
+    } else {
+        paths
+            .iter()
+            .map(|&p| {
+                std::fs::metadata(p)
+                    .map(|m| m.len().min(i32::MAX as u64) as i32)
+                    .unwrap_or(0)
+            })
+            .collect()
+    };
+
+    let mut units: Vec<LptUnit<'_>> = Vec::new();
+    let mut unit_lookup: HashMap<LptUnitKey<'_>, usize> = HashMap::new();
+
+    for (idx, &path) in paths.iter().enumerate() {
+        let idx_u32 = u32::try_from(idx).map_err(|_| "Too many files to order".to_owned())?;
+        let size = raw_sizes[idx];
+        let dir = posix_dirname(path);
+        let pid = project_ids.map_or(-1, |ids| ids[idx]);
+        let unit_key = if pid >= 0 {
+            LptUnitKey::Project(pid)
+        } else {
+            LptUnitKey::Dir(dir)
+        };
+        let unit_idx = match unit_lookup.get(&unit_key) {
+            Some(&i) => i,
+            None => {
+                let i = units.len();
+                units.push(LptUnit {
+                    dirs: Vec::new(),
+                    dir_lookup: HashMap::new(),
+                    total_size: 0,
+                    order: i,
+                });
+                unit_lookup.insert(unit_key, i);
+                i
+            }
+        };
+        let unit = &mut units[unit_idx];
+        let dir_idx = match unit.dir_lookup.get(dir) {
+            Some(&i) => i,
+            None => {
+                let i = unit.dirs.len();
+                unit.dirs.push(LptDirGroup {
+                    files: Vec::new(),
+                    total_size: 0,
+                    order: i,
+                });
+                unit.dir_lookup.insert(dir, i);
+                i
+            }
+        };
+        let group = &mut unit.dirs[dir_idx];
+        group.files.push((idx_u32, size));
+        group.total_size += size as u64;
+        unit.total_size += size as u64;
+    }
+
+    units.sort_by(|a, b| {
+        b.total_size
+            .cmp(&a.total_size)
+            .then_with(|| a.order.cmp(&b.order))
+    });
+
+    let mut out = vec![0i32; count * 2];
+    let mut pos = 0usize;
+    for unit in &mut units {
+        unit.dirs.sort_by(|a, b| {
+            b.total_size
+                .cmp(&a.total_size)
+                .then_with(|| a.order.cmp(&b.order))
+        });
+        for group in &mut unit.dirs {
+            group.files.sort_by_key(|a| std::cmp::Reverse(a.1));
+            for &(orig_idx, size) in &group.files {
+                out[pos] = orig_idx as i32;
+                out[count + pos] = size;
+                pos += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::GlobRegexSet;
@@ -576,5 +726,39 @@ mod tests {
         assert_eq!(&out[..3], &[1, 0, 1]);
         // Queries: disjoint alpha+test -> 0, b*/*.spec.* -> 1, single UTF-16 ? on 😀 -> 0, ?? on 😀 -> 1, missing prefix -> 0
         assert_eq!(&out[3..], &[0, 1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn order_files_by_size_groups_by_project_and_directory_lpt() {
+        assert_eq!(super::posix_dirname(""), ".");
+        assert_eq!(super::posix_dirname("/"), "/");
+        assert_eq!(super::posix_dirname("/a.ts"), "/");
+        assert_eq!(super::posix_dirname("/a/b/c.ts"), "/a/b");
+        assert_eq!(super::posix_dirname("rel.ts"), ".");
+
+        let tmp = std::env::temp_dir().join(format!("lintrs-order-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("p1/small")).unwrap();
+        std::fs::create_dir_all(tmp.join("p1/big")).unwrap();
+        std::fs::create_dir_all(tmp.join("p2/mid")).unwrap();
+
+        let f0 = tmp.join("p1/small/a.ts");
+        let f1 = tmp.join("p2/mid/b.ts");
+        let f2 = tmp.join("p1/big/c.ts");
+        std::fs::write(&f0, vec![b'x'; 10]).unwrap();
+        std::fs::write(&f1, vec![b'x'; 50]).unwrap();
+        std::fs::write(&f2, vec![b'x'; 100]).unwrap();
+
+        let strs = [
+            f0.to_str().unwrap(),
+            f1.to_str().unwrap(),
+            f2.to_str().unwrap(),
+        ];
+        // Project 0 owns f0 (10B) + f2 (100B) = 110B > Project 1 owning f1 (50B).
+        // Inside Project 0, p1/big (100B) comes before p1/small (10B).
+        let out = super::order_files_by_size(3, &strs.join("\0"), Some(&[0, 1, 0])).unwrap();
+        assert_eq!(&out[..3], &[2, 0, 1]);
+        assert_eq!(&out[3..], &[100, 10, 50]);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
