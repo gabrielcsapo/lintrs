@@ -1363,6 +1363,7 @@ export async function lint({
         keepSource,
         keptIndices: workerKeptIndices,
         prematchedGroups: workerPrematchedGroups,
+        configCount: loadedConfig.configs.length,
       });
 
     // When native Rust rules are present, resolve/build enabled native
@@ -1535,18 +1536,23 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
           ? new Set(collectInlineRuleIds(inlineSources))
           : undefined;
       setLazySelectRule(loaded.configs, workerSelectRule, workerInlineRuleIds);
-      const scopedConfig =
-        work.prematchedGroups !== undefined && work.keptIndices !== undefined
-          ? await scopeConfigByIndices(loaded, work.keptIndices)
-          : await (profile?.phaseAsync("Configuration scoping", () =>
-              scopeConfig(loaded, files),
-            ) ?? scopeConfig(loaded, files));
+      // The indices are into the main thread's config array; a config that
+      // evaluates to another length in this thread matches its own files.
+      const sharesMatches =
+        work.prematchedGroups !== undefined &&
+        work.keptIndices !== undefined &&
+        work.configCount === loaded.configs.length;
+      const scopedConfig = sharesMatches
+        ? await scopeConfigByIndices(loaded, work.keptIndices)
+        : await (profile?.phaseAsync("Configuration scoping", () =>
+            scopeConfig(loaded, files),
+          ) ?? scopeConfig(loaded, files));
       setLazySelectRule(
         scopedConfig.configs,
         workerSelectRule,
         workerInlineRuleIds,
       );
-      if (work.prematchedGroups !== undefined) {
+      if (sharesMatches) {
         applyMatchedGroups(scopedConfig.configs, files, work.prematchedGroups);
       }
       // Warm this worker's guaranteed seed file config (loading active rule

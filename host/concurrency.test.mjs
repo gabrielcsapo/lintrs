@@ -900,3 +900,30 @@ export default [
     }
   },
 );
+
+test("a worker whose config evaluates to other entries matches its own files", t => {
+  const dir = temporaryDirectory("lintrs-worker-config-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(
+    join(dir, "eslint.config.mjs"),
+    `import {isMainThread} from 'node:worker_threads';
+export default [
+  ...(isMainThread ? [] : [{files: ['**/*.none'], rules: {}}]),
+  {files: ['**/*.js'], rules: {'no-debugger': 'error'}},
+];\n`,
+  );
+  mkdirSync(join(dir, "src"));
+  for (let i = 0; i < 120; i++)
+    writeFileSync(join(dir, "src", `f${i}.js`), "debugger;\n");
+  const result = spawnSync(
+    binary,
+    ["-f", "json", "--concurrency", "3", "src"],
+    { cwd: dir, encoding: "utf8", maxBuffer: 1 << 26 },
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(
+    JSON.parse(result.stdout).map(file => file.messages.length),
+    Array(120).fill(1),
+  );
+});

@@ -174,6 +174,12 @@ function fastClonePlain(val) {
   return out;
 }
 
+// Rule modules outlive a config (an editor reloads one many times), so the
+// merged arrays keying their validated settings must not be kept alive here.
+function settingCache(bucket, setting) {
+  return typeof setting === "object" ? bucket.byArray : bucket.bySeverity;
+}
+
 function cloneCachedRuleConfig(entry) {
   if (entry.fast) {
     return entry.template.length === 1
@@ -1451,7 +1457,7 @@ export function configArrayClass(eslintRequire) {
                 bucket.schema === rule.meta?.schema &&
                 bucket.defaultOptions === rule.meta?.defaultOptions
               ) {
-                const hit = bucket.bySetting.get(rawSetting);
+                const hit = settingCache(bucket, rawSetting).get(rawSetting);
                 if (hit !== undefined) {
                   extraRules ??= Object.create(null);
                   extraRules[ruleId] = cloneCachedRuleConfig(hit);
@@ -1489,10 +1495,15 @@ export function configArrayClass(eslintRequire) {
               bucket.schema !== schema ||
               bucket.defaultOptions !== defaultOptions
             ) {
-              bucket = { schema, defaultOptions, bySetting: new Map() };
+              bucket = {
+                schema,
+                defaultOptions,
+                bySeverity: new Map(),
+                byArray: new WeakMap(),
+              };
               validatedRuleConfigs.set(rule, bucket);
             }
-            bucket.bySetting.set(rawSetting, entry);
+            settingCache(bucket, rawSetting).set(rawSetting, entry);
             validatedRuleCount++;
           }
         }
