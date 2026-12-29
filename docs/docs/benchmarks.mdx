@@ -1,17 +1,18 @@
 ---
-description: Measured wall time, peak memory and diagnostic parity for lintrs and ESLint on date-fns and on n8n's server package, with lintrs's JS and native rules, and oxlint where it runs the same rules.
+description: Measured wall time, peak memory and diagnostic parity for lintrs, ESLint and oxlint on date-fns, a 61,000-file monorepo and n8n's server package, and lintrs's speed by release.
 ---
 
 # Benchmarks
 
-Two suites on date-fns, and two on a large real-world project: n8n's server
-package. By default lintrs runs your configuration's rules as they are, in
-JavaScript: those rows are **lintrs (JS rules)**. Where a suite has a native
-version of a rule, **lintrs (native …)** shows what moving it to Rust saves.
-oxlint appears where it runs the same rule code as ESLint and lintrs: n8n's
-JS-plugin rules, and a custom typed rule. Numbers come from
-`docs/bench/results.json`, produced by `npm run bench` (harness in `bench/`)
-with lintrs 0.6.0.
+Two suites on date-fns, three on a generated monorepo of up to 61,000 files,
+and two on a large real-world project: n8n's server package. By default lintrs
+runs your configuration's rules as they are, in JavaScript: those rows are
+**lintrs (JS rules)**. Where a suite has a native version of a rule,
+**lintrs (native …)** shows what moving it to Rust saves. oxlint appears where
+its findings can be compared one to one with ESLint's. Numbers come from
+`docs/bench/results.json`, produced by the harness in `bench/`. Each suite
+names the lintrs commit it measured: `3071fd0` is unreleased, and `3f06867` is
+0.6.0. [By release](#by-release) compares lintrs with its own past versions.
 
 import Benchmarks, { BenchmarkMethodology } from "../components/Benchmarks";
 import MemoryTimeline from "../components/MemoryTimeline";
@@ -35,6 +36,29 @@ import MemoryTimeline from "../components/MemoryTimeline";
   inference (date-fns `ResultDate extends Date = DateType` infers a union),
   not a rule bug.
 
+- **The large monorepo, syntax rules**: 1,000 tsconfig projects, with a config
+  entry for each, and 13 rules whose findings match one to one in all three
+  tools. Running the same JavaScript rules, lintrs is 8.3× faster than ESLint
+  and 3.6× faster than oxlint's JS plugins. That is with
+  `--concurrency auto`, which takes 3.0 GB; on its default single thread
+  lintrs takes 19 s and 0.5 GB, still ahead of both. oxlint's own Rust
+  versions of these rules are faster than any of them, at 1.4 s: if they
+  cover what you need, they are the quickest option.
+- **What the config costs ESLint there**: matching every file against an entry
+  per project is part of ESLint's 53 s. With the same rules in a single entry,
+  ESLint takes about 35 s in a separate check (single runs), so rules alone
+  account for less of the lead.
+- **Typed rules on 100 projects**: lintrs is 13× faster than ESLint with
+  `--concurrency auto` and 4.4× faster on one thread, with identical
+  diagnostics and a third of the memory or less. ESLint runs on one thread
+  here: each of its threads would load the projects again.
+- **Typed rules on 1,000 projects**: ESLint cannot finish. It keeps every
+  TypeScript project it opens, about 110 MB each here, and runs out of memory
+  with a 16 GB heap. lintrs finishes in 18 s. oxlint, running its own
+  versions of the rules with a type checker written in Go, is faster at 13 s
+  and uses twice the memory.
+- **oxlint's messages** in these suites are worded differently from ESLint's.
+  Its rules, files and positions are the same.
 - **A large project, n8n's server package**: lintrs (JS rules), with n8n's
   own config and its
   4,551 files, lintrs takes 68% less wall time (over 3× faster) and nearly
@@ -67,13 +91,44 @@ import MemoryTimeline from "../components/MemoryTimeline";
   plugins get no type information (`parserServices` is an empty object), so
   a rule that asks a type checker fails on every file. Running your own typed
   JavaScript rules unchanged is what lintrs is for.
-- **Why oxlint is not in the typed-config suites**: given those
-  configurations, oxlint runs its own rewrites of typescript-eslint's rules
+- **Why oxlint is not in the date-fns and n8n typed-config suites**: given
+  those configurations, oxlint runs its own rewrites of typescript-eslint's rules
   (Rust, with typed rules in a separate Go process) instead of the rules the
   configuration names, so its findings are a different linter's. On date-fns
   it misses or moves 416 of ESLint's 581 findings; on n8n it misses 403 of
   3,144 and reports 5,146 more. A timing beside those would compare
-  different work.
+  different work. The generated monorepo's rules were chosen because
+  oxlint's versions report exactly ESLint's findings on it.
+
+## By release
+
+The same runs of the large monorepo with the first release of each minor
+version from npm, and with this build. Every version reports the same
+findings.
+
+<Benchmarks history />
+
+0.3.0 was slower than 0.2.0 on this run, and 0.4.0 to 0.6.0 were back level
+with it. The step in this build comes from matching files to config entries
+and scoping each thread's config in Rust, and from compacting what each thread
+is sent.
+
+Typed rules changed more. These are single runs on all 1,000 projects with
+`--concurrency auto`, measured apart from the harness, so read them as rough
+figures:
+
+| Version    | Wall  | Peak RSS |
+| ---------- | ----- | -------- |
+| 0.2.0      | 36 s  | 13.9 GB  |
+| 0.3.0      | 165 s | 13.3 GB  |
+| 0.4.0      | 63 s  | 14.1 GB  |
+| 0.5.0      | 73 s  | 13.9 GB  |
+| 0.6.0      | 75 s  | 13.5 GB  |
+| This build | 19 s  | 5.6 GB   |
+
+This build releases each finished project's checker state and gives the
+largest projects to threads first. Before it, every project stayed in memory
+until the run ended.
 
 ## Native rules and memory
 
@@ -253,8 +308,12 @@ suite's run count (default 3); the JS-plugin suite uses `RUNS`.
 `node bench/large-repo.mjs` generates a synthetic monorepo in
 `bench/.work/large-repo` (1,000 tsconfig projects, 61,000 TypeScript files and
 2,000 GraphQL operations by default) for what only shows at scale. `--projects`,
-`--files` and `--graphql` change its size. It is not part of the published
-suites.
+`--files` and `--graphql` change its size. `node bench/setup.mjs --large`
+generates it at both sizes the suites use and installs the past releases;
+then run, for example, `node bench/run.mjs --suite large-repo --suite
+large-repo-typed --suite large-repo-typed-full --suite large-repo-history`.
+`--suite large-repo-typed-history` measures the typed rules by release, which
+needs about 14 GB of free memory. `RUNS_LARGE` sets the run count here too.
 
 The harness runs on macOS (BSD `/usr/bin/time -l`) and Linux (GNU
 `/usr/bin/time`). Run `npm ci`, `cargo fetch --locked`, and
@@ -286,8 +345,9 @@ time. For ESLint and lintrs, `bench/memory-sampler.cjs` also records the peak
 JavaScript heap of the process's main thread, where their rules run.
 Compare the same machine and dependency versions before and after a change.
 
-oxlint is compared only where it runs the same rule code as ESLint and
-lintrs. `bench/setup.mjs` installs a pinned oxlint and `@oxlint/migrate`
+oxlint is compared where it runs the same rule code as ESLint and lintrs, and
+on the generated monorepo also with its own versions of the rules, which
+report the same findings there. For n8n, `bench/setup.mjs` installs a pinned oxlint and `@oxlint/migrate`
 (versions in the results file), converts n8n's config with `@oxlint/migrate`,
 and keeps the rules oxlint runs as JS plugins, pointing each plugin at the
 file n8n's config loads (`.oxlintrc.js-plugins.json`);

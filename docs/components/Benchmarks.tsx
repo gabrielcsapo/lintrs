@@ -230,6 +230,11 @@ function SuiteSection({ suite }: { suite: Suite }) {
         </li>
         {baseline && <li>baseline: {baseline.name}</li>}
         {suite.runs !== undefined && <li>{suite.runs} timed runs</li>}
+        {suite.lintrs !== undefined && (
+          <li>
+            lintrs <code>{suite.lintrs}</code>
+          </li>
+        )}
       </ul>
       <div className="lintrs-bench-card">
         <p className="lintrs-bench-metric">

@@ -47,6 +47,8 @@ export interface Suite {
   config: string;
   /** Compares lintrs releases with each other rather than with other tools. */
   history?: boolean;
+  /** The lintrs commit measured; older results have only the top-level one. */
+  lintrs?: string;
   /** The project linted; older results have only the top-level target. */
   target?: Target;
   /** Timed runs per scenario, when a suite differs from the top-level count. */

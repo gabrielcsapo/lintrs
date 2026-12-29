@@ -378,6 +378,8 @@ function runSuite(suite) {
     ...(suite.history === true ? { history: true } : {}),
     description: suite.description,
     config: suite.config,
+    // --suite keeps other suites' results, which can be from another build.
+    lintrs: lintrsVersion(),
     target: suite.target?.() ?? dateFns(),
     runs: suiteRuns,
     ...(suite.versions === undefined ? {} : { versions: suite.versions() }),
@@ -766,6 +768,9 @@ const sources = [
   "Cargo.toml",
   "Cargo.lock",
 ];
+// The last commit that changed what runs, not the harness or the docs.
+const lintrsVersion = () =>
+  `${git(repo, "log", "-1", "--format=%h", "--", ...sources)}${git(repo, "status", "--porcelain", "--", ...sources) ? "+working-tree" : ""}`;
 const dateFns = () => ({
   repo: "https://github.com/date-fns/date-fns",
   ref: "v4.1.0",
@@ -783,8 +788,7 @@ const out = {
     node: execFileSync(join(node24, "node"), ["-v"], {
       encoding: "utf8",
     }).trim(),
-    // The last commit that changed what runs, not the harness or the docs.
-    lintrs: `${git(repo, "log", "-1", "--format=%h", "--", ...sources)}${git(repo, "status", "--porcelain", "--", ...sources) ? "+working-tree" : ""}`,
+    lintrs: lintrsVersion(),
     eslint: pkg("eslint"),
     "typescript-eslint": pkg("typescript-eslint"),
     typescript: pkg("typescript"),
