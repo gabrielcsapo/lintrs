@@ -716,3 +716,143 @@ test("prematchFiles matches `?` against UTF-16 units as minimatch does", async (
     );
   }
 });
+
+test("compactWorkerGroups narrows keptIndices to matched entries and remaps groups", async () => {
+  const {
+    applyMatchedGroups,
+    compactWorkerGroups,
+    exportMatchedGroups,
+    prematchFiles,
+  } = await import("./config-array.mjs");
+  const { scopeConfigByIndices } = await import("./config-scope.mjs");
+  const loaded = {
+    root,
+    configs: await configs(OptimizedConfigArray, [
+      { files: ["**/*.ts"], rules: { "no-debugger": "error" } },
+      { files: ["unused-a/**/*.ts"], settings: { unusedA: true } },
+      { files: ["pkg-1/**/*.ts"], settings: { pkg: 1 } },
+      { files: ["unused-b/**/*.ts"], settings: { unusedB: true } },
+      { files: ["pkg-2/**/*.ts"], settings: { pkg: 2 } },
+    ]),
+  };
+  const targets = [file("pkg-1/a.ts"), file("pkg-2/b.ts"), file("notes.md")];
+  const scoped = await scopeConfig(loaded, targets);
+  prematchFiles(scoped.configs, targets);
+  for (const target of targets) {
+    scoped.configs.getConfigStatus(target);
+  }
+  const snapshot = exportMatchedGroups(scoped.configs, targets);
+  const compacted = compactWorkerGroups(scoped.scopedIndices, snapshot);
+  assert.ok(compacted.keptIndices.length < loaded.configs.length);
+  assert.equal(
+    compacted.prematchedGroups.configLength,
+    compacted.keptIndices.length,
+  );
+
+  const workerLoaded = await scopeConfigByIndices(
+    loaded,
+    compacted.keptIndices,
+  );
+  applyMatchedGroups(workerLoaded.configs, targets, compacted.prematchedGroups);
+  for (const target of targets) {
+    assert.deepEqual(
+      workerLoaded.configs.getConfigWithStatus(target),
+      scoped.configs.getConfigWithStatus(target),
+      target,
+    );
+  }
+
+  // Unknown match status (-4) preserves uncompacted indices safely.
+  const originalIndices = new Int32Array([10, 20, 30, 40, 50]);
+  const partialSnapshot = {
+    configLength: 5,
+    groups: [[0, 2]],
+    groupByFile: new Int32Array([0, -4]),
+  };
+  const fallback = compactWorkerGroups(originalIndices, partialSnapshot);
+  assert.deepEqual([...fallback.keptIndices], [10, 20, 30, 40, 50]);
+  assert.equal(fallback.prematchedGroups, partialSnapshot);
+});
+
+test("cross-config rule memoization and fast rules.merge preserve AJV defaults, key order, and unknown off rules", async () => {
+  const { enableLazyOffRules } = await import("./config-array.mjs");
+  const plugin = {
+    rules: {
+      withAjvDefaults: {
+        meta: {
+          schema: [
+            {
+              type: "object",
+              properties: {
+                mode: { type: "string", default: "strict" },
+                tags: { type: "array", default: ["base"] },
+              },
+              additionalProperties: false,
+            },
+          ],
+          defaultOptions: [{ tags: ["default-tag"] }],
+        },
+        create: () => ({}),
+      },
+      plain: {
+        meta: { schema: [] },
+        create: () => ({}),
+      },
+    },
+  };
+
+  const entries = [
+    {
+      files: ["**/*.ts"],
+      plugins: { custom: plugin },
+      rules: {
+        "custom/withAjvDefaults": ["error", {}],
+        "custom/plain": "warn",
+        "no-debugger": "error",
+        "uninstalled-plugin/some-rule": "off",
+      },
+    },
+    {
+      files: ["pkg-a/**/*.ts"],
+      settings: { pkg: "a" },
+      rules: { "no-console": ["error", { allow: ["warn"] }] },
+    },
+    {
+      files: ["pkg-b/**/*.ts"],
+      settings: { pkg: "b" },
+      rules: { "no-console": ["warn", { allow: ["error"] }] },
+    },
+    {
+      files: ["**/*.ts"],
+      rules: {
+        "custom/plain": "error",
+        "another-missing/rule": 0,
+      },
+    },
+  ];
+
+  const fast = enableLazyOffRules(await configs(OptimizedConfigArray, entries));
+  const upstream = await configs(FlatConfigArray, entries);
+  const fileA = file("pkg-a/index.ts");
+  const fileB = file("pkg-b/index.ts");
+
+  const fastA = fast.getConfig(fileA);
+  const fastB = fast.getConfig(fileB);
+  const upA = upstream.getConfig(fileA);
+  const upB = upstream.getConfig(fileB);
+
+  assert.deepEqual(fastA.rules, upA.rules);
+  assert.deepEqual(fastB.rules, upB.rules);
+  assert.deepEqual(Object.keys(fastA.rules), Object.keys(upA.rules));
+  assert.deepEqual(Object.keys(fastB.rules), Object.keys(upB.rules));
+
+  // Mutating finalized options on pkg-a must never bleed into cached templates or pkg-b.
+  fastA.rules["custom/withAjvDefaults"][1].tags.push("mutated");
+  fastA.rules["custom/withAjvDefaults"][1].mode = "mutated";
+  const fastC = fast.getConfig(file("root.ts"));
+  assert.deepEqual(fastC.rules, upstream.getConfig(file("root.ts")).rules);
+  assert.deepEqual(fastB.rules["custom/withAjvDefaults"], [
+    2,
+    { mode: "strict", tags: ["default-tag"] },
+  ]);
+});

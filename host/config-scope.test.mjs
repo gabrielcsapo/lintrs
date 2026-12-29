@@ -542,3 +542,43 @@ test("scopeConfig prunes impossible AND-groups containing function matchers and 
   assert.equal(cfgSyntax.settings?.primaryOnly, undefined);
   assert.equal(cfgSyntax.settings?.secondPrimaryEntry, undefined);
 });
+
+test("inverted segment index prunes disjoint segment combinations while keeping multi-wildcard matches", async () => {
+  const root = resolve("/tmp/scoped-config");
+  const { configArrayClass } = await import("./config-array.mjs");
+  const FastConfigArray = configArrayClass(eslintRequire);
+  const files = [
+    resolve(root, "packages/alpha/src/handler.ts"),
+    resolve(root, "packages/beta/test/helper.spec.ts"),
+    resolve(root, "apps/web/components/Button.stories.tsx"),
+  ];
+  const entries = [
+    // Both "alpha" and "test" exist in the repo, on different files -> must prune!
+    { files: ["**/alpha/**/test/*.ts"], settings: { disjointLiterals: true } },
+    // Multi-wildcard where both match on beta/test/helper.spec.ts -> must keep!
+    { files: ["**/b*/*.spec.*"], settings: { multiWildcardMatch: true } },
+    // Multi-wildcard where each matches a different file -> must prune!
+    {
+      files: ["**/alpha*/*.stories.*"],
+      settings: { multiWildcardDisjoint: true },
+    },
+  ];
+  const configs = new FastConfigArray(entries, { basePath: root });
+  await configs.normalize();
+  const scoped = await scopeConfig({ configs, root }, files);
+  assert.equal(
+    scoped.configs.some(c => c.settings?.disjointLiterals),
+    false,
+  );
+  assert.equal(
+    scoped.configs.some(c => c.settings?.multiWildcardDisjoint),
+    false,
+  );
+  assert.equal(
+    scoped.configs.some(c => c.settings?.multiWildcardMatch),
+    true,
+  );
+  for (const f of files) {
+    assert.deepEqual(scoped.configs.getConfig(f), configs.getConfig(f));
+  }
+});

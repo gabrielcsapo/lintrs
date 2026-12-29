@@ -1334,6 +1334,7 @@ pub unsafe extern "C" fn lintrs_napi_register_module_v1(env: Env, exports: Value
         method(env, exports, c"rawParseStream", raw_parse::start_stream)?;
         method(env, exports, c"rawTransferLayout", raw_parse::layout_json)?;
         method(env, exports, c"createRegexSet", glob_set::create)?;
+        method(env, exports, c"scopePrune", glob_set::scope_prune)?;
         Ok(exports)
     })
 }

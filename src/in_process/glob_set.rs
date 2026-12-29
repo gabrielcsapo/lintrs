@@ -125,3 +125,50 @@ unsafe extern "C" fn match_joined(env: Env, info: CallbackInfo) -> Value {
         Ok(buffer)
     })
 }
+
+/// `scopePrune(pathCount, joinedPaths, baseCount, joinedBases, queryCount, joinedQueries)`
+/// -> `Buffer` of `baseCount + queryCount` `u8` flags (`0` or `1`).
+pub(super) unsafe extern "C" fn scope_prune(env: Env, info: CallbackInfo) -> Value {
+    boundary(env, || {
+        let (
+            [
+                path_count_arg,
+                joined_paths_arg,
+                base_count_arg,
+                joined_bases_arg,
+                query_count_arg,
+                joined_queries_arg,
+            ],
+            _,
+        ) = arguments(env, info)?;
+        let (mut path_count, mut base_count, mut query_count) = (0u32, 0u32, 0u32);
+        // SAFETY: All three output slots live on the stack.
+        checked(unsafe { napi_get_value_uint32(env, path_count_arg, &mut path_count) })?;
+        checked(unsafe { napi_get_value_uint32(env, base_count_arg, &mut base_count) })?;
+        checked(unsafe { napi_get_value_uint32(env, query_count_arg, &mut query_count) })?;
+        let joined_paths = string(env, joined_paths_arg)?;
+        let joined_bases = string(env, joined_bases_arg)?;
+        let joined_queries = string(env, joined_queries_arg)?;
+
+        let flags = crate::glob_set::scope_prune(
+            path_count as usize,
+            &joined_paths,
+            base_count as usize,
+            &joined_bases,
+            query_count as usize,
+            &joined_queries,
+        )?;
+        let mut buffer = ptr::null_mut();
+        // SAFETY: `flags.as_ptr()` is valid for `flags.len()` bytes during the copy.
+        checked(unsafe {
+            super::napi_create_buffer_copy(
+                env,
+                flags.len(),
+                flags.as_ptr().cast(),
+                ptr::null_mut(),
+                &mut buffer,
+            )
+        })?;
+        Ok(buffer)
+    })
+}

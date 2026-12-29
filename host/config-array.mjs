@@ -33,6 +33,183 @@ const recordedFileMatches = new WeakMap();
 const prematchedFileGroups = new WeakMap();
 const lazyOffConfigArrays = new WeakSet();
 const lazySelectFilters = new WeakMap();
+const internalRuleArrays = new WeakSet();
+const validatedRulesObjects = new WeakSet();
+const safeFirstRulesObjects = new WeakSet();
+const preNormalizedSecondRules = new WeakMap();
+const validatedRuleConfigs = new WeakMap();
+const eagerPluginRulesCache = new WeakMap();
+let validatedRuleCount = 0;
+
+function exactRuleSeverity(val) {
+  if (val === 0 || val === "off") return 0;
+  if (val === 1 || val === "warn") return 1;
+  if (val === 2 || val === "error") return 2;
+  return undefined;
+}
+
+function getPreNormalizedRules(second) {
+  if (second === null || typeof second !== "object" || Array.isArray(second))
+    return null;
+  const cached = preNormalizedSecondRules.get(second);
+  if (cached !== undefined) return cached;
+  const proto = Object.getPrototypeOf(second);
+  if (proto !== Object.prototype && proto !== null) {
+    preNormalizedSecondRules.set(second, null);
+    return null;
+  }
+  if (Object.getOwnPropertySymbols(second).length > 0) {
+    preNormalizedSecondRules.set(second, null);
+    return null;
+  }
+  const keys = Object.getOwnPropertyNames(second);
+  const entries = [];
+  let safeKeys = true;
+  for (let i = 0; i < keys.length; i++) {
+    const id = keys[i];
+    if (id === "__proto__") {
+      preNormalizedSecondRules.set(second, null);
+      return null;
+    }
+    if (id in Object.prototype) safeKeys = false;
+    const desc = Object.getOwnPropertyDescriptor(second, id);
+    if (
+      desc === undefined ||
+      desc.get !== undefined ||
+      desc.set !== undefined ||
+      !desc.enumerable
+    ) {
+      preNormalizedSecondRules.set(second, null);
+      return null;
+    }
+    const raw = desc.value;
+    if (typeof raw === "string" || typeof raw === "number") {
+      const sev = exactRuleSeverity(raw);
+      if (sev === undefined) {
+        preNormalizedSecondRules.set(second, null);
+        return null;
+      }
+      entries.push([id, [sev]]);
+    } else if (Array.isArray(raw) && raw.length >= 1) {
+      const sev = exactRuleSeverity(raw[0]);
+      if (sev === undefined || !isFastCloneable(raw)) {
+        preNormalizedSecondRules.set(second, null);
+        return null;
+      }
+      const norm = fastClonePlain(raw);
+      norm[0] = sev;
+      entries.push([id, norm]);
+    } else {
+      preNormalizedSecondRules.set(second, null);
+      return null;
+    }
+  }
+  const info = { entries, safeKeys };
+  preNormalizedSecondRules.set(second, info);
+  validatedRulesObjects.add(second);
+  return info;
+}
+
+function isFastCloneable(val, depth = 0) {
+  if (val === null) return true;
+  const type = typeof val;
+  if (type !== "object" && type !== "function" && type !== "symbol")
+    return true;
+  if (type !== "object" || depth > 16) return false;
+  if (Array.isArray(val)) {
+    if (Object.keys(val).length !== val.length) return false;
+    for (let i = 0; i < val.length; i++) {
+      if (!isFastCloneable(val[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  const proto = Object.getPrototypeOf(val);
+  if (proto !== Object.prototype && proto !== null) return false;
+  if (Object.getOwnPropertySymbols(val).length > 0) return false;
+  const keys = Object.getOwnPropertyNames(val);
+  for (let i = 0; i < keys.length; i++) {
+    const desc = Object.getOwnPropertyDescriptor(val, keys[i]);
+    if (
+      desc === undefined ||
+      desc.get !== undefined ||
+      desc.set !== undefined ||
+      !desc.enumerable ||
+      !desc.writable ||
+      !desc.configurable ||
+      !isFastCloneable(desc.value, depth + 1)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function fastClonePlain(val) {
+  if (val === null || typeof val !== "object") return val;
+  if (Array.isArray(val)) {
+    const len = val.length;
+    if (len === 1 && (val[0] === null || typeof val[0] !== "object")) {
+      return [val[0]];
+    }
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) out[i] = fastClonePlain(val[i]);
+    return out;
+  }
+  const out = Object.getPrototypeOf(val) === null ? Object.create(null) : {};
+  const keys = Object.keys(val);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const cloned = fastClonePlain(val[k]);
+    if (k === "__proto__") {
+      Object.defineProperty(out, k, {
+        value: cloned,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    } else {
+      out[k] = cloned;
+    }
+  }
+  return out;
+}
+
+// Rule modules outlive a config (an editor reloads one many times), so the
+// merged arrays keying their validated settings must not be kept alive here.
+function settingCache(bucket, setting) {
+  return typeof setting === "object" ? bucket.byArray : bucket.bySeverity;
+}
+
+function cloneCachedRuleConfig(entry) {
+  if (entry.fast) {
+    return entry.template.length === 1
+      ? [entry.template[0]]
+      : fastClonePlain(entry.template);
+  }
+  return structuredClone(entry.template);
+}
+
+function lookupAnyRule(ruleId, plugins) {
+  if (plugins === null || typeof plugins !== "object" || Array.isArray(plugins))
+    return undefined;
+  let pluginName;
+  let ruleName;
+  if (ruleId.includes("/")) {
+    const split = ruleId.startsWith("@")
+      ? ruleId.lastIndexOf("/")
+      : ruleId.indexOf("/");
+    pluginName = ruleId.slice(0, split);
+    ruleName = ruleId.slice(split + 1);
+  } else {
+    pluginName = "@";
+    ruleName = ruleId;
+  }
+  const plugin = plugins[pluginName];
+  if (plugin === null || typeof plugin !== "object") return undefined;
+  const rules = plugin.rules;
+  if (rules === null || typeof rules !== "object") return undefined;
+  return rules[ruleName];
+}
 
 let cachedRegexBinding;
 function loadRegexSetBinding() {
@@ -87,7 +264,16 @@ export function hasLazyPluginGetter(ruleId, plugins) {
   if (pluginName === "@") return false;
   const plugin = plugins?.[pluginName];
   if (plugin === null || typeof plugin !== "object") return false;
-  return propertyDescriptor(plugin, "rules")?.get !== undefined;
+  let meta = eagerPluginRulesCache.get(plugin);
+  if (meta !== undefined && !meta.lazyPlugin) return false;
+  const isLazy = propertyDescriptor(plugin, "rules")?.get !== undefined;
+  if (!isLazy && meta === undefined) {
+    eagerPluginRulesCache.set(plugin, {
+      lazyPlugin: false,
+      eagerRules: new Set(),
+    });
+  }
+  return isLazy;
 }
 
 /**
@@ -104,13 +290,23 @@ export function hasLazyRuleGetter(ruleId, plugins) {
   if (pluginName === "@") return false;
   const plugin = plugins?.[pluginName];
   if (plugin === null || typeof plugin !== "object") return false;
+  const ruleName = ruleId.slice(split + 1);
+  let meta = eagerPluginRulesCache.get(plugin);
+  if (meta !== undefined && !meta.lazyPlugin && meta.eagerRules.has(ruleName)) {
+    return false;
+  }
   const rulesDesc = propertyDescriptor(plugin, "rules");
   if (rulesDesc === undefined) return false;
   if (rulesDesc.get !== undefined) return true;
+  if (meta === undefined) {
+    meta = { lazyPlugin: false, eagerRules: new Set() };
+    eagerPluginRulesCache.set(plugin, meta);
+  }
   const rules = rulesDesc.value;
   if (rules === null || typeof rules !== "object") return false;
-  const ruleName = ruleId.slice(split + 1);
-  return propertyDescriptor(rules, ruleName)?.get !== undefined;
+  const ruleLazy = propertyDescriptor(rules, ruleName)?.get !== undefined;
+  if (!ruleLazy) meta.eagerRules.add(ruleName);
+  return ruleLazy;
 }
 
 function lookupPluginRule(ruleId, plugins) {
@@ -249,6 +445,51 @@ export function applyMatchedGroups(configs, files, snapshot) {
     if (code !== MATCH_STATUS_UNKNOWN) byFile.set(files[i], code);
   }
   prematchedFileGroups.set(configs, { groups: snapshot.groups, byFile });
+}
+
+/**
+ * Narrows `scopedIndices` and `snapshot` to only the config entries that
+ * actually matched at least one file when every file's match status is known,
+ * so workers neither scan unused config entries nor load their plugin rules.
+ */
+export function compactWorkerGroups(scopedIndices, snapshot) {
+  if (snapshot === undefined) {
+    return { keptIndices: undefined, prematchedGroups: undefined };
+  }
+  const { groups, groupByFile, configLength } = snapshot;
+  for (let i = 0; i < groupByFile.length; i++) {
+    if (groupByFile[i] === MATCH_STATUS_UNKNOWN) {
+      return {
+        keptIndices:
+          scopedIndices ??
+          Int32Array.from({ length: configLength }, (_, idx) => idx),
+        prematchedGroups: snapshot,
+      };
+    }
+  }
+  const usedSet = new Set();
+  for (let g = 0; g < groups.length; g++) {
+    const group = groups[g];
+    for (let i = 0; i < group.length; i++) usedSet.add(group[i]);
+  }
+  const usedSorted = [...usedSet].sort((a, b) => a - b);
+  const remap = new Int32Array(configLength).fill(-1);
+  const keptIndices = new Int32Array(usedSorted.length);
+  for (let i = 0; i < usedSorted.length; i++) {
+    const scopedIdx = usedSorted[i];
+    remap[scopedIdx] = i;
+    keptIndices[i] =
+      scopedIndices !== undefined ? scopedIndices[scopedIdx] : scopedIdx;
+  }
+  const remappedGroups = groups.map(group => group.map(idx => remap[idx]));
+  return {
+    keptIndices,
+    prematchedGroups: {
+      configLength: keptIndices.length,
+      groups: remappedGroups,
+      groupByFile,
+    },
+  };
 }
 
 function internals(eslintRequire) {
@@ -954,17 +1195,79 @@ export function configArrayClass(eslintRequire) {
                 },
           rules: {
             ...rulesSchema,
+            validate(value) {
+              if (validatedRulesObjects.has(value)) return;
+              if (getPreNormalizedRules(value) !== null) return;
+              rulesSchema.validate(value);
+            },
             merge(first, second) {
               if (second === undefined) return first;
               if (first === undefined && accumulated.has(second)) return second;
-              const overlaps = Object.fromEntries(
-                Object.keys(first ?? {})
-                  .filter(id => id in second)
-                  .map(id => [id, first[id]]),
-              );
-              const incoming = rulesSchema.merge(overlaps, second);
-              const result = { ...first, ...incoming };
+              const fastSecond = getPreNormalizedRules(second);
+              if (
+                fastSecond !== null &&
+                (first === undefined || safeFirstRulesObjects.has(first))
+              ) {
+                const result = first === undefined ? {} : { ...first };
+                const { entries } = fastSecond;
+                for (let i = 0; i < entries.length; i++) {
+                  const [id, template] = entries[i];
+                  let arr;
+                  const prev = first !== undefined ? first[id] : undefined;
+                  if (
+                    template.length === 1 &&
+                    Array.isArray(prev) &&
+                    prev.length > 1 &&
+                    Object.hasOwn(first, id)
+                  ) {
+                    arr = new Array(prev.length);
+                    arr[0] = template[0];
+                    for (let j = 1; j < prev.length; j++) {
+                      arr[j] = fastClonePlain(prev[j]);
+                    }
+                  } else if (template.length === 1) {
+                    arr = [template[0]];
+                  } else {
+                    arr = fastClonePlain(template);
+                  }
+                  internalRuleArrays.add(arr);
+                  result[id] = arr;
+                }
+                accumulated.add(result);
+                validatedRulesObjects.add(result);
+                if (fastSecond.safeKeys) safeFirstRulesObjects.add(result);
+                return result;
+              }
+              let overlaps;
+              if (first !== undefined) {
+                const keys = Object.keys(first);
+                for (let i = 0; i < keys.length; i++) {
+                  const id = keys[i];
+                  if (id in second) {
+                    overlaps ??= {};
+                    if (id === "__proto__") {
+                      Object.defineProperty(overlaps, id, {
+                        value: first[id],
+                        writable: true,
+                        enumerable: true,
+                        configurable: true,
+                      });
+                    } else {
+                      overlaps[id] = first[id];
+                    }
+                  }
+                }
+              }
+              const incoming = rulesSchema.merge(overlaps ?? {}, second);
+              const incomingKeys = Object.keys(incoming);
+              for (let i = 0; i < incomingKeys.length; i++) {
+                const val = incoming[incomingKeys[i]];
+                if (Array.isArray(val)) internalRuleArrays.add(val);
+              }
+              const result =
+                first === undefined ? incoming : { ...first, ...incoming };
               accumulated.add(result);
+              validatedRulesObjects.add(result);
               return result;
             },
           },
@@ -972,83 +1275,213 @@ export function configArrayClass(eslintRequire) {
       })[ConfigArraySymbol.schema];
     }
 
+    #mergePrefixCache = new Map();
+
     [CLEAR_CONFIG_CACHE]() {
       this[ConfigArraySymbol.configCache]?.clear();
+      this.#mergePrefixCache.clear();
     }
 
     [ConfigArraySymbol.finalizeConfig](config) {
       // ESLint applies default options in place; each final config needs its own copy.
-      if (config.rules) {
-        const mergedRules = rulesSchema.merge({}, config.rules);
-        if (lazyOffConfigArrays.has(this)) {
-          const lazyFilter = lazySelectFilters.get(this);
-          let deferredOff;
-          let deferredSkipped;
-          let deferredSet;
-          for (const [ruleId, rawSetting] of Object.entries(mergedRules)) {
-            const severity = Array.isArray(rawSetting)
-              ? rawSetting[0]
-              : rawSetting;
-            const numSeverity = fastNumericSeverity(severity);
-            if (numSeverity === undefined) continue;
-            if (numSeverity === 0) {
-              if (hasLazyRuleGetter(ruleId, config.plugins)) {
-                deferredOff ??= Object.create(null);
-                deferredOff[ruleId] = Array.isArray(rawSetting)
-                  ? [0, ...rawSetting.slice(1)]
-                  : [0];
-                delete mergedRules[ruleId];
-              }
+      if (
+        config.rules &&
+        typeof config.rules === "object" &&
+        !Array.isArray(config.rules)
+      ) {
+        const lazyMode = lazyOffConfigArrays.has(this);
+        const lazyFilter = lazyMode ? lazySelectFilters.get(this) : undefined;
+        const ruleEntries = Object.entries(config.rules);
+        let allValidSeverities =
+          typeof config.language === "string" &&
+          config.plugins !== null &&
+          typeof config.plugins === "object" &&
+          !Array.isArray(config.plugins);
+        if (allValidSeverities) {
+          for (let i = 0; i < ruleEntries.length; i++) {
+            const [ruleId, rawSetting] = ruleEntries[i];
+            if (ruleId === "__proto__") continue;
+            if (
+              typeof rawSetting !== "string" &&
+              typeof rawSetting !== "number" &&
+              !Array.isArray(rawSetting)
+            ) {
+              allValidSeverities = false;
+              break;
+            }
+            const sev = Array.isArray(rawSetting) ? rawSetting[0] : rawSetting;
+            if (fastNumericSeverity(sev) === undefined) {
+              allValidSeverities = false;
+              break;
+            }
+          }
+        }
+
+        if (!allValidSeverities) {
+          config.rules = rulesSchema.merge({}, config.rules);
+          return super[ConfigArraySymbol.finalizeConfig](config);
+        }
+
+        const keptRaw = {};
+        let keptCount = 0;
+        let extraRules;
+        let deferredSet;
+        const pendingToCache = [];
+
+        for (let i = 0; i < ruleEntries.length; i++) {
+          const [ruleId, rawSetting] = ruleEntries[i];
+          if (ruleId === "__proto__") continue;
+          const severity = Array.isArray(rawSetting)
+            ? rawSetting[0]
+            : rawSetting;
+          const numSeverity = fastNumericSeverity(severity);
+          if (numSeverity === 0) {
+            if (lazyMode && hasLazyRuleGetter(ruleId, config.plugins)) {
+              extraRules ??= Object.create(null);
+              extraRules[ruleId] = Array.isArray(rawSetting)
+                ? [0, ...rawSetting.slice(1)]
+                : [0];
               continue;
             }
+            const noExtraOptions =
+              rawSetting === 0 ||
+              rawSetting === "off" ||
+              (internalRuleArrays.has(rawSetting) && rawSetting.length === 1);
             if (
-              lazyFilter !== undefined &&
-              !lazyFilter.inlineRuleIds?.has(ruleId) &&
-              hasLazyRuleGetter(ruleId, config.plugins)
+              noExtraOptions &&
+              validatedRuleCount > 0 &&
+              !hasLazyPluginGetter(ruleId, config.plugins)
             ) {
-              const memoKey = `${numSeverity}:${ruleId}`;
-              let keep = lazyFilter.memo.get(memoKey);
-              if (keep === undefined) {
-                keep = Boolean(
-                  lazyFilter.selectRule({
-                    ruleId,
-                    severity: numSeverity,
-                    rule: lazyRuleProxy(() =>
-                      lookupPluginRule(ruleId, config.plugins),
-                    ),
-                  }),
-                );
-                lazyFilter.memo.set(memoKey, keep);
+              const rule = lookupAnyRule(ruleId, config.plugins);
+              if (rule?.meta?.defaultOptions === undefined) {
+                extraRules ??= Object.create(null);
+                extraRules[ruleId] = [0];
+                continue;
               }
-              if (!keep) {
-                deferredSkipped ??= Object.create(null);
-                deferredSkipped[ruleId] = Array.isArray(rawSetting)
-                  ? [numSeverity, ...rawSetting.slice(1)]
-                  : [numSeverity];
-                deferredSet ??= new Set();
-                deferredSet.add(ruleId);
-                delete mergedRules[ruleId];
+            }
+          } else if (
+            lazyFilter !== undefined &&
+            !lazyFilter.inlineRuleIds?.has(ruleId) &&
+            hasLazyRuleGetter(ruleId, config.plugins)
+          ) {
+            const memoKey = `${numSeverity}:${ruleId}`;
+            let keep = lazyFilter.memo.get(memoKey);
+            if (keep === undefined) {
+              keep = Boolean(
+                lazyFilter.selectRule({
+                  ruleId,
+                  severity: numSeverity,
+                  rule: lazyRuleProxy(() =>
+                    lookupPluginRule(ruleId, config.plugins),
+                  ),
+                }),
+              );
+              lazyFilter.memo.set(memoKey, keep);
+            }
+            if (!keep) {
+              extraRules ??= Object.create(null);
+              extraRules[ruleId] = Array.isArray(rawSetting)
+                ? [numSeverity, ...rawSetting.slice(1)]
+                : [numSeverity];
+              deferredSet ??= new Set();
+              deferredSet.add(ruleId);
+              continue;
+            }
+          }
+
+          const cacheableSetting =
+            typeof rawSetting === "string" ||
+            typeof rawSetting === "number" ||
+            internalRuleArrays.has(rawSetting);
+          if (
+            cacheableSetting &&
+            validatedRuleCount > 0 &&
+            !hasLazyPluginGetter(ruleId, config.plugins)
+          ) {
+            const rule = lookupAnyRule(ruleId, config.plugins);
+            if (
+              (typeof rule === "object" && rule !== null) ||
+              typeof rule === "function"
+            ) {
+              const bucket = validatedRuleConfigs.get(rule);
+              if (
+                bucket !== undefined &&
+                bucket.schema === rule.meta?.schema &&
+                bucket.defaultOptions === rule.meta?.defaultOptions
+              ) {
+                const hit = settingCache(bucket, rawSetting).get(rawSetting);
+                if (hit !== undefined) {
+                  extraRules ??= Object.create(null);
+                  extraRules[ruleId] = cloneCachedRuleConfig(hit);
+                  continue;
+                }
               }
             }
           }
-          config.rules = mergedRules;
-          const finalized = super[ConfigArraySymbol.finalizeConfig](config);
-          if (deferredOff !== undefined) {
-            Object.assign(finalized.rules, deferredOff);
-          }
-          if (deferredSkipped !== undefined) {
-            Object.assign(finalized.rules, deferredSkipped);
-          }
-          if (deferredSet !== undefined) {
-            Object.defineProperty(finalized, deferredRuleIds, {
-              value: deferredSet,
-              enumerable: false,
-              configurable: true,
-            });
-          }
-          return finalized;
+
+          keptRaw[ruleId] = rawSetting;
+          keptCount++;
+          if (cacheableSetting) pendingToCache.push([ruleId, rawSetting]);
         }
-        config.rules = mergedRules;
+
+        config.rules = keptCount > 0 ? rulesSchema.merge({}, keptRaw) : {};
+        const finalized = super[ConfigArraySymbol.finalizeConfig](config);
+
+        for (let i = 0; i < pendingToCache.length; i++) {
+          const [ruleId, rawSetting] = pendingToCache[i];
+          const rule = finalized.getRuleDefinition(ruleId);
+          const normalized = finalized.rules[ruleId];
+          if (
+            ((typeof rule === "object" && rule !== null) ||
+              typeof rule === "function") &&
+            Array.isArray(normalized)
+          ) {
+            const fast = isFastCloneable(normalized);
+            const entry = { template: normalized, fast };
+            finalized.rules[ruleId] = cloneCachedRuleConfig(entry);
+            const schema = rule.meta?.schema;
+            const defaultOptions = rule.meta?.defaultOptions;
+            let bucket = validatedRuleConfigs.get(rule);
+            if (
+              bucket === undefined ||
+              bucket.schema !== schema ||
+              bucket.defaultOptions !== defaultOptions
+            ) {
+              bucket = {
+                schema,
+                defaultOptions,
+                bySeverity: new Map(),
+                byArray: new WeakMap(),
+              };
+              validatedRuleConfigs.set(rule, bucket);
+            }
+            settingCache(bucket, rawSetting).set(rawSetting, entry);
+            validatedRuleCount++;
+          }
+        }
+
+        if (extraRules !== undefined) {
+          const rebuilt = {};
+          for (let i = 0; i < ruleEntries.length; i++) {
+            const [ruleId] = ruleEntries[i];
+            if (ruleId === "__proto__") continue;
+            rebuilt[ruleId] = Object.hasOwn(finalized.rules, ruleId)
+              ? finalized.rules[ruleId]
+              : extraRules[ruleId];
+          }
+          finalized.rules = rebuilt;
+        }
+        if (deferredSet !== undefined) {
+          Object.defineProperty(finalized, deferredRuleIds, {
+            value: deferredSet,
+            enumerable: false,
+            configurable: true,
+          });
+        }
+        return finalized;
+      }
+      if (config.rules) {
+        config.rules = rulesSchema.merge({}, config.rules);
       }
       return super[ConfigArraySymbol.finalizeConfig](config);
     }
@@ -1112,19 +1545,26 @@ export function configArrayClass(eslintRequire) {
         return configWithStatus;
       }
 
-      let finalConfig = {};
+      let merged = {};
+      let prefixKey = "";
       const schema = this[ConfigArraySymbol.schema];
       for (let i = 0; i < matchingConfigIndices.length; i++) {
         const index = matchingConfigIndices[i];
-        try {
-          finalConfig = schema.merge(finalConfig, this[index]);
-        } catch {
-          // Delegate to ConfigArray so ESLint formats the exact ConfigError.
-          return super.getConfigWithStatus(filePath);
+        prefixKey = i === 0 ? `${index}` : `${prefixKey},${index}`;
+        let stepMerged = this.#mergePrefixCache.get(prefixKey);
+        if (stepMerged === undefined) {
+          try {
+            stepMerged = schema.merge(merged, this[index]);
+          } catch {
+            // Delegate to ConfigArray so ESLint formats the exact ConfigError.
+            return super.getConfigWithStatus(filePath);
+          }
+          this.#mergePrefixCache.set(prefixKey, stepMerged);
         }
+        merged = stepMerged;
       }
 
-      finalConfig = this[ConfigArraySymbol.finalizeConfig](finalConfig);
+      const finalConfig = this[ConfigArraySymbol.finalizeConfig]({ ...merged });
       configWithStatus = Object.freeze({
         config: finalConfig,
         status: "matched",

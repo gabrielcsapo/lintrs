@@ -24,6 +24,7 @@ import {
 import { loadConfig, resolveRules } from "./config.mjs";
 import {
   applyMatchedGroups,
+  compactWorkerGroups,
   exportMatchedGroups,
   prematchFiles,
   setLazySelectRule,
@@ -68,7 +69,7 @@ import {
   inlineConfigFromSource,
   scanInlineComments,
 } from "./inline-config.mjs";
-import { scopeConfig } from "./config-scope.mjs";
+import { scopeConfig, scopeConfigByIndices } from "./config-scope.mjs";
 import {
   attachStreamingFinalizer,
   createStreamingFinalizer,
@@ -825,7 +826,13 @@ function spawnWorker(options, env, threads, profiles, onAbort) {
  * inline settings, then --quiet and the config's ruleFilter. Files sharing a
  * config (no inline settings) share one object.
  */
-function* effectiveConfigs(loaded, files, inlineSources, quiet) {
+function* effectiveConfigs(
+  loaded,
+  files,
+  inlineSources,
+  quiet,
+  { uniqueConfigsOnly = false, groupByFile } = {},
+) {
   const filter = createConfigFilter(
     loaded.rules,
     ruleFilterFor({ quiet, ruleFilter: loaded.ruleFilter }),
@@ -833,10 +840,20 @@ function* effectiveConfigs(loaded, files, inlineSources, quiet) {
   const inlineByFile = new Map(
     inlineSources.map(source => [source.filePath, source]),
   );
-  for (const file of files) {
+  const seenGroups =
+    uniqueConfigsOnly && groupByFile !== undefined ? new Set() : undefined;
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const source = inlineByFile.get(file);
+    if (source === undefined && seenGroups !== undefined) {
+      const code = groupByFile[i];
+      if (code >= 0) {
+        if (seenGroups.has(code)) continue;
+        seenGroups.add(code);
+      }
+    }
     const base = loaded.configs.getConfig(file);
     if (base === undefined) continue;
-    const source = inlineByFile.get(file);
     const config =
       source === undefined
         ? base
@@ -1234,8 +1251,23 @@ export async function lint({
         : undefined;
     setLazySelectRule(loadedConfig.configs, mainSelectRule, mainInlineRuleIds);
 
-    // Workers scope their configs while this thread decides what may run
-    // natively; they start linting on the second message.
+    const scopedConfig =
+      preScopedConfig ??
+      (await (profile?.phaseAsync("Configuration scoping", () =>
+        scopeConfig(loadedConfig, orderedFiles),
+      ) ?? scopeConfig(loadedConfig, orderedFiles)));
+    setLazySelectRule(scopedConfig.configs, mainSelectRule, mainInlineRuleIds);
+    prematchFiles(scopedConfig.configs, orderedFiles);
+
+    const rawPrematchedGroups = exportMatchedGroups(
+      scopedConfig.configs,
+      orderedFiles,
+    );
+    const {
+      keptIndices: workerKeptIndices,
+      prematchedGroups: workerPrematchedGroups,
+    } = compactWorkerGroups(scopedConfig.scopedIndices, rawPrematchedGroups);
+
     for (const item of running)
       item.worker.postMessage({
         mode: "steal",
@@ -1248,19 +1280,14 @@ export async function lint({
         governor,
         finalizerToken,
         keepSource,
+        keptIndices: workerKeptIndices,
+        prematchedGroups: workerPrematchedGroups,
+        configCount: loadedConfig.configs.length,
       });
-    const scopedConfig =
-      preScopedConfig ??
-      (await (profile?.phaseAsync("Configuration scoping", () =>
-        scopeConfig(loadedConfig, orderedFiles),
-      ) ?? scopeConfig(loadedConfig, orderedFiles)));
-    setLazySelectRule(scopedConfig.configs, mainSelectRule, mainInlineRuleIds);
-    prematchFiles(scopedConfig.configs, orderedFiles);
+
     // When native Rust rules are present, resolve/build enabled native
     // libraries on the main thread BEFORE any thread starts linting so cargo
-    // never forks after a thread allocates raw-transfer buffers. Both use
-    // each file's config after inline settings and rule filtering, so a
-    // parallel run builds, and rejects, exactly what a serial run does.
+    // never forks after a thread allocates raw-transfer buffers.
     const hasNativeRules = hasAnyNativeRules(
       scopedConfig,
       inlineSources,
@@ -1269,7 +1296,10 @@ export async function lint({
     let resolvedNativeLibraries;
     if (hasNativeRules || requireNative) {
       const entries = [
-        ...effectiveConfigs(scopedConfig, orderedFiles, inlineSources, quiet),
+        ...effectiveConfigs(scopedConfig, orderedFiles, inlineSources, quiet, {
+          uniqueConfigsOnly: !requireNative,
+          groupByFile: rawPrematchedGroups?.groupByFile,
+        }),
       ];
       if (requireNative) checkRequireNative(entries, scopedConfig.rules);
       if (hasNativeRules)
@@ -1297,16 +1327,33 @@ export async function lint({
         remaining[index] = counts.get(keys[index]);
       sharedProjects = { keys, buffer };
     }
-    const prematchedGroups = exportMatchedGroups(
-      scopedConfig.configs,
-      orderedFiles,
-    );
     for (const item of running)
       item.worker.postMessage({
         sharedProjects,
         resolvedNativeLibraries,
-        prematchedGroups,
       });
+
+    let mainLintConfig = scopedConfig;
+    if (
+      workerKeptIndices !== undefined &&
+      workerPrematchedGroups !== undefined &&
+      workerKeptIndices.length < scopedConfig.configs.length
+    ) {
+      mainLintConfig = await scopeConfigByIndices(
+        loadedConfig,
+        workerKeptIndices,
+      );
+      setLazySelectRule(
+        mainLintConfig.configs,
+        mainSelectRule,
+        mainInlineRuleIds,
+      );
+      applyMatchedGroups(
+        mainLintConfig.configs,
+        orderedFiles,
+        workerPrematchedGroups,
+      );
+    }
 
     const mainGovernor =
       governor === undefined ? undefined : createMemoryGovernor(governor, 0);
@@ -1332,7 +1379,7 @@ export async function lint({
           fix,
           fixDryRun,
           fixType,
-          loadedConfig: scopedConfig,
+          loadedConfig: mainLintConfig,
           inlineSources,
           finalizer,
           keepSource,
@@ -1431,15 +1478,25 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
           ? new Set(collectInlineRuleIds(inlineSources))
           : undefined;
       setLazySelectRule(loaded.configs, workerSelectRule, workerInlineRuleIds);
-      const scopedConfig = await (profile?.phaseAsync(
-        "Configuration scoping",
-        () => scopeConfig(loaded, files),
-      ) ?? scopeConfig(loaded, files));
+      // The indices are into the main thread's config array; a config that
+      // evaluates to another length in this thread matches its own files.
+      const sharesMatches =
+        work.prematchedGroups !== undefined &&
+        work.keptIndices !== undefined &&
+        work.configCount === loaded.configs.length;
+      const scopedConfig = sharesMatches
+        ? await scopeConfigByIndices(loaded, work.keptIndices)
+        : await (profile?.phaseAsync("Configuration scoping", () =>
+            scopeConfig(loaded, files),
+          ) ?? scopeConfig(loaded, files));
       setLazySelectRule(
         scopedConfig.configs,
         workerSelectRule,
         workerInlineRuleIds,
       );
+      if (sharesMatches) {
+        applyMatchedGroups(scopedConfig.configs, files, work.prematchedGroups);
+      }
       // Warm this worker's guaranteed seed file config (loading active rule
       // modules and compiling rule schemas) while the main thread prepares
       // shared type-service projects and native rule libraries.
@@ -1460,9 +1517,7 @@ if (!isMainThread && workerData?.role === PARALLEL_WORKER) {
           profile.phase("File configuration", warmSeedConfig);
         else warmSeedConfig();
       }
-      const { sharedProjects, resolvedNativeLibraries, prematchedGroups } =
-        await startPromise;
-      applyMatchedGroups(scopedConfig.configs, files, prematchedGroups);
+      const { sharedProjects, resolvedNativeLibraries } = await startPromise;
       attachedFinalizer = attachStreamingFinalizer(work.finalizerToken);
       if (work.finalizerToken !== undefined && attachedFinalizer === undefined)
         throw new Error(

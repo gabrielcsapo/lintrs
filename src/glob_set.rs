@@ -4,8 +4,8 @@
 //! as combined lazy-DFA passes rather than per-pattern sequential checks, and
 //! evaluates large file batches across worker threads with [`rayon`].
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, RwLock, Weak};
 
@@ -223,6 +223,265 @@ impl GlobRegexSet {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SegmentMatcher<'a> {
+    Literal(&'a str),
+    Wildcard(&'a str),
+}
+
+fn wildcard_slice<T: PartialEq>(pat: &[T], text: &[T], star: T, qmark: T) -> bool {
+    let (mut p, mut t) = (0usize, 0usize);
+    let (mut star_idx, mut match_t) = (None::<usize>, 0usize);
+    while t < text.len() {
+        if p < pat.len() && (pat[p] == qmark || pat[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pat.len() && pat[p] == star {
+            star_idx = Some(p);
+            p += 1;
+            match_t = t;
+        } else if let Some(sp) = star_idx {
+            p = sp + 1;
+            match_t += 1;
+            t = match_t;
+        } else {
+            return false;
+        }
+    }
+    while p < pat.len() && pat[p] == star {
+        p += 1;
+    }
+    p == pat.len()
+}
+
+/// Matches a single path segment against a wildcard pattern containing only
+/// literal characters, `*`, and `?`, using UTF-16 code units like `minimatch`.
+fn wildcard_matches_segment(pattern: &str, segment: &str) -> bool {
+    if pattern.is_ascii() && segment.is_ascii() {
+        return wildcard_slice(pattern.as_bytes(), segment.as_bytes(), b'*', b'?');
+    }
+    let pat_u16: Vec<u16> = pattern.encode_utf16().collect();
+    let seg_u16: Vec<u16> = segment.encode_utf16().collect();
+    wildcard_slice(&pat_u16, &seg_u16, u16::from(b'*'), u16::from(b'?'))
+}
+
+fn matches_required_segments(path_segments: &[&str], required: &[SegmentMatcher<'_>]) -> bool {
+    let mut index = 0usize;
+    for &segment in path_segments {
+        let matched = match required[index] {
+            SegmentMatcher::Literal(lit) => segment == lit,
+            SegmentMatcher::Wildcard(pat) => wildcard_matches_segment(pat, segment),
+        };
+        if matched {
+            index += 1;
+            if index == required.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_prefix(sorted_paths: &[&str], prefix: &str) -> bool {
+    let idx = sorted_paths.partition_point(|&p| p < prefix);
+    sorted_paths.get(idx).is_some_and(|p| p.starts_with(prefix))
+}
+
+fn has_path_under(sorted_paths: &[&str], base_path: &str) -> bool {
+    let dir_prefix = if base_path == "/" {
+        "/".to_owned()
+    } else {
+        format!("{base_path}/")
+    };
+    has_prefix(sorted_paths, &dir_prefix) || sorted_paths.binary_search(&base_path).is_ok()
+}
+
+/// Evaluates flat-config `scopeConfig` pruning queries in Rust over a zero-copy
+/// inverted segment index built from `joined_paths`.
+///
+/// Returns `base_count + query_count` bytes (`1` = possible, `0` = impossible).
+pub(crate) fn scope_prune(
+    path_count: usize,
+    joined_paths: &str,
+    base_count: usize,
+    joined_bases: &str,
+    query_count: usize,
+    joined_queries: &str,
+) -> Result<Vec<u8>, String> {
+    let mut sorted_paths: Vec<&str> = if path_count == 0 {
+        Vec::new()
+    } else {
+        let parts: Vec<&str> = joined_paths.split('\0').collect();
+        if parts.len() != path_count {
+            return Err(format!(
+                "Expected {path_count} NUL-delimited paths, got {}",
+                parts.len()
+            ));
+        }
+        parts
+    };
+    if sorted_paths.len() >= PARALLEL_PATH_THRESHOLD {
+        sorted_paths.par_sort_unstable();
+    } else {
+        sorted_paths.sort_unstable();
+    }
+
+    let bases: Vec<&str> = if base_count == 0 {
+        Vec::new()
+    } else {
+        let parts: Vec<&str> = joined_bases.split('\0').collect();
+        if parts.len() != base_count {
+            return Err(format!(
+                "Expected {base_count} NUL-delimited base paths, got {}",
+                parts.len()
+            ));
+        }
+        parts
+    };
+
+    let query_parts: Vec<&str> = if query_count == 0 {
+        Vec::new()
+    } else {
+        let expected = query_count
+            .checked_mul(2)
+            .ok_or_else(|| "Scope query count overflow".to_owned())?;
+        let parts: Vec<&str> = joined_queries.split('\0').collect();
+        if parts.len() != expected {
+            return Err(format!(
+                "Expected {expected} NUL-delimited query fields, got {}",
+                parts.len()
+            ));
+        }
+        parts
+    };
+
+    let mut segments_per_path: Vec<Vec<&str>> = Vec::with_capacity(sorted_paths.len());
+    let mut paths_by_segment: HashMap<&str, Vec<u32>> =
+        HashMap::with_capacity(sorted_paths.len() / 2 + 16);
+    let mut seen_in_path: HashSet<&str> = HashSet::with_capacity(16);
+
+    for (path_idx, &path) in sorted_paths.iter().enumerate() {
+        let path_u32 = u32::try_from(path_idx).map_err(|_| "Too many input paths".to_owned())?;
+        let parts: Vec<&str> = path.split('/').collect();
+        seen_in_path.clear();
+        for &part in &parts {
+            if seen_in_path.insert(part) {
+                paths_by_segment.entry(part).or_default().push(path_u32);
+            }
+        }
+        segments_per_path.push(parts);
+    }
+    let unique_segments: Vec<&str> = paths_by_segment.keys().copied().collect();
+
+    let eval_segments = |pattern: &str| -> bool {
+        if pattern.bytes().any(|b| {
+            matches!(
+                b,
+                b'{' | b'}' | b'[' | b']' | b'(' | b')' | b'!' | b'+' | b'@' | b'|'
+            )
+        }) {
+            return true;
+        }
+        let mut required: Vec<SegmentMatcher<'_>> = Vec::with_capacity(8);
+        let mut rarest_bucket: Option<&[u32]> = None;
+        for part in pattern.split('/') {
+            if part == "." || part == ".." {
+                return true;
+            }
+            if part.is_empty() || part.bytes().all(|b| b == b'*') {
+                continue;
+            }
+            if !part.bytes().any(|b| b == b'*' || b == b'?') {
+                let Some(bucket) = paths_by_segment.get(part) else {
+                    return false;
+                };
+                if rarest_bucket.is_none_or(|prev| bucket.len() < prev.len()) {
+                    rarest_bucket = Some(bucket.as_slice());
+                }
+                required.push(SegmentMatcher::Literal(part));
+            } else {
+                required.push(SegmentMatcher::Wildcard(part));
+            }
+        }
+        if required.is_empty() {
+            return !sorted_paths.is_empty();
+        }
+        if let Some(bucket) = rarest_bucket {
+            if required.len() == 1 {
+                return !bucket.is_empty();
+            }
+            return bucket.iter().any(|&idx| {
+                matches_required_segments(&segments_per_path[idx as usize], &required)
+            });
+        }
+        if required.len() == 1 {
+            let SegmentMatcher::Wildcard(pat) = required[0] else {
+                unreachable!();
+            };
+            return unique_segments
+                .iter()
+                .any(|&seg| wildcard_matches_segment(pat, seg));
+        }
+        let mut smallest: Option<(usize, Vec<&str>)> = None;
+        for matcher in &required {
+            let SegmentMatcher::Wildcard(pat) = *matcher else {
+                continue;
+            };
+            let mut total = 0usize;
+            let mut matched_segs = Vec::new();
+            for &seg in &unique_segments {
+                if wildcard_matches_segment(pat, seg) {
+                    matched_segs.push(seg);
+                    total += paths_by_segment[seg].len();
+                }
+            }
+            if matched_segs.is_empty() {
+                return false;
+            }
+            if smallest.as_ref().is_none_or(|(best, _)| total < *best) {
+                smallest = Some((total, matched_segs));
+            }
+        }
+        if let Some((_, matched_segs)) = smallest {
+            let mut seen_paths = HashSet::new();
+            for seg in matched_segs {
+                for &idx in &paths_by_segment[seg] {
+                    if seen_paths.insert(idx)
+                        && matches_required_segments(&segments_per_path[idx as usize], &required)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+
+    let eval_query = |abs_prefix: &str, pattern: &str| -> u8 {
+        if !abs_prefix.is_empty() && !has_prefix(&sorted_paths, abs_prefix) {
+            return 0;
+        }
+        u8::from(eval_segments(pattern))
+    };
+
+    let mut out = Vec::with_capacity(base_count + query_count);
+    for &base in &bases {
+        out.push(u8::from(has_path_under(&sorted_paths, base)));
+    }
+    if query_count >= 32 {
+        let query_results: Vec<u8> = query_parts
+            .par_chunks_exact(2)
+            .map(|pair| eval_query(pair[0], pair[1]))
+            .collect();
+        out.extend_from_slice(&query_results);
+    } else {
+        for &[abs_prefix, pattern] in query_parts.as_chunks::<2>().0 {
+            out.push(eval_query(abs_prefix, pattern));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::GlobRegexSet;
@@ -278,5 +537,44 @@ mod tests {
         let _other = GlobRegexSet::shared(patterns("b")).unwrap();
         let cached = GlobRegexSet::shared(patterns("a")).unwrap();
         assert!(std::sync::Arc::ptr_eq(&again, &cached));
+    }
+
+    #[test]
+    fn scope_prune_evaluates_prefixes_disjoint_segments_and_utf16_wildcards() {
+        let paths = [
+            "/repo/packages/alpha/src/handler.ts",
+            "/repo/packages/beta/test/helper.spec.ts",
+            "/repo/apps/web/😀.ts",
+        ];
+        let bases = [
+            "/repo/packages",
+            "/repo/missing",
+            "/repo/packages/alpha/src/handler.ts",
+        ];
+        let queries = [
+            "",
+            "**/alpha/**/test/*.ts",
+            "",
+            "**/b*/*.spec.*",
+            "/repo/apps/",
+            "**/?.ts",
+            "/repo/apps/",
+            "**/??.ts",
+            "/repo/missing/",
+            "**/*.ts",
+        ];
+        let out = super::scope_prune(
+            paths.len(),
+            &paths.join("\0"),
+            bases.len(),
+            &bases.join("\0"),
+            queries.len() / 2,
+            &queries.join("\0"),
+        )
+        .unwrap();
+        // Bases: /repo/packages -> 1, /repo/missing -> 0, exact file -> 1
+        assert_eq!(&out[..3], &[1, 0, 1]);
+        // Queries: disjoint alpha+test -> 0, b*/*.spec.* -> 1, single UTF-16 ? on 😀 -> 0, ?? on 😀 -> 1, missing prefix -> 0
+        assert_eq!(&out[3..], &[0, 1, 0, 1, 0]);
     }
 }
