@@ -81,6 +81,14 @@ For [`--fix-type`](/reference/cli#fixing-problems), give each rule its ESLint
 `meta.type` (`problem`, `suggestion` or `layout`) with `nativePlugin`'s
 `meta` option, as in `meta: { "call-returns-union": { type: "problem" } }`.
 
+A Rust rule is taken to need type information. Where a config turns type
+checking off, as typescript-eslint's `disableTypeChecked` does, it fails with
+an error, so turn it off for those files too. If a rule only reads syntax, set
+`docs: { requiresTypeChecking: false }` in its `meta`: it then runs on the file
+alone, without its imports or the standard library. Projects given explicitly
+with `parserOptions.lintrsProjects` stay available to Rust rules on those
+files, types included.
+
 ## `RuleContext`
 
 | Member                                                      | What it is                                                  |

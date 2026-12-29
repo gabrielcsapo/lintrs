@@ -1489,13 +1489,21 @@ export async function runHost({
         severityById.set(id, severity);
         return { name, id, library, options };
       });
-      payload = { rules, severityById };
+      // A native rule reads types through its context, which nothing here can
+      // see, so it is taken to need them unless its `meta` says otherwise.
+      const typedRules = specs
+        .map(({ id }) => id)
+        .filter(
+          id => nativeRules.get(id)?.meta?.docs?.requiresTypeChecking !== false,
+        );
+      payload = { rules, severityById, typedRules };
       nativePayloads.set(specs, payload);
     }
     const runNative = () =>
       services.runNative(filePath, {
         libraries,
         rules: payload.rules,
+        typedRules: payload.typedRules,
         jsSkipped,
       });
     const diagnostics = profile
@@ -2205,7 +2213,7 @@ export async function runHost({
         entry.parseFailed === true ? (_, failure) => emit(failure) : emitLinted,
       );
     } finally {
-      services?.finish?.(filePath);
+      services?.finish?.(filePath, config);
     }
   };
   // LINTRS_TRACE: one span per file, with each rule's time on it and the
@@ -2259,7 +2267,7 @@ export async function runHost({
         emitLinted,
       );
     } finally {
-      services?.finish?.(filePath);
+      services?.finish?.(filePath, config);
       if (dynamic) fileConfigs.delete(filePath);
     }
   };
@@ -2385,7 +2393,7 @@ export async function runHost({
             emit(isFixing ? finalizeOne(config, failure) : failure);
             fileConfigs.delete(file);
             // Counted in its project's files left, so release it here too.
-            services?.finish?.(file);
+            services?.finish?.(file, config);
             continue;
           }
           const cached = cachedConfig(config);
