@@ -2449,6 +2449,9 @@ export async function runHost({
           } catch (error) {
             failures.push(error);
           }
+          if (afterFile !== undefined) {
+            for (let i = 0; i < slice.length; i++) afterFile();
+          }
           if (failures.length > 0) break;
         } else {
           break;

@@ -323,6 +323,9 @@ function createMemoryGovernor({ buffer, budget }, index) {
     exited() {
       setHeap(0);
     },
+    isSettled() {
+      return Atomics.load(shared, SETTLED) !== 0;
+    },
   };
 }
 
@@ -550,6 +553,25 @@ function createBatchClaimer(
       stopped = true;
       return undefined;
     }
+    const claimGraphqlBatch = () => {
+      const gqlPos = Atomics.load(cursor, 2);
+      if (gqlPos >= graphqlEnd) return undefined;
+      const gqlRemaining = graphqlEnd - gqlPos;
+      const gqlCount = Math.min(
+        GRAPHQL_CHUNK_MAX_FILES,
+        Math.max(1, Math.ceil(gqlRemaining / (graphqlWorkers * 3))),
+      );
+      const gqlStart = Atomics.add(cursor, 2, gqlCount);
+      if (gqlStart >= graphqlEnd) return undefined;
+      return files.slice(gqlStart, Math.min(gqlStart + gqlCount, graphqlEnd));
+    };
+    if (
+      canClaimGraphql &&
+      (governor === undefined || governor.isSettled() || total === 0)
+    ) {
+      const gqlBatch = claimGraphqlBatch();
+      if (gqlBatch !== undefined) return gqlBatch;
+    }
     const pos = Atomics.load(cursor, 0);
     if (pos < total) {
       const remaining = total - pos;
@@ -574,16 +596,7 @@ function createBatchClaimer(
       }
     }
     if (!canClaimGraphql) return undefined;
-    const gqlPos = Atomics.load(cursor, 2);
-    if (gqlPos >= graphqlEnd) return undefined;
-    const gqlRemaining = graphqlEnd - gqlPos;
-    const gqlCount = Math.min(
-      GRAPHQL_CHUNK_MAX_FILES,
-      Math.max(1, Math.ceil(gqlRemaining / (graphqlWorkers * 3))),
-    );
-    const gqlStart = Atomics.add(cursor, 2, gqlCount);
-    if (gqlStart >= graphqlEnd) return undefined;
-    return files.slice(gqlStart, Math.min(gqlStart + gqlCount, graphqlEnd));
+    return claimGraphqlBatch();
   }
 }
 

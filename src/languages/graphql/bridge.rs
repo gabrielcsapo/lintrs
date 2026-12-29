@@ -2,6 +2,7 @@ use anyhow::{anyhow, bail};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use super::ast::{self, Kind, Node};
 use super::tokens::{self, TokenKind};
@@ -219,12 +220,81 @@ impl ParseInput {
     }
 }
 
+type SchemaWaitSlot = Arc<(Mutex<Option<Result<Arc<String>, String>>>, Condvar)>;
+
+enum SchemaCacheEntry {
+    InFlight(SchemaWaitSlot),
+    Ready(Arc<String>),
+}
+
+const MIN_CACHED_SCHEMA_BYTES: usize = 16 * 1024;
+const MAX_CACHED_SCHEMAS: usize = 8;
+
+static SCHEMA_WIRE_CACHE: OnceLock<Mutex<HashMap<String, SchemaCacheEntry>>> = OnceLock::new();
+
 /// Serialize Apollo syntax without recursively nesting large GraphQL documents.
 pub fn parse_wire_json(text: &str) -> anyhow::Result<String> {
     parse_wire_json_with_options(text, true)
 }
 
+fn parse_unlocated_cached(text: &str) -> anyhow::Result<Arc<String>> {
+    let cache = SCHEMA_WIRE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let existing_waiter = {
+        let mut guard = cache.lock().expect("GraphQL schema cache poisoned");
+        match guard.get(text) {
+            Some(SchemaCacheEntry::Ready(value)) => return Ok(Arc::clone(value)),
+            Some(SchemaCacheEntry::InFlight(slot)) => Some(Arc::clone(slot)),
+            None => {
+                if guard.len() >= MAX_CACHED_SCHEMAS {
+                    guard.retain(|_, entry| matches!(entry, SchemaCacheEntry::InFlight(_)));
+                }
+                let slot: SchemaWaitSlot = Arc::new((Mutex::new(None), Condvar::new()));
+                guard.insert(text.to_owned(), SchemaCacheEntry::InFlight(slot));
+                None
+            }
+        }
+    };
+    if let Some(slot) = existing_waiter {
+        let (lock, signal) = &*slot;
+        let mut outcome = lock.lock().expect("GraphQL schema waiter poisoned");
+        loop {
+            if let Some(result) = outcome.as_ref() {
+                return result.clone().map_err(|message| anyhow!("{message}"));
+            }
+            outcome = signal
+                .wait(outcome)
+                .expect("GraphQL schema waiter poisoned");
+        }
+    }
+    let computed = parse_wire_json_uncached(text, false).map(Arc::new);
+    let stored_outcome = match &computed {
+        Ok(value) => Ok(Arc::clone(value)),
+        Err(error) => Err(error.to_string()),
+    };
+    let slot = {
+        let mut guard = cache.lock().expect("GraphQL schema cache poisoned");
+        match &stored_outcome {
+            Ok(value) => guard.insert(text.to_owned(), SchemaCacheEntry::Ready(Arc::clone(value))),
+            Err(_) => guard.remove(text),
+        }
+    };
+    if let Some(SchemaCacheEntry::InFlight(slot)) = slot
+        && let Ok(mut outcome) = slot.0.lock()
+    {
+        *outcome = Some(stored_outcome);
+        slot.1.notify_all();
+    }
+    computed
+}
+
 fn parse_wire_json_with_options(text: &str, include_tokens: bool) -> anyhow::Result<String> {
+    if !include_tokens && text.len() >= MIN_CACHED_SCHEMA_BYTES {
+        return parse_unlocated_cached(text).map(|cached| (*cached).clone());
+    }
+    parse_wire_json_uncached(text, include_tokens)
+}
+
+fn parse_wire_json_uncached(text: &str, include_tokens: bool) -> anyhow::Result<String> {
     let tree = apollo_parser::Parser::new(text).parse();
     if let Some(error) = tree.errors().next() {
         bail!(
@@ -317,6 +387,17 @@ pub fn run() -> anyhow::Result<()> {
 /// The `--parse-graphql` transform as a function, for the in-process binding.
 pub fn parse_json(input: &str) -> anyhow::Result<String> {
     let documents: Vec<ParseInput> = serde_json::from_str(input)?;
+    if documents.len() == 1 {
+        let (text, include_tokens) = documents[0].parts();
+        if !include_tokens && text.len() >= MIN_CACHED_SCHEMA_BYTES {
+            let cached = parse_unlocated_cached(text)?;
+            let mut out = String::with_capacity(cached.len() + 2);
+            out.push('[');
+            out.push_str(&cached);
+            out.push(']');
+            return Ok(out);
+        }
+    }
     let parsed: Vec<String> = if documents.len() > 1 {
         documents
             .par_iter()
