@@ -338,7 +338,7 @@ export function useResults() {
   return missing ? null : data;
 }
 
-export function Benchmarks() {
+export function Benchmarks({ history = false }: { history?: boolean }) {
   const data = useResults();
   if (data === null)
     return (
@@ -349,9 +349,11 @@ export function Benchmarks() {
     );
   return (
     <>
-      {data.suites.map(suite => (
-        <SuiteSection suite={suite} key={suite.id} />
-      ))}
+      {data.suites
+        .filter(suite => (suite.history ?? false) === history)
+        .map(suite => (
+          <SuiteSection suite={suite} key={suite.id} />
+        ))}
     </>
   );
 }
