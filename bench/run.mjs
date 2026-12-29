@@ -56,9 +56,10 @@ const nativeEnv = {
 };
 const eslint = join(repo, "node_modules/.bin/eslint");
 // oxlint is compared only where it runs the same rule code as ESLint and
-// lintrs: JS plugins (the n8n JS-plugin suite), and the custom typed rule it
-// cannot run. Its own rewrites of typescript-eslint's rules report different
-// findings, so they are not a like-for-like comparison. bench/setup.mjs
+// lintrs (the n8n JS-plugin suite and the large repo's JS plugins), on the
+// custom typed rule it cannot run, and in the large-repo suites, whose rules
+// were picked because oxlint's own versions report the same findings there. On
+// date-fns and n8n those versions report different findings. bench/setup.mjs
 // installs a pinned oxlint.
 const oxlintDir = join(bench, "oxlint/node_modules");
 const oxlint = join(oxlintDir, ".bin/oxlint");
@@ -756,6 +757,15 @@ const pkg = name =>
   ).version;
 const git = (dir, ...args) =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+const sources = [
+  "host",
+  "src",
+  "crates",
+  "lintrs-node",
+  "vendor",
+  "Cargo.toml",
+  "Cargo.lock",
+];
 const dateFns = () => ({
   repo: "https://github.com/date-fns/date-fns",
   ref: "v4.1.0",
@@ -773,7 +783,8 @@ const out = {
     node: execFileSync(join(node24, "node"), ["-v"], {
       encoding: "utf8",
     }).trim(),
-    lintrs: `${git(repo, "rev-parse", "--short", "HEAD")}${git(repo, "status", "--porcelain") ? "+working-tree" : ""}`,
+    // The last commit that changed what runs, not the harness or the docs.
+    lintrs: `${git(repo, "log", "-1", "--format=%h", "--", ...sources)}${git(repo, "status", "--porcelain", "--", ...sources) ? "+working-tree" : ""}`,
     eslint: pkg("eslint"),
     "typescript-eslint": pkg("typescript-eslint"),
     typescript: pkg("typescript"),
@@ -787,7 +798,7 @@ const out = {
     tsrs: "c21a36ef",
     // The oxlint compared against, separate from the one lintrs runs on.
     ...Object.fromEntries(
-      ["oxlint", "@oxlint/migrate"].map(name => [
+      ["oxlint", "@oxlint/migrate", "oxlint-tsgolint"].map(name => [
         `${name} (compared)`,
         JSON.parse(readFileSync(join(oxlintDir, name, "package.json"), "utf8"))
           .version,
