@@ -632,50 +632,66 @@ suites.push({
     },
   ],
 });
+const typedScenarios = eslintLimits => [
+  {
+    id: "eslint",
+    name: "ESLint",
+    description: "eslint CLI, no cache, 16 GB heap limit",
+    command: eslint,
+    args: inPackages("eslint.shared-typed.mjs"),
+    env: largeHeap,
+    ...eslintLimits,
+  },
+  {
+    id: "lintrs-in-process",
+    name: "lintrs (JS rules)",
+    description: "lintrs CLI, --concurrency auto",
+    command: join(native, "bin/lintrs"),
+    args: inPackages("eslint.shared-typed.mjs", ...auto),
+    env: inProcess(join(native, "lib/liblintrs.node")),
+  },
+  {
+    id: "lintrs-one-thread",
+    name: "lintrs (1 thread)",
+    description: "lintrs CLI, --concurrency off, its default",
+    command: join(native, "bin/lintrs"),
+    args: inPackages("eslint.shared-typed.mjs"),
+    env: inProcess(join(native, "lib/liblintrs.node")),
+  },
+  {
+    id: "oxlint-rust",
+    name: "oxlint (own rules)",
+    description: "oxlint --type-aware with tsgolint, default threads",
+    command: oxlint,
+    args: ["--type-aware", ...inPackages(".oxlintrc.typed.json")],
+    env: oxlintEnv,
+    output: "oxlint",
+  },
+];
 suites.push({
   ...large,
   cwd: join(bench, "large-repo-typed"),
   id: "large-repo-typed",
+  title: "A monorepo ESLint can finish: typed rules",
+  description:
+    "Four rules that need type information and five syntax rules on 100 generated tsconfig projects. ESLint and lintrs run typescript-eslint's rules; oxlint runs its own versions, in Rust and in a separate Go type checker.",
+  config:
+    "bench/large-repo.mjs --projects 100: eslint.shared-typed.mjs, projectService",
+  scenarios: typedScenarios(),
+});
+suites.push({
+  ...large,
+  id: "large-repo-typed-full",
   title: "A large monorepo: typed rules",
   description:
-    "Four rules that need type information and five syntax rules on 250 projects: on 1,000, ESLint runs out of memory with a 16 GB heap. ESLint and lintrs run typescript-eslint's rules; oxlint runs its own, in Rust and in a separate Go type checker.",
-  config:
-    "bench/large-repo.mjs --projects 250: eslint.shared-typed.mjs, projectService",
-  scenarios: [
-    {
-      id: "eslint",
-      name: "ESLint",
-      description: "eslint CLI, no cache, 16 GB heap limit",
-      command: eslint,
-      args: inPackages("eslint.shared-typed.mjs"),
-      env: largeHeap,
+    "The same typed rules on all 1,000 projects. ESLint keeps every project it opens in memory and does not finish, so the baseline is lintrs.",
+  config: "bench/large-repo.mjs: eslint.shared-typed.mjs, projectService",
+  scenarios: typedScenarios({
+    unsupported: {
+      pattern: /heap out of memory/u,
+      reason: "runs out of memory with a 16 GB heap",
     },
-    {
-      id: "lintrs-in-process",
-      name: "lintrs (JS rules)",
-      description: "lintrs CLI, --concurrency auto",
-      command: join(native, "bin/lintrs"),
-      args: inPackages("eslint.shared-typed.mjs", ...auto),
-      env: inProcess(join(native, "lib/liblintrs.node")),
-    },
-    {
-      id: "lintrs-one-thread",
-      name: "lintrs (1 thread)",
-      description: "lintrs CLI, --concurrency off, its default",
-      command: join(native, "bin/lintrs"),
-      args: inPackages("eslint.shared-typed.mjs"),
-      env: inProcess(join(native, "lib/liblintrs.node")),
-    },
-    {
-      id: "oxlint-rust",
-      name: "oxlint (own rules)",
-      description: "oxlint --type-aware with tsgolint, default threads",
-      command: oxlint,
-      args: ["--type-aware", ...inPackages(".oxlintrc.typed.json")],
-      env: oxlintEnv,
-      output: "oxlint",
-    },
-  ],
+  }),
 });
 // The same runs with past releases from npm, oldest first, against this build.
 const release = version => ({

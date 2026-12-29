@@ -133,15 +133,27 @@ if (process.argv.includes("--large")) setupLarge();
 
 // The generated monorepo, and past lintrs releases to run on it.
 function setupLarge() {
-  const generate = (...args) =>
+  // ESLint runs out of memory with typed rules on the full size.
+  for (const [name, projects] of [
+    ["large-repo", "1000"],
+    ["large-repo-typed", "100"],
+  ]) {
+    const out = join(work, name);
     execFileSync(
       process.execPath,
-      [join(import.meta.dirname, "large-repo.mjs"), ...args],
+      [
+        join(import.meta.dirname, "large-repo.mjs"),
+        "--projects",
+        projects,
+        "--out",
+        out,
+      ],
       { stdio: "inherit" },
     );
-  generate();
-  // ESLint runs out of memory with typed rules on the full size.
-  generate("--projects", "250", "--out", join(work, "large-repo-typed"));
+    // Its own repository, or oxlint applies this one's .gitignore and finds
+    // no files.
+    execFileSync("git", ["init", "-q", out], { stdio: "inherit" });
+  }
   for (const version of releases) {
     const dir = join(work, "releases", version);
     if (existsSync(join(dir, "node_modules/.bin/lintrs"))) continue;
