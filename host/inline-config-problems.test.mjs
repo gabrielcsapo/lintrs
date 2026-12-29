@@ -221,3 +221,32 @@ test("--no-inline-config ignores directives and inline configs without emitting 
     }
   }
 });
+
+test("`linterOptions.noInlineConfig` warnings survive output formats that keep no source", t => {
+  const dir = mkdtempSync(join(import.meta.dirname, ".fixture-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+  const config = join(dir, "eslint.config.mjs");
+  writeFileSync(
+    config,
+    `export default [{ files: ["**/*.js"], linterOptions: { noInlineConfig: true }, rules: { "no-debugger": "error" } }];\n`,
+  );
+  writeFileSync(join(dir, "a.js"), "/* eslint-disable */\nexport {};\n");
+  writeFileSync(join(dir, "b.js"), "// eslint-disable-line\nexport {};\n");
+  for (const concurrency of ["off", "2"]) {
+    const result = spawnSync(
+      binary,
+      [
+        "-c",
+        config,
+        "--max-warnings",
+        "0",
+        "--concurrency",
+        concurrency,
+      ].concat(["a.js", "b.js"]),
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout.match(/has no effect because/gu)?.length, 2);
+  }
+});

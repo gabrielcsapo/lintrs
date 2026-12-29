@@ -1203,7 +1203,9 @@ export async function runHost({
       const { severity, options } = ruleSetting;
       if (!current.normalized) {
         if (
-          (noInlineConfig || current.cached.noInlineConfig) &&
+          // `linterOptions.noInlineConfig` still reads the comments: each
+          // one gets a warning that it has no effect.
+          noInlineConfig &&
           !current.cached.handledInlineGlobals &&
           !isFixing &&
           !keepSource &&
