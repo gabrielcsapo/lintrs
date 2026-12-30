@@ -1,3 +1,5 @@
+import { symbolName } from "./type-services/state.mjs";
+
 export function createLazyObjects({
   sdk,
   project,
@@ -160,10 +162,7 @@ export function createLazyObjects({
           } else {
             if (key === "reference") return header.reference;
             if (key === "escapedName") return read("name");
-            if (key === "name") {
-              const name = read("name");
-              return name.startsWith("___") ? name.slice(1) : name;
-            }
+            if (key === "name") return symbolName(read("name"));
             if (key === "getName" || key === "getEscapedName")
               return bind(
                 key,

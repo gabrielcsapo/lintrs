@@ -31,6 +31,10 @@ const documentation = [
       { text: "Overview", link: "/guide/rules" },
       { text: "JavaScript rules", link: "/guide/js-rules" },
       { text: "Rust rules", link: "/guide/rust-rules" },
+      {
+        text: "typescript-eslint in Rust",
+        link: "/guide/typescript-rules",
+      },
       { text: "Packaging Rust rules", link: "/guide/packaging" },
       { text: "Testing rules", link: "/guide/testing-rules" },
     ],

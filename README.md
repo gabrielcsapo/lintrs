@@ -3,7 +3,9 @@
 Run the rules in your existing `eslint.config.mjs`, typed typescript-eslint
 rules included, with [oxc](https://oxc.rs) parsing and a native TypeScript 7
 checker from [tsrs](https://github.com/oxc-project/tsrs). Write new type-aware
-rules in JavaScript or Rust. lintrs ships no rules of its own.
+rules in JavaScript or Rust. lintrs ships no rules of its own, only optional
+[Rust versions](https://gabrielcsapo.github.io/lintrs/guide/typescript-rules) of
+two costly typescript-eslint rules.
 
 **Docs: <https://gabrielcsapo.github.io/lintrs/>**
 
@@ -53,4 +55,6 @@ See [Contributing](https://gabrielcsapo.github.io/lintrs/contributing).
 
 MIT. `vendor/tsrs_api/` is a modified copy of `tsrs_api` from
 [tsrs](https://github.com/oxc-project/tsrs) (Apache-2.0, oxc-project); see
-`NOTICE`.
+`NOTICE`. `crates/typescript-rules` ports rules from
+[typescript-eslint](https://github.com/typescript-eslint/typescript-eslint)
+(MIT).

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./native": "./native.mjs",
+    "./typescript": "./typescript.mjs",
     "./package.json": "./package.json"
   }
 }

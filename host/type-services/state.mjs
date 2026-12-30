@@ -40,3 +40,13 @@ export class NodeProxies {
     file.set(index, proxy);
   }
 }
+
+// TypeScript's `symbolName`: the name as written. `escapedName` puts one more
+// underscore before a name starting with two, and mangles the private `#x` to
+// `__#1@#x`.
+export function symbolName(escapedName) {
+  if (!escapedName.startsWith("__")) return escapedName;
+  if (escapedName.startsWith("__#"))
+    return escapedName.slice(escapedName.indexOf("@") + 1);
+  return escapedName.startsWith("___") ? escapedName.slice(1) : escapedName;
+}

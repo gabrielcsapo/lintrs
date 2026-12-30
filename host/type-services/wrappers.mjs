@@ -1,5 +1,5 @@
 import { profiler } from "../profile.mjs";
-import { IdentityMap } from "./state.mjs";
+import { IdentityMap, symbolName } from "./state.mjs";
 import { displayParts, docTags } from "./wrapping.mjs";
 
 export const RAW = Symbol("lintrs.raw");
@@ -794,7 +794,7 @@ export function createWrappers(ctx) {
     constructor(raw) {
       this[RAW] = raw;
       this.id = raw.id;
-      this.name = raw.name;
+      this.name = symbolName(raw.escapedName);
       this.escapedName = raw.escapedName;
       this.flags = flags.symbol(raw.flags);
       this.checkFlags = raw.checkFlags;

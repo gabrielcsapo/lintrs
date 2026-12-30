@@ -79,6 +79,7 @@ rmSync(staging, { recursive: true, force: true });
 mkdirSync(join(staging, "bin"), { recursive: true });
 cpSync(join(native, "bin/lintrs"), join(staging, "bin/lintrs"));
 cpSync(join(native, "lib"), join(staging, "lib"), { recursive: true });
+cpSync(join(native, "rules"), join(staging, "rules"), { recursive: true });
 for (const file of [
   "package.json",
   "package-lock.json",
