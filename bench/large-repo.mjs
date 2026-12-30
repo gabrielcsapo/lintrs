@@ -15,6 +15,8 @@
 //                       oxlint's own Rust versions of them
 //   eslint.shared-typed.mjs, .oxlintrc.typed.json
 //                       5 syntax and 4 typed rules, in oxlint's own versions
+//   eslint.shared-typed-rust.mjs
+//                       the same with the Rust rules lintrs ships
 import {
   existsSync,
   mkdirSync,
@@ -113,6 +115,11 @@ const source = (project, file) => {
       "export function report() {",
       '  let id = "a";',
       "  load0(id);",
+      "}",
+      // One finding of await-thenable and two of no-unnecessary-condition.
+      "export async function check(item: Item0) {",
+      "  const count = await item.count;",
+      "  return count > 0 && item.id !== undefined ? item?.tags : [];",
       "}",
     );
   return `${lines.join("\n")}\n`;
@@ -326,6 +333,13 @@ write(
     },
     { core: "", typescript: "@typescript-eslint/", typed: true },
   ),
+);
+write(
+  "eslint.shared-typed-rust.mjs",
+  `import { withNativeTypescriptRules } from ${JSON.stringify(new URL("../host/native/typescript.mjs", import.meta.url).href)};
+import config from "./eslint.shared-typed.mjs";
+export default withNativeTypescriptRules(config);
+`,
 );
 const oxlintrc = (path, plugins, options) =>
   write(

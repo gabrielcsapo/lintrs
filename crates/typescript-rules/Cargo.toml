@@ -1,0 +1,13 @@
+[package]
+name = "lintrs-typescript-rules"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# A rule crate, compiled against the rule API like anyone else's, so it is not
+# part of the root workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]

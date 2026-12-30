@@ -18,4 +18,5 @@ configured (severity, options, per-file overrides), suppressed
 - **JavaScript** for portability and to keep using existing plugins. Rules
   use ESLint's `create(context)` API; see [Limitations](./limitations) for gaps.
 - **Rust** for checker-heavy hot rules — they share the program and checker
-  and skip the JS rule runtime. See [Benchmarks](/benchmarks).
+  and skip the JS rule runtime. See [Benchmarks](/benchmarks). lintrs ships
+  [two typescript-eslint rules](./typescript-rules) this way.

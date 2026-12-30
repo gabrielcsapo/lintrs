@@ -27,6 +27,7 @@ target/lintrs-native/
   lib/liblintrs.{dylib,so}     # the rest of lintrs; links the rule API
   lib/liblintrs.node           # thin Node addon wrapper (napi entry)
   lib/libstd-*.{dylib,so}     # shared libstd the dylib and rules link against
+  rules/typescript/           # crates/typescript-rules, prebuilt
   sdk/deps/                   # metadata of the rule API's dependencies
 ```
 
@@ -46,6 +47,7 @@ npm run dist
 cargo test --locked -p lintrs
 cargo test --locked -p tsrs_api           # vendored tsrs_api, including lintrs' extensions
 npm run build:native                      # JavaScript rules need lib/liblintrs.node
+node host/native/build.mjs crates/typescript-rules --check  # after build:native
 npm run test:host   # `pretest:host` runs `cargo build --locked` first
 ```
 
@@ -54,6 +56,14 @@ suggestions, suppressions and UTF-16 locations. Guards keep ESLint's lint
 engine and the JS TypeScript checker out of the native host. The `lintrs_`
 tests in `vendor/tsrs_api` cover the query, symbol-index and
 checker-lifecycle extensions.
+
+## The typescript-eslint rules in Rust
+
+`crates/typescript-rules` ports rules from one typescript-eslint release, named
+in `src/lib.rs` and the [guide](/guide/typescript-rules). To move to a newer
+one, port the changes to the rules' sources, refresh the cases in
+`host/test-support/typescript-eslint` from its tests, and run
+`host/native-typescript.test.mjs`.
 
 ## The vendored oxlint runtime
 

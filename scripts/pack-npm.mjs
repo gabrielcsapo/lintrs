@@ -155,6 +155,7 @@ writeFileSync(
       },
       exports: {
         "./native": "./host/native/index.mjs",
+        "./typescript": "./host/native/typescript.mjs",
         "./package.json": "./package.json",
       },
       files: [
@@ -187,6 +188,7 @@ mkdirSync(join(platform, "lib"), { recursive: true });
 cpSync(join(native, "bin/lintrs"), join(platform, "bin/lintrs"));
 chmodSync(join(platform, "bin/lintrs"), 0o755);
 cpSync(join(native, "lib"), join(platform, "lib"), { recursive: true });
+cpSync(join(native, "rules"), join(platform, "rules"), { recursive: true });
 cpSync(join(root, "LICENSE"), join(platform, "LICENSE"));
 const platformManifest = {
   name: platformDir,
@@ -194,7 +196,7 @@ const platformManifest = {
   description: `Prebuilt lintrs binary for ${platformDir.split("/")[1]}`,
   license: "MIT",
   repository: { type: "git", url: "https://github.com/gabrielcsapo/lintrs" },
-  files: ["bin", "lib"],
+  files: ["bin", "lib", "rules"],
   lintrs: { abi },
 };
 if (process.platform === "darwin") {

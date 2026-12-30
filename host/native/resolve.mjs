@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 
 import { buildCrate, platformKey } from "./build.mjs";
-import { nativeAbi } from "./home.mjs";
+import { nativeAbi, nativeHome } from "./home.mjs";
 
 export function nativeLibraryKey(meta) {
   const prebuiltEnv = process.env.LINTRS_NATIVE_PREBUILT ?? "";
@@ -11,6 +11,7 @@ export function nativeLibraryKey(meta) {
     meta.root,
     meta.crate,
     meta.prebuilt,
+    meta.bundled,
     prebuiltEnv,
     prebuiltEnv.includes("plugin:") ? meta.plugin : "",
     process.env.LINTRS_NO_NATIVE_BUILD ?? "",
@@ -202,7 +203,7 @@ function resolveOverrideDirectory(meta, crateDir) {
 // of time), followed by `meta.prebuilt` packages, followed by building `crate`
 // from source unless `LINTRS_NO_NATIVE_BUILD=1` forbids Cargo builds.
 export function resolveNativeLibrary(meta) {
-  const { plugin, rule, crate, prebuilt, root } = meta;
+  const { plugin, rule, crate, prebuilt, bundled, root } = meta;
   const crateDir = crate === undefined ? undefined : resolve(root, crate);
   const overrideDir = resolveOverrideDirectory(meta, crateDir);
   if (overrideDir !== undefined) {
@@ -213,6 +214,14 @@ export function resolveNativeLibrary(meta) {
           `${plugin}/${rule}: missing package.json`,
       );
     return loadPrebuiltManifest(manifestPath, overrideDir);
+  }
+  if (bundled !== undefined) {
+    const manifestPath = join(nativeHome(), "rules", bundled, "package.json");
+    if (!existsSync(manifestPath))
+      throw new Error(
+        `${plugin}/${rule} ships with lintrs, but ${manifestPath} is missing`,
+      );
+    return loadPrebuiltManifest(manifestPath, manifestPath);
   }
   if (prebuilt !== undefined) {
     const key = platformKey();

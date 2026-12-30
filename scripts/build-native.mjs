@@ -10,6 +10,7 @@
 //                          compiling rule crates via
 //                          --extern lintrs=<lib>/liblintrs_rule_api.*
 //                          -L dependency=<sdk>/deps
+//   rules/typescript      — the prebuilt rules of @lintrs/cli/typescript
 // Usage: node scripts/build-native.mjs [--out <dir>]
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -24,6 +25,7 @@ import {
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
+import { packageCrate } from "../host/native/build.mjs";
 import { ensureCompiledSdk, tsrsSdkRoot } from "../host/type-services/sdk.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -293,6 +295,16 @@ for (const id of closure) {
   }
 }
 
+// The rules that ship with lintrs, compiled against the layout just staged.
+delete process.env.LINTRS_SDK_DIR;
+delete process.env.LINTRS_IN_PROCESS_BINDING;
+process.env.LINTRS_NATIVE_HOME = outDir;
+console.log("[build-native] rules: crates/typescript-rules");
+const bundledRules = packageCrate(
+  join(root, "crates/typescript-rules"),
+  join(outDir, "rules/typescript"),
+);
+
 // Pre-emit the pinned tsrs SDK into cache so local native runs load plain ESM
 // immediately without cold-start emission.
 ensureCompiledSdk(tsrsSdkRoot(root));
@@ -308,6 +320,7 @@ const report = {
     [`lib/${ruleApiName}`]: size(lib(ruleApiName)),
     "lib/liblintrs.node": size(lib("liblintrs.node")),
     [`lib/${std}`]: size(lib(std)),
+    [`rules/typescript/${basename(bundledRules)}`]: size(bundledRules),
     "sdk/deps": { files: copied, bytes: dirSize(sdkDeps) },
   },
 };

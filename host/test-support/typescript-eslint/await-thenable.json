@@ -1,0 +1,1174 @@
+[
+ {
+  "code": "\nasync function test() {\n  await Promise.resolve('value');\n  await Promise.reject(new Error('message'));\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  await (async () => true)();\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  function returnsPromise() {\n    return Promise.resolve('value');\n  }\n  await returnsPromise();\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  async function returnsPromiseAsync() {}\n  await returnsPromiseAsync();\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  let anyValue: any;\n  await anyValue;\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  let unknownValue: unknown;\n  await unknownValue;\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  const numberPromise: Promise<number>;\n  await numberPromise;\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  class Foo extends Promise<number> {}\n  const foo: Foo = Foo.resolve(2);\n  await foo;\n\n  class Bar extends Foo {}\n  const bar: Bar = Bar.resolve(2);\n  await bar;\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  await (Math.random() > 0.5 ? numberPromise : 0);\n  await (Math.random() > 0.5 ? foo : 0);\n  await (Math.random() > 0.5 ? bar : 0);\n\n  const intersectionPromise: Promise<number> & number;\n  await intersectionPromise;\n}\n    "
+ },
+ {
+  "code": "\nasync function test() {\n  class Thenable {\n    then(callback: () => {}) {}\n  }\n  const thenable = new Thenable();\n\n  await thenable;\n}\n    "
+ },
+ {
+  "code": "\n// https://github.com/DefinitelyTyped/DefinitelyTyped/blob/master/types/promise-polyfill/index.d.ts\n// Type definitions for promise-polyfill 6.0\n// Project: https://github.com/taylorhakes/promise-polyfill\n// Definitions by: Steve Jenkins <https://github.com/skysteve>\n//                 Daniel Cassidy <https://github.com/djcsdy>\n// Definitions: https://github.com/DefinitelyTyped/DefinitelyTyped\n\ninterface PromisePolyfillConstructor extends PromiseConstructor {\n  _immediateFn?: (handler: (() => void) | string) => void;\n}\n\ndeclare const PromisePolyfill: PromisePolyfillConstructor;\n\nasync function test() {\n  const promise = new PromisePolyfill(() => {});\n\n  await promise;\n}\n    "
+ },
+ {
+  "code": "\n// https://github.com/DefinitelyTyped/DefinitelyTyped/blob/master/types/bluebird/index.d.ts\n// Type definitions for bluebird 3.5\n// Project: https://github.com/petkaantonov/bluebird\n// Definitions by: Leonard Hecker <https://github.com/lhecker>\n// Definitions: https://github.com/DefinitelyTyped/DefinitelyTyped\n// TypeScript Version: 2.8\n\n/*!\n * The code following this comment originates from:\n *   https://github.com/types/npm-bluebird\n *\n * Note for browser users: use bluebird-global typings instead of this one\n * if you want to use Bluebird via the global Promise symbol.\n *\n * Licensed under:\n *   The MIT License (MIT)\n *\n *   Copyright (c) 2016 unional\n *\n *   Permission is hereby granted, free of charge, to any person obtaining a copy\n *   of this software and associated documentation files (the \"Software\"), to deal\n *   in the Software without restriction, including without limitation the rights\n *   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n *   copies of the Software, and to permit persons to whom the Software is\n *   furnished to do so, subject to the following conditions:\n *\n *   The above copyright notice and this permission notice shall be included in\n *   all copies or substantial portions of the Software.\n *\n *   THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n *   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n *   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n *   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n *   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n *   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\n *   THE SOFTWARE.\n */\n\ntype Constructor<E> = new (...args: any[]) => E;\ntype CatchFilter<E> = ((error: E) => boolean) | (object & E);\ntype IterableItem<R> = R extends Iterable<infer U> ? U : never;\ntype IterableOrNever<R> = Extract<R, Iterable<any>>;\ntype Resolvable<R> = R | PromiseLike<R>;\ntype IterateFunction<T, R> = (\n  item: T,\n  index: number,\n  arrayLength: number,\n) => Resolvable<R>;\n\ndeclare class Bluebird<R> implements PromiseLike<R> {\n  then<U>(\n    onFulfill?: (value: R) => Resolvable<U>,\n    onReject?: (error: any) => Resolvable<U>,\n  ): Bluebird<U>; // For simpler signature help.\n  then<TResult1 = R, TResult2 = never>(\n    onfulfilled?: ((value: R) => Resolvable<TResult1>) | null,\n    onrejected?: ((reason: any) => Resolvable<TResult2>) | null,\n  ): Bluebird<TResult1 | TResult2>;\n}\n\ndeclare const bluebird: Bluebird;\n\nasync function test() {\n  await bluebird;\n}\n    "
+ },
+ {
+  "code": "\nconst doSomething = async (\n  obj1: { a?: { b?: { c?: () => Promise<void> } } },\n  obj2: { a?: { b?: { c: () => Promise<void> } } },\n  obj3: { a?: { b: { c?: () => Promise<void> } } },\n  obj4: { a: { b: { c?: () => Promise<void> } } },\n  obj5: { a?: () => { b?: { c?: () => Promise<void> } } },\n  obj6?: { a: { b: { c?: () => Promise<void> } } },\n  callback?: () => Promise<void>,\n): Promise<void> => {\n  await obj1.a?.b?.c?.();\n  await obj2.a?.b?.c();\n  await obj3.a?.b.c?.();\n  await obj4.a.b.c?.();\n  await obj5.a?.().b?.c?.();\n  await obj6?.a.b.c?.();\n\n  await callback?.();\n};\n    "
+ },
+ {
+  "code": "\nasync function* asyncYieldNumbers() {\n  yield 1;\n  yield 2;\n  yield 3;\n}\nfor await (const value of asyncYieldNumbers()) {\n  console.log(value);\n}\n      "
+ },
+ {
+  "code": "\ndeclare const anee: any;\nasync function forAwait() {\n  for await (const value of anee) {\n    console.log(value);\n  }\n}\n      "
+ },
+ {
+  "code": "\ndeclare const asyncIter: AsyncIterable<string> | Iterable<string>;\nfor await (const s of asyncIter) {\n}\n      "
+ },
+ {
+  "code": "\ndeclare const d: AsyncDisposable;\n\nawait using foo = d;\n\nexport {};\n      "
+ },
+ {
+  "code": "\nusing foo = {\n  [Symbol.dispose]() {},\n};\n\nexport {};\n      "
+ },
+ {
+  "code": "\nawait using foo = 3 as any;\n\nexport {};\n      "
+ },
+ {
+  "code": "\nusing foo = {\n  async [Symbol.dispose]() {},\n};\n\nexport {};\n      "
+ },
+ {
+  "code": "\ndeclare const maybeAsyncDisposable: Disposable | AsyncDisposable;\nasync function foo() {\n  await using _ = maybeAsyncDisposable;\n}\n      "
+ },
+ {
+  "code": "\nasync function iterateUsing(arr: Array<AsyncDisposable>) {\n  for (await using foo of arr) {\n  }\n}\n      "
+ },
+ {
+  "code": "\nasync function wrapper<T>(value: T) {\n  return await value;\n}\n      "
+ },
+ {
+  "code": "\nasync function wrapper<T extends unknown>(value: T) {\n  return await value;\n}\n      "
+ },
+ {
+  "code": "\nasync function wrapper<T extends any>(value: T) {\n  return await value;\n}\n      "
+ },
+ {
+  "code": "\nasync function wrapper<T extends Promise<unknown>>(value: T) {\n  return await value;\n}\n      "
+ },
+ {
+  "code": "\nasync function wrapper<T extends number | Promise<unknown>>(value: T) {\n  return await value;\n}\n      "
+ },
+ {
+  "code": "\nclass C<T> {\n  async wrapper<T>(value: T) {\n    return await value;\n  }\n}\n      "
+ },
+ {
+  "code": "\nclass C<R> {\n  async wrapper<T extends R>(value: T) {\n    return await value;\n  }\n}\n      "
+ },
+ {
+  "code": "\nclass C<R extends unknown> {\n  async wrapper<T extends R>(value: T) {\n    return await value;\n  }\n}\n      "
+ },
+ {
+  "code": "\n// @ts-expect-error\nPromise.all();\n      "
+ },
+ {
+  "code": "\nPromise.all([,]);\n      "
+ },
+ {
+  "code": "\ndeclare const x: unknown;\n\n// @ts-expect-error\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: any;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Array<Promise<unknown>>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Array<Promise<number>> | Array<Promise<string>>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Array<Promise<number> | Promise<string>>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\nfunction f<T>(x: Array<Promise<T>>) {\n  Promise.all(x);\n}\n      "
+ },
+ {
+  "code": "\nfunction f<T extends Promise<unknown>>(x: Array<T>) {\n  Promise.all(x);\n}\n      "
+ },
+ {
+  "code": "\ndeclare const x: Array<unknown>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Array<any>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: number | Array<Promise<number>>;\n\n// @ts-expect-error\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: [Promise<unknown>, Promise<void>];\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: [Promise<number>] | [Promise<string>];\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: [Promise<number> | Promise<string>];\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\nfunction f<T>(x: [Promise<T>]) {\n  Promise.all(x);\n}\n      "
+ },
+ {
+  "code": "\nfunction f<T extends Promise<unknown>>(x: [T]) {\n  Promise.all(x);\n}\n      "
+ },
+ {
+  "code": "\ndeclare const x: [unknown, any];\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: number | [Promise<number>];\n\n// @ts-expect-error\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Iterable<Promise<unknown>>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Iterable<Promise<number>> | Iterable<Promise<string>>;\n\n// @ts-expect-error\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Iterable<Promise<number | string>>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\nfunction f<T>(x: Iterable<Promise<T>>) {\n  Promise.all(x);\n}\n      "
+ },
+ {
+  "code": "\nfunction f<T extends Promise<unknown>>(x: Iterable<T>) {\n  Promise.all(x);\n}\n      "
+ },
+ {
+  "code": "\ndeclare const x: Iterable<unknown>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Iterable<any>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: number | Iterable<Promise<number>>;\n\n// @ts-expect-error\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Iterable<Promise<unknown>, number>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Iterable<Promise<string>> | Array<Promise<string>>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x:\n  Iterable<Promise<string>> | [Promise<string>, Promise<unknown>];\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Array<Promise<string>> | [Promise<string>, Promise<unknown>];\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\n// @ts-expect-error\nPromise.all(1);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Promise<number>;\n\n// @ts-expect-error\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ninterface MyArray<Unused, T> extends Array<T> {}\ndeclare const x: MyArray<null, Promise<void>>;\n\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\nfunction* x() {\n  yield Promise.resolve(1);\n  yield Promise.resolve(2);\n  yield Promise.resolve(3);\n}\n\nPromise.all(x());\n      "
+ },
+ {
+  "code": "\nfunction* x() {\n  yield 1 as unknown;\n}\n\nPromise.all(x());\n      "
+ },
+ {
+  "code": "\nfunction* x() {\n  yield 1 as any;\n}\n\nPromise.all(x());\n      "
+ },
+ {
+  "code": "\ndeclare const x: Generator<Promise<number>>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Generator<unknown>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: Generator<any>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: ReadonlyArray<Promise<number>>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: ReadonlyArray<unknown>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\ndeclare const x: ReadonlyArray<any>;\nPromise.all(x);\n      "
+ },
+ {
+  "code": "\nPromise.all([Promise.resolve(1), Promise.resolve(2), Promise.resolve(3)]);\n      "
+ },
+ {
+  "code": "\ndeclare const _unknown_: unknown;\n\nPromise.all([\n  _unknown_,\n  Promise.resolve(1),\n  Promise.resolve(2),\n  Promise.resolve(3),\n]);\n      "
+ },
+ {
+  "code": "\ndeclare const _any_: any;\n\nPromise.all([\n  _any_,\n  Promise.resolve(1),\n  Promise.resolve(2),\n  Promise.resolve(3),\n]);\n      "
+ },
+ {
+  "code": "\ndeclare const _promise_: Promise<number | string>;\n\nPromise.all([\n  _promise_,\n  Promise.resolve(1),\n  Promise.resolve(2),\n  Promise.resolve(3),\n]);\n      "
+ },
+ {
+  "code": "\nPromise.all([\n  Promise.resolve(1),\n  Promise.resolve(2),\n  Promise.resolve(3),\n  ...[Promise.resolve(4), Promise.resolve(5), Promise.resolve(6)],\n]);\n      "
+ },
+ {
+  "code": "\ndeclare const maybePromise: Promise<number> | number;\n\nPromise.all([\n  maybePromise,\n  Promise.resolve(1),\n  Promise.resolve(2),\n  Promise.resolve(3),\n]);\n      "
+ },
+ {
+  "code": "\ndeclare const maybePromises: (number | Promise<number>)[];\nPromise.all(maybePromises);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const maybePromises: [number, Promise<number>];\nPromise.all(maybePromises);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const maybePromises: number[] | Promise<number>[];\nPromise.all(maybePromises);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ]
+ },
+ {
+  "code": "\nPromise.all([1, 2, Promise.resolve(3)]);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const maybePromise: number | Promise<number>;\nPromise.all([1, maybePromise]);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ]
+ },
+ {
+  "code": "\nPromise.all([]);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ]
+ },
+ {
+  "code": "\nPromise.all('abc');\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ]
+ },
+ {
+  "code": "\nfunction test<T extends Iterable<number | Promise<number>>>(maybePromises: T) {\n  Promise.all(maybePromises);\n}\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ]
+ },
+ {
+  "code": "await 0;",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 1,
+    "endLine": 1,
+    "endColumn": 8,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "0;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "await 'value';",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 1,
+    "endLine": 1,
+    "endColumn": 14,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "'value';"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "async () => await (Math.random() > 0.5 ? '' : 0);",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 13,
+    "endLine": 1,
+    "endColumn": 49,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "async () => (Math.random() > 0.5 ? '' : 0);"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "async () => await(Math.random() > 0.5 ? '' : 0);",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 13,
+    "endLine": 1,
+    "endColumn": 48,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "async () => (Math.random() > 0.5 ? '' : 0);"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "const test = async () => await { a: 1 };",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 26,
+    "endLine": 1,
+    "endColumn": 40,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "const test = async () => ({ a: 1 });"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "const test = async () => await { a: 1 }.a;",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 26,
+    "endLine": 1,
+    "endColumn": 42,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "const test = async () => ({ a: 1 }.a);"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "const test = async () => await ({ a: 1 });",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 26,
+    "endLine": 1,
+    "endColumn": 42,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "const test = async () => ({ a: 1 });"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "const test = async () => (await { a: 1 });",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 27,
+    "endLine": 1,
+    "endColumn": 41,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "const test = async () => ({ a: 1 });"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const cond: boolean;\nconst test = async () => (cond ? await { a: 1 } : 2);\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 34,
+    "endLine": 3,
+    "endColumn": 48,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\ndeclare const cond: boolean;\nconst test = async () => (cond ? { a: 1 } : 2);\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "const test = async () => await /* comment */ 1;",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 26,
+    "endLine": 1,
+    "endColumn": 47,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "const test = async () => /* comment */ 1;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "const test = async () => await /* comment */ { a: 1 };",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 1,
+    "column": 26,
+    "endLine": 1,
+    "endColumn": 54,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "const test = async () => /* comment */ ({ a: 1 });"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nasync function test() {\n  await { a: 1 };\n}\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 3,
+    "endLine": 3,
+    "endColumn": 17,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nasync function test() {\n  ({ a: 1 });\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nasync function test() {\n  await function () {};\n}\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 3,
+    "endLine": 3,
+    "endColumn": 23,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nasync function test() {\n  (function () {});\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nasync function test() {\n  await class {};\n}\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 3,
+    "endLine": 3,
+    "endColumn": 17,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nasync function test() {\n  (class {});\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nclass NonPromise extends Array {}\nawait new NonPromise();\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 1,
+    "endLine": 3,
+    "endColumn": 23,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nclass NonPromise extends Array {}\nnew NonPromise();\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nasync function test() {\n  class IncorrectThenable {\n    then() {}\n  }\n  const thenable = new IncorrectThenable();\n\n  await thenable;\n}\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 8,
+    "column": 3,
+    "endLine": 8,
+    "endColumn": 17,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nasync function test() {\n  class IncorrectThenable {\n    then() {}\n  }\n  const thenable = new IncorrectThenable();\n\n  thenable;\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const callback: (() => void) | undefined;\nawait callback?.();\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 1,
+    "endLine": 3,
+    "endColumn": 19,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\ndeclare const callback: (() => void) | undefined;\ncallback?.();\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const obj: { a?: { b?: () => void } };\nawait obj.a?.b?.();\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 1,
+    "endLine": 3,
+    "endColumn": 19,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\ndeclare const obj: { a?: { b?: () => void } };\nobj.a?.b?.();\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const obj: { a: { b: { c?: () => void } } } | undefined;\nawait obj?.a.b.c?.();\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 1,
+    "endLine": 3,
+    "endColumn": 21,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\ndeclare const obj: { a: { b: { c?: () => void } } } | undefined;\nobj?.a.b.c?.();\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nfunction* yieldNumbers() {\n  yield 1;\n  yield 2;\n  yield 3;\n}\nfor await (const value of yieldNumbers()) {\n  console.log(value);\n}\n      ",
+  "errors": [
+   {
+    "messageId": "forAwaitOfNonAsyncIterable",
+    "line": 7,
+    "column": 1,
+    "endLine": 7,
+    "endColumn": 42,
+    "suggestions": [
+     {
+      "messageId": "convertToOrdinaryFor",
+      "output": "\nfunction* yieldNumbers() {\n  yield 1;\n  yield 2;\n  yield 3;\n}\nfor (const value of yieldNumbers()) {\n  console.log(value);\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nfunction* yieldNumberPromises() {\n  yield Promise.resolve(1);\n  yield Promise.resolve(2);\n  yield Promise.resolve(3);\n}\nfor await (const value of yieldNumberPromises()) {\n  console.log(value);\n}\n      ",
+  "errors": [
+   {
+    "messageId": "forAwaitOfNonAsyncIterable",
+    "line": 7,
+    "column": 1,
+    "endLine": 7,
+    "endColumn": 49,
+    "suggestions": [
+     {
+      "messageId": "convertToOrdinaryFor",
+      "output": "\nfunction* yieldNumberPromises() {\n  yield Promise.resolve(1);\n  yield Promise.resolve(2);\n  yield Promise.resolve(3);\n}\nfor (const value of yieldNumberPromises()) {\n  console.log(value);\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const disposable: Disposable;\nasync function foo() {\n  await using d = disposable;\n}\n      ",
+  "errors": [
+   {
+    "messageId": "awaitUsingOfNonAsyncDisposable",
+    "line": 4,
+    "column": 19,
+    "endLine": 4,
+    "endColumn": 29,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\ndeclare const disposable: Disposable;\nasync function foo() {\n  using d = disposable;\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nasync function foo() {\n  await using _ = {\n    async [Symbol.dispose]() {},\n  };\n}\n      ",
+  "errors": [
+   {
+    "messageId": "awaitUsingOfNonAsyncDisposable",
+    "line": 3,
+    "column": 19,
+    "endLine": 5,
+    "endColumn": 4,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nasync function foo() {\n  using _ = {\n    async [Symbol.dispose]() {},\n  };\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const disposable: Disposable;\ndeclare const asyncDisposable: AsyncDisposable;\nasync function foo() {\n  await using a = disposable,\n    b = asyncDisposable,\n    c = disposable,\n    d = asyncDisposable,\n    e = disposable;\n}\n      ",
+  "errors": [
+   {
+    "messageId": "awaitUsingOfNonAsyncDisposable",
+    "line": 5,
+    "column": 19,
+    "endLine": 5,
+    "endColumn": 29
+   },
+   {
+    "messageId": "awaitUsingOfNonAsyncDisposable",
+    "line": 7,
+    "column": 9,
+    "endLine": 7,
+    "endColumn": 19
+   },
+   {
+    "messageId": "awaitUsingOfNonAsyncDisposable",
+    "line": 9,
+    "column": 9,
+    "endLine": 9,
+    "endColumn": 19
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const anee: any;\ndeclare const disposable: Disposable;\nasync function foo() {\n  await using a = anee,\n    b = disposable;\n}\n      ",
+  "errors": [
+   {
+    "messageId": "awaitUsingOfNonAsyncDisposable",
+    "line": 6,
+    "column": 9,
+    "endLine": 6,
+    "endColumn": 19
+   }
+  ]
+ },
+ {
+  "code": "\nasync function wrapper<T extends number>(value: T) {\n  return await value;\n}\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 3,
+    "column": 10,
+    "endLine": 3,
+    "endColumn": 21,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nasync function wrapper<T extends number>(value: T) {\n  return value;\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nclass C<T> {\n  async wrapper<T extends string>(value: T) {\n    return await value;\n  }\n}\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 4,
+    "column": 12,
+    "endLine": 4,
+    "endColumn": 23,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nclass C<T> {\n  async wrapper<T extends string>(value: T) {\n    return value;\n  }\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\nclass C<R extends number> {\n  async wrapper<T extends R>(value: T) {\n    return await value;\n  }\n}\n      ",
+  "errors": [
+   {
+    "messageId": "await",
+    "line": 4,
+    "column": 12,
+    "endLine": 4,
+    "endColumn": 23,
+    "suggestions": [
+     {
+      "messageId": "removeAwait",
+      "output": "\nclass C<R extends number> {\n  async wrapper<T extends R>(value: T) {\n    return value;\n  }\n}\n      "
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Array<number>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Array<number> | Array<Promise<number>>;\nPromise.race(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 14,
+    "endLine": 3,
+    "endColumn": 15
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Array<number> | Array<string>;\nPromise.allSettled(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 20,
+    "endLine": 3,
+    "endColumn": 21
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Array<number | Promise<number>>;\nPromise.any(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: [number];\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: [number] | [Promise<number>];\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: [number | Promise<number>];\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: [Promise<number>, number];\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Iterable<number>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Iterable<number> | Iterable<Promise<number>>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Iterable<number | Promise<number>>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Iterable<string> | Array<Promise<unknown>>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Iterable<Promise<string>> | [string, Promise<unknown>];\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Array<string> | [Promise<string>, Promise<unknown>];\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Array<Array<Promise<number>>>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ninterface MyArray<Unused, T> extends Array<T> {}\ndeclare const x: MyArray<Promise<void>, null>;\n\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 5,
+    "column": 13,
+    "endLine": 5,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\nfunction* x() {\n  yield 1;\n  yield 2;\n  yield 3;\n}\n\nPromise.all(x());\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 8,
+    "column": 13,
+    "endLine": 8,
+    "endColumn": 16
+   }
+  ]
+ },
+ {
+  "code": "\nfunction* x() {\n  yield 1 as number;\n}\n\nPromise.all(x());\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 6,
+    "column": 13,
+    "endLine": 6,
+    "endColumn": 16
+   }
+  ]
+ },
+ {
+  "code": "\nfunction* x() {\n  yield 1 as number | Promise<number>;\n}\n\nPromise.all(x());\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 6,
+    "column": 13,
+    "endLine": 6,
+    "endColumn": 16
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: Generator<number>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: ReadonlyArray<number>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const x: ReadonlyArray<number | Promise<string>>;\nPromise.all(x);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 14
+   }
+  ]
+ },
+ {
+  "code": "\nPromise.all([Promise.resolve(1), 2, Promise.resolve(3)]);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 2,
+    "column": 34,
+    "endLine": 2,
+    "endColumn": 35
+   }
+  ]
+ },
+ {
+  "code": "\nPromise.all([1, 2, Promise.resolve(3)]);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 2,
+    "column": 14,
+    "endLine": 2,
+    "endColumn": 15
+   },
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 2,
+    "column": 17,
+    "endLine": 2,
+    "endColumn": 18
+   }
+  ]
+ },
+ {
+  "code": "\nPromise.all([...[1, 2, 3]]);\n      ",
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 2,
+    "column": 14,
+    "endLine": 2,
+    "endColumn": 26
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const numbers: number[];\nPromise.all(numbers);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ],
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 20
+   }
+  ]
+ },
+ {
+  "code": "\ndeclare const numbers: [number, string];\nPromise.all(numbers);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ],
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 3,
+    "column": 13,
+    "endLine": 3,
+    "endColumn": 20
+   }
+  ]
+ },
+ {
+  "code": "\nPromise.all([1, 2]);\n      ",
+  "options": [
+   {
+    "allowMixedPromiseArrays": true
+   }
+  ],
+  "errors": [
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 2,
+    "column": 14,
+    "endLine": 2,
+    "endColumn": 15
+   },
+   {
+    "messageId": "invalidPromiseAggregatorInput",
+    "line": 2,
+    "column": 17,
+    "endLine": 2,
+    "endColumn": 18
+   }
+  ]
+ }
+]

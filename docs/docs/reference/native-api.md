@@ -186,6 +186,33 @@ for a configuration and process, and return JSON-serializable data. The prepared
 options also identify the native program cache, so differing runtime data or
 settings cannot share that rule's cached results.
 
+### `withNativeRules`
+
+```ts
+withNativeRules(
+  config: FlatConfig[],
+  replacements: Record<string, Plugin>,
+): FlatConfig[]
+```
+
+Returns the config with some of its plugins' rules running in Rust. Each key of
+`replacements` is a plugin's `meta.name`; each value is a `nativePlugin` whose
+rules take over the plugin's rules of the same name:
+
+```js
+export default withNativeRules(config, {
+  "eslint-plugin-example": nativePlugin({
+    name: "example-rust",
+    rules: ["slow-rule"],
+    crate: new URL("./rules", import.meta.url),
+  }),
+});
+```
+
+Rule IDs, options and the original rules' `meta` stay as they are. So does
+their `create`, which ESLint keeps running. A key that matches no plugin in the
+config is an error.
+
 Also exported: `NativeRuleTester`, `buildCrate`, `checkCrate`, `packageCrate`,
 `nativeRustcFlags`, `nativePrebuiltManifest`, `cacheRoot`, `platformKey`,
 `nativeAbi`, `nativeHome`. `@lintrs/cli` also ships the `lintrs-native` CLI for

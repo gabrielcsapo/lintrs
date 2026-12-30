@@ -654,6 +654,15 @@ const typedScenarios = eslintLimits => [
     env: inProcess(join(native, "lib/liblintrs.node")),
   },
   {
+    id: "lintrs-rust",
+    name: "lintrs (Rust rules)",
+    description:
+      "lintrs CLI, --concurrency auto, with the two typed rules it ships in Rust",
+    command: join(native, "bin/lintrs"),
+    args: inPackages("eslint.shared-typed-rust.mjs", ...auto),
+    env: inProcess(join(native, "lib/liblintrs.node")),
+  },
+  {
     id: "lintrs-one-thread",
     name: "lintrs (1 thread)",
     description: "lintrs CLI, --concurrency off, its default",

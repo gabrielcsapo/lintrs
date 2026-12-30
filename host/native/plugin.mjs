@@ -22,6 +22,7 @@ function callerDirectory() {
  * `crate` — path/URL of a local Rust rule crate (built from source by lintrs).
  * `prebuilt` — map of platform keys (`darwin-arm64`, `linux-x64-gnu`, …) to
  * npm package names shipping a compiled rule library.
+ * `bundled` — name of a rule library shipped with lintrs itself.
  * `prepareOptions` — optional per-rule functions adding runtime data to native
  * options. Called once per distinct configuration in each lint worker.
  * `meta` — optional per-rule ESLint metadata (e.g. `{ type: "problem" }`).
@@ -31,6 +32,7 @@ export function nativePlugin({
   rules,
   crate,
   prebuilt,
+  bundled,
   prepareOptions,
   meta,
 }) {
@@ -59,6 +61,7 @@ export function nativePlugin({
                     ? fileURLToPath(crate)
                     : resolve(String(crate)),
               prebuilt,
+              bundled,
               prepareOptions: prepareOptions?.[rule],
               root,
             },

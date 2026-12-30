@@ -176,6 +176,36 @@ test(
     assert.equal(lint.status, 1, lint.stderr);
     assert.match(lint.stdout, /no-debugger/u, lint.stderr);
 
+    // The Rust rules in the platform package run without an SDK or toolchain,
+    // in place of a plugin's own.
+    writeFileSync(
+      join(dir, "typescript.config.mjs"),
+      `import { withNativeTypescriptRules } from "@lintrs/cli/typescript";
+const plugin = {
+  meta: { name: "@typescript-eslint/eslint-plugin" },
+  rules: { "await-thenable": { meta: { schema: [] }, create() { throw new Error("not in Rust"); } } },
+};
+export default withNativeTypescriptRules([{
+  files: ["**/*.ts"],
+  languageOptions: { parserOptions: { projectService: true } },
+  plugins: { ts: plugin },
+  rules: { "ts/await-thenable": "error" },
+}]);
+`,
+    );
+    writeFileSync(
+      join(dir, "src/await.ts"),
+      "export const f = async () => await 1;\n",
+    );
+    const typescript = command(
+      "npx",
+      ["lintrs", "--config", "typescript.config.mjs", "src/await.ts"],
+      { cwd: dir, env: { ...env, LINTRS_NO_NATIVE_BUILD: "1" } },
+    );
+    assert.equal(typescript.status, 1, typescript.stderr);
+    assert.match(typescript.stdout, /await.ts:1:30: .*ts\/await-thenable/u);
+    rmSync(join(dir, "src/await.ts"));
+
     // Launcher --warm-cache populates a portable cache directory and exits 0.
     const portableCache = join(dir, "portable-compile-cache");
     const warm = command(
