@@ -1,4 +1,5 @@
 import { profiler } from "../profile.mjs";
+import { symbolName } from "./state.mjs";
 import { displayParts, docTags } from "./wrapping.mjs";
 
 // TIMING labels for property reads, "get <kind>.<property>", built once per
@@ -204,7 +205,7 @@ export function createGetHandler(ctx) {
   };
   const symbolShared = {
     getName() {
-      return ctx.unwrap(this).name;
+      return symbolName(ctx.unwrap(this).escapedName);
     },
     getEscapedName() {
       return ctx.unwrap(this).escapedName;
@@ -383,6 +384,7 @@ export function createGetHandler(ctx) {
       if (isSymbol) {
         if (key === "declarations" && target.declarations.length === 0)
           return undefined;
+        if (key === "name") return symbolName(target.escapedName);
         if (Object.hasOwn(symbolShared, key)) return symbolShared[key];
         const property = Object.hasOwn(symbolProperties, key)
           ? symbolProperties[key]
@@ -396,6 +398,9 @@ export function createGetHandler(ctx) {
           : undefined;
         if (property !== undefined) return ctx.wrap(target[property]());
       }
+      // An index signature's value type; the SDK names it `valueType`.
+      if (key === "type" && target.keyType !== undefined)
+        return ctx.wrap(target.valueType);
       if (target instanceof Map) {
         if (key === "get") return name => ctx.wrap(target.get(name));
         if (key === "values")
