@@ -1,5 +1,6 @@
 // Prepares bench/.work: a pinned date-fns checkout with the benchmark configs
-// and rules. With --n8n, also a pinned n8n checkout for the large suite.
+// and rules. With --n8n, also a pinned n8n checkout; with --large, a
+// generated monorepo and the past lintrs releases measured on it.
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -13,6 +14,7 @@ import {
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { releases } from "./releases.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const work = join(import.meta.dirname, ".work");
@@ -64,6 +66,8 @@ const oxlintTools = join(work, "oxlint");
 const oxlintVersions = {
   oxlint: "1.96.0",
   "@oxlint/migrate": "1.96.0",
+  // oxlint's type checker, for its typed rules.
+  "oxlint-tsgolint": "7.1.2000",
 };
 mkdirSync(oxlintTools, { recursive: true });
 const oxlintPackage = JSON.stringify(
@@ -125,6 +129,46 @@ writeFileSync(
 process.stdout.write(`bench target ready: ${target}\n`);
 
 if (process.argv.includes("--n8n")) setupN8n();
+if (process.argv.includes("--large")) setupLarge();
+
+// The generated monorepo, and past lintrs releases to run on it.
+function setupLarge() {
+  // ESLint runs out of memory with typed rules on the full size.
+  for (const [name, projects] of [
+    ["large-repo", "1000"],
+    ["large-repo-typed", "100"],
+  ]) {
+    const out = join(work, name);
+    execFileSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, "large-repo.mjs"),
+        "--projects",
+        projects,
+        "--out",
+        out,
+      ],
+      { stdio: "inherit" },
+    );
+    // Its own repository, or oxlint applies this one's .gitignore and finds
+    // no files.
+    execFileSync("git", ["init", "-q", out], { stdio: "inherit" });
+  }
+  for (const version of releases) {
+    const dir = join(work, "releases", version);
+    if (existsSync(join(dir, "node_modules/.bin/lintrs"))) continue;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "package.json"),
+      `${JSON.stringify({ private: true, dependencies: { "@lintrs/cli": version } })}\n`,
+    );
+    execFileSync(
+      "npm",
+      ["install", "--no-audit", "--no-fund", "--ignore-scripts"],
+      { cwd: dir, stdio: "inherit" },
+    );
+  }
+}
 
 // n8n's server package with n8n's own ESLint config, unchanged: a large,
 // type-aware project. About 3.6 GB on disk and a few minutes the first time.

@@ -230,6 +230,11 @@ function SuiteSection({ suite }: { suite: Suite }) {
         </li>
         {baseline && <li>baseline: {baseline.name}</li>}
         {suite.runs !== undefined && <li>{suite.runs} timed runs</li>}
+        {suite.lintrs !== undefined && (
+          <li>
+            lintrs <code>{suite.lintrs}</code>
+          </li>
+        )}
       </ul>
       <div className="lintrs-bench-card">
         <p className="lintrs-bench-metric">
@@ -338,7 +343,7 @@ export function useResults() {
   return missing ? null : data;
 }
 
-export function Benchmarks() {
+export function Benchmarks({ history = false }: { history?: boolean }) {
   const data = useResults();
   if (data === null)
     return (
@@ -349,9 +354,11 @@ export function Benchmarks() {
     );
   return (
     <>
-      {data.suites.map(suite => (
-        <SuiteSection suite={suite} key={suite.id} />
-      ))}
+      {data.suites
+        .filter(suite => (suite.history ?? false) === history)
+        .map(suite => (
+          <SuiteSection suite={suite} key={suite.id} />
+        ))}
     </>
   );
 }

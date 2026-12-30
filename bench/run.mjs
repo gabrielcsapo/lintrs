@@ -9,9 +9,10 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseTime, timerArgs, readCpuPressure } from "./measure.mjs";
+import { releases } from "./releases.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const bench = join(import.meta.dirname, ".work");
@@ -55,9 +56,10 @@ const nativeEnv = {
 };
 const eslint = join(repo, "node_modules/.bin/eslint");
 // oxlint is compared only where it runs the same rule code as ESLint and
-// lintrs: JS plugins (the n8n JS-plugin suite), and the custom typed rule it
-// cannot run. Its own rewrites of typescript-eslint's rules report different
-// findings, so they are not a like-for-like comparison. bench/setup.mjs
+// lintrs (the n8n JS-plugin suite and the large repo's JS plugins), on the
+// custom typed rule it cannot run, and in the large-repo suites, whose rules
+// were picked because oxlint's own versions report the same findings there. On
+// date-fns and n8n those versions report different findings. bench/setup.mjs
 // installs a pinned oxlint.
 const oxlintDir = join(bench, "oxlint/node_modules");
 const oxlint = join(oxlintDir, ".bin/oxlint");
@@ -281,11 +283,11 @@ const ruleName = id =>
     : id.replace(/^.*\//u, "").replace(/^[^(]*\((.*)\)$/u, "$1");
 // file:line:column:rule -> that rule's messages there, sorted, so several
 // messages at one position compare as a set instead of the last one winning.
-const keyed = (results, rule = id => id) => {
+const keyed = (results, cwd, rule = id => id) => {
   const map = new Map();
   for (const f of results)
     for (const m of f.messages) {
-      const key = `${f.filePath.replace(/.*\/src\//u, "")}:${m.line}:${m.column}:${rule(m.ruleId)}`;
+      const key = `${relative(cwd, f.filePath)}:${m.line}:${m.column}:${rule(m.ruleId)}`;
       map.set(key, [...(map.get(key) ?? []), m.message]);
     }
   for (const [key, messages] of map) map.set(key, messages.sort().join("\n"));
@@ -329,8 +331,8 @@ function runSuite(suite) {
     others.map(s => {
       // Another linter names rules its own way: compare rule names.
       const rule = s.output === "oxlint" ? ruleName : undefined;
-      const ref = keyed(outputs[baseline.id], rule);
-      const other = keyed(outputs[s.id], rule);
+      const ref = keyed(outputs[baseline.id], cwd, rule);
+      const other = keyed(outputs[s.id], cwd, rule);
       const differing = [...ref.keys()].filter(
         k => other.has(k) && other.get(k) !== ref.get(k),
       );
@@ -373,8 +375,11 @@ function runSuite(suite) {
   return {
     id: suite.id,
     title: suite.title,
+    ...(suite.history === true ? { history: true } : {}),
     description: suite.description,
     config: suite.config,
+    // --suite keeps other suites' results, which can be from another build.
+    lintrs: lintrsVersion(),
     target: suite.target?.() ?? dateFns(),
     runs: suiteRuns,
     ...(suite.versions === undefined ? {} : { versions: suite.versions() }),
@@ -551,14 +556,192 @@ suites.push({
     },
   ],
 });
+// A synthetic monorepo (bench/large-repo.mjs) with rules all three tools report
+// alike, each tool using its own threads. After `node bench/setup.mjs --large`.
+const largeRepo = join(bench, "large-repo");
+const large = {
+  cwd: largeRepo,
+  runs: Number(process.env.RUNS_LARGE ?? 3),
+  large: true,
+  setup: "--large",
+  target: () => ({
+    repo: "https://github.com/gabrielcsapo/lintrs",
+    ref: "bench/large-repo.mjs",
+    commit: git(repo, "rev-parse", "HEAD"),
+  }),
+};
+// oxlint finds its type checker, tsgolint, on PATH.
+const oxlintEnv = {
+  PATH: `${join(oxlintDir, ".bin")}:${baseEnv.PATH}`,
+};
+const inPackages = (config, ...args) => [
+  "-c",
+  config,
+  "-f",
+  "json",
+  ...args,
+  "packages",
+];
+const auto = ["--concurrency", "auto"];
+suites.push({
+  ...large,
+  id: "large-repo",
+  title: "A large monorepo: the same rules in all three tools",
+  description:
+    "13 syntax rules on 1,000 generated tsconfig projects, with one config entry per project. ESLint, lintrs and the first oxlint row run the same JavaScript rules; the last row is oxlint's own Rust versions of them.",
+  config: "bench/large-repo.mjs: eslint.shared.mjs, untyped",
+  scenarios: [
+    {
+      id: "eslint",
+      name: "ESLint",
+      description: "eslint CLI, --concurrency auto, no cache",
+      command: eslint,
+      args: inPackages("eslint.shared.mjs", ...auto),
+      env: largeHeap,
+    },
+    {
+      id: "lintrs-in-process",
+      name: "lintrs (JS rules)",
+      description: "lintrs CLI, --concurrency auto",
+      command: join(native, "bin/lintrs"),
+      args: inPackages("eslint.shared.mjs", ...auto),
+      env: inProcess(join(native, "lib/liblintrs.node")),
+    },
+    {
+      id: "lintrs-one-thread",
+      name: "lintrs (1 thread)",
+      description: "lintrs CLI, --concurrency off, its default",
+      command: join(native, "bin/lintrs"),
+      args: inPackages("eslint.shared.mjs"),
+      env: inProcess(join(native, "lib/liblintrs.node")),
+    },
+    {
+      id: "oxlint",
+      name: "oxlint (JS plugins)",
+      description: "oxlint running the same JavaScript rules, default threads",
+      command: oxlint,
+      args: inPackages(".oxlintrc.js.json"),
+      env: {},
+      output: "oxlint",
+    },
+    {
+      id: "oxlint-rust",
+      name: "oxlint (Rust rules)",
+      description: "oxlint's own Rust versions of the rules, default threads",
+      command: oxlint,
+      args: inPackages(".oxlintrc.rust.json"),
+      env: {},
+      output: "oxlint",
+    },
+  ],
+});
+const typedScenarios = eslintLimits => [
+  {
+    id: "eslint",
+    name: "ESLint",
+    description: "eslint CLI, no cache, 16 GB heap limit",
+    command: eslint,
+    args: inPackages("eslint.shared-typed.mjs"),
+    env: largeHeap,
+    ...eslintLimits,
+  },
+  {
+    id: "lintrs-in-process",
+    name: "lintrs (JS rules)",
+    description: "lintrs CLI, --concurrency auto",
+    command: join(native, "bin/lintrs"),
+    args: inPackages("eslint.shared-typed.mjs", ...auto),
+    env: inProcess(join(native, "lib/liblintrs.node")),
+  },
+  {
+    id: "lintrs-one-thread",
+    name: "lintrs (1 thread)",
+    description: "lintrs CLI, --concurrency off, its default",
+    command: join(native, "bin/lintrs"),
+    args: inPackages("eslint.shared-typed.mjs"),
+    env: inProcess(join(native, "lib/liblintrs.node")),
+  },
+  {
+    id: "oxlint-rust",
+    name: "oxlint (own rules)",
+    description: "oxlint --type-aware with tsgolint, default threads",
+    command: oxlint,
+    args: ["--type-aware", ...inPackages(".oxlintrc.typed.json")],
+    env: oxlintEnv,
+    output: "oxlint",
+  },
+];
+suites.push({
+  ...large,
+  cwd: join(bench, "large-repo-typed"),
+  id: "large-repo-typed",
+  title: "A monorepo ESLint can finish: typed rules",
+  description:
+    "Four rules that need type information and five syntax rules on 100 generated tsconfig projects. ESLint and lintrs run typescript-eslint's rules; oxlint runs its own versions, in Rust and in a separate Go type checker.",
+  config:
+    "bench/large-repo.mjs --projects 100: eslint.shared-typed.mjs, projectService",
+  scenarios: typedScenarios(),
+});
+suites.push({
+  ...large,
+  id: "large-repo-typed-full",
+  title: "A large monorepo: typed rules",
+  description:
+    "The same typed rules on all 1,000 projects. ESLint keeps every project it opens in memory and does not finish, so the baseline is lintrs.",
+  config: "bench/large-repo.mjs: eslint.shared-typed.mjs, projectService",
+  scenarios: typedScenarios({
+    unsupported: {
+      pattern: /heap out of memory/u,
+      reason: "runs out of memory with a 16 GB heap",
+    },
+  }),
+});
+// The same runs with past releases from npm, oldest first, against this build.
+const release = version => ({
+  id: version,
+  name: version,
+  description: `@lintrs/cli ${version} from npm, --concurrency auto`,
+  command: join(bench, "releases", version, "node_modules/.bin/lintrs"),
+  env: { LINTRS_HOST_DIR: undefined },
+});
+for (const [id, title, config] of [
+  ["large-repo-history", "Syntax rules, by release", "eslint.shared.mjs"],
+  [
+    "large-repo-typed-history",
+    "Typed rules, by release",
+    "eslint.shared-typed.mjs",
+  ],
+])
+  suites.push({
+    ...large,
+    id,
+    title,
+    history: true,
+    description:
+      "The first release of each minor version from npm, and this build, on the same 1,000 projects, machine and Node.js.",
+    config: `bench/large-repo.mjs: ${config}`,
+    scenarios: [
+      ...releases.map(release),
+      {
+        id: "current",
+        name: "This build",
+        description: "lintrs built from this commit, --concurrency auto",
+        command: join(native, "bin/lintrs"),
+        env: inProcess(join(native, "lib/liblintrs.node")),
+      },
+    ].map(scenario => ({ ...scenario, args: inPackages(config, ...auto) })),
+  });
 // Without --suite, the date-fns suites; large suites need their own setup.
 const selected = suite =>
   values.suite === undefined ? !suite.large : values.suite.includes(suite.id);
 for (const id of values.suite ?? [])
   if (!suites.some(suite => suite.id === id))
     throw new Error(`Unknown suite: ${id}`);
-if (suites.filter(selected).some(suite => suite.cwd && !existsSync(suite.cwd)))
-  throw new Error("Run `node bench/setup.mjs --n8n` first");
+for (const suite of suites.filter(selected))
+  if (suite.cwd && !existsSync(suite.cwd))
+    throw new Error(
+      `Run \`node bench/setup.mjs ${suite.setup ?? "--n8n"}\` first`,
+    );
 if (!existsSync(oxlint)) throw new Error("Run `node bench/setup.mjs` first");
 // With --suite, keep the other suites already in --out.
 const merged = ran => {
@@ -576,6 +759,18 @@ const pkg = name =>
   ).version;
 const git = (dir, ...args) =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+const sources = [
+  "host",
+  "src",
+  "crates",
+  "lintrs-node",
+  "vendor",
+  "Cargo.toml",
+  "Cargo.lock",
+];
+// The last commit that changed what runs, not the harness or the docs.
+const lintrsVersion = () =>
+  `${git(repo, "log", "-1", "--format=%h", "--", ...sources)}${git(repo, "status", "--porcelain", "--", ...sources) ? "+working-tree" : ""}`;
 const dateFns = () => ({
   repo: "https://github.com/date-fns/date-fns",
   ref: "v4.1.0",
@@ -593,7 +788,7 @@ const out = {
     node: execFileSync(join(node24, "node"), ["-v"], {
       encoding: "utf8",
     }).trim(),
-    lintrs: `${git(repo, "rev-parse", "--short", "HEAD")}${git(repo, "status", "--porcelain") ? "+working-tree" : ""}`,
+    lintrs: lintrsVersion(),
     eslint: pkg("eslint"),
     "typescript-eslint": pkg("typescript-eslint"),
     typescript: pkg("typescript"),
@@ -607,7 +802,7 @@ const out = {
     tsrs: "c21a36ef",
     // The oxlint compared against, separate from the one lintrs runs on.
     ...Object.fromEntries(
-      ["oxlint", "@oxlint/migrate"].map(name => [
+      ["oxlint", "@oxlint/migrate", "oxlint-tsgolint"].map(name => [
         `${name} (compared)`,
         JSON.parse(readFileSync(join(oxlintDir, name, "package.json"), "utf8"))
           .version,

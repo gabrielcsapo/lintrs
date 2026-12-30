@@ -9,6 +9,12 @@
 // Lint it from its directory:
 //   eslint.config.mjs   syntax rules and GraphQL, no type information
 //   eslint.typed.mjs    the same with typescript-eslint's typed rules
+// and, over packages/ only, the rules ESLint, lintrs and oxlint report alike:
+//   eslint.shared.mjs, .oxlintrc.js.json, .oxlintrc.rust.json
+//                       13 syntax rules: the JavaScript rules themselves, and
+//                       oxlint's own Rust versions of them
+//   eslint.shared-typed.mjs, .oxlintrc.typed.json
+//                       5 syntax and 4 typed rules, in oxlint's own versions
 import {
   existsSync,
   mkdirSync,
@@ -17,6 +23,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -225,6 +232,146 @@ write(
 write(
   "eslint.typed.mjs",
   'import config from "./eslint.base.mjs";\nexport default config(true);\n',
+);
+
+// The rules all three tools can run. Every tool gets the same settings: one
+// base entry, one entry per project, and no typed rules in tests.
+const SYNTAX = [
+  "eqeqeq",
+  "no-var",
+  "prefer-const",
+  "max-params",
+  "no-console",
+  "no-shadow",
+  "no-unused-expressions",
+  "consistent-return",
+  "no-else-return",
+  "object-shorthand",
+  "prefer-template",
+];
+const TS_SYNTAX = ["no-explicit-any", "no-non-null-assertion"];
+const TYPED_CORE = SYNTAX.slice(0, 5);
+const TYPED = [
+  "await-thenable",
+  "no-floating-promises",
+  "no-unnecessary-condition",
+  "no-unnecessary-type-assertion",
+];
+const errors = (ids, prefix) =>
+  Object.fromEntries(ids.map(id => [`${prefix}${id}`, "error"]));
+const entries = ({ core, typescript, typed }) => [
+  {
+    files: ["packages/**/*.ts"],
+    rules: typed
+      ? {
+          ...errors(TYPED_CORE, core),
+          ...errors([TS_SYNTAX[0], ...TYPED], typescript),
+        }
+      : { ...errors(SYNTAX, core), ...errors(TS_SYNTAX, typescript) },
+  },
+  ...Array.from({ length: projects }, (_, i) => ({
+    files: [`packages/${name(i)}/src/**/*.ts`],
+    rules: { [`${core}max-params`]: ["error", { max: 3 + (i % 4) }] },
+  })),
+  ...(typed
+    ? [
+        {
+          files: ["packages/**/*.test.ts"],
+          rules: Object.fromEntries(
+            TYPED.map(id => [`${typescript}${id}`, "off"]),
+          ),
+        },
+      ]
+    : []),
+];
+// ESLint's own rules as a plugin, so oxlint runs their JavaScript too.
+write(
+  "core-rules.mjs",
+  `import { createRequire } from "node:module";
+const { builtinRules } = createRequire(import.meta.url)("eslint/use-at-your-own-risk");
+export default {
+  meta: { name: "core" },
+  rules: Object.fromEntries(${JSON.stringify(SYNTAX)}.map(id => [id, builtinRules.get(id)])),
+};
+`,
+);
+const eslintShared = (setup, options) =>
+  `import tseslint from "typescript-eslint";
+${setup.imports}
+const [base, ...rest] = ${JSON.stringify(entries(options))};
+export default [
+  { ...base, plugins: ${setup.plugins}, languageOptions: { parser: tseslint.parser${setup.parserOptions} } },
+  ...rest,
+];
+`;
+write(
+  "eslint.shared.mjs",
+  eslintShared(
+    {
+      imports: 'import core from "./core-rules.mjs";',
+      plugins: "{ core, tsjs: tseslint.plugin }",
+      parserOptions: "",
+    },
+    { core: "core/", typescript: "tsjs/", typed: false },
+  ),
+);
+write(
+  "eslint.shared-typed.mjs",
+  eslintShared(
+    {
+      imports: "",
+      plugins: '{ "@typescript-eslint": tseslint.plugin }',
+      parserOptions:
+        ", parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname }",
+    },
+    { core: "", typescript: "@typescript-eslint/", typed: true },
+  ),
+);
+const oxlintrc = (path, plugins, options) =>
+  write(
+    path,
+    JSON.stringify({
+      ...plugins,
+      categories: Object.fromEntries(
+        [
+          "correctness",
+          "suspicious",
+          "pedantic",
+          "style",
+          "restriction",
+          "perf",
+          "nursery",
+        ].map(category => [category, "off"]),
+      ),
+      overrides: entries(options),
+    }),
+  );
+oxlintrc(
+  ".oxlintrc.js.json",
+  {
+    plugins: [],
+    jsPlugins: [
+      "./core-rules.mjs",
+      {
+        name: "tsjs",
+        specifier: createRequire(
+          createRequire(import.meta.url).resolve("typescript-eslint"),
+        ).resolve("@typescript-eslint/eslint-plugin"),
+      },
+    ],
+  },
+  { core: "core/", typescript: "tsjs/", typed: false },
+);
+const own = { core: "", typescript: "typescript/" };
+oxlintrc(
+  ".oxlintrc.rust.json",
+  { plugins: ["typescript"] },
+  { ...own, typed: false },
+);
+oxlintrc(
+  ".oxlintrc.typed.json",
+  { plugins: ["typescript"] },
+  { ...own, typed: true },
 );
 console.log(
   `${out}: ${projects} projects, ${projects * (files + 1)} TypeScript files, ${graphql} GraphQL operations, ${JSON.parse(readFileSync(marker, "utf8")).projects * 2 + Math.ceil(projects / 2) + 2 + (graphql > 0 ? 1 : 0)} config entries`,
